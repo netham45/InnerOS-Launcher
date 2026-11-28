@@ -13,7 +13,8 @@
 #define IO_PORT 9640
 #define IO_RING 1000
 #define IO_VIEWERS 8
-#define IO_TOKEN 64
+#define IO_TOKEN 8
+#define IO_SESSION 32
 #define IO_GIB (UINT64_C(1) << 30)
 #define IO_ERROR 512
 
@@ -32,6 +33,9 @@ typedef struct {
 typedef struct Ring Ring;
 typedef struct Manager {
     char root[PATH_MAX], token[IO_TOKEN + 1];
+    char session[IO_SESSION + 1];
+    uint64_t code_retry_at;
+    unsigned code_failures;
     Settings cfg;
     Ring *ring;
     pthread_mutex_t lock;
@@ -66,7 +70,7 @@ int random_bytes(void *data, size_t size);
 void clear_bytes(void *data, size_t size);
 int token_load(Manager *m);
 int token_rotate(Manager *m);
-bool token_equal(const char *a, const char *b);
+bool secret_equal(const char *a, const char *b, size_t n);
 
 int settings_load(const char *path, Settings *cfg, char error[IO_ERROR]);
 int settings_save(const char *path, const Settings *cfg);
@@ -86,7 +90,8 @@ void log_serve(Manager *m);
 
 int http_listen(const char *bind_ip, unsigned port);
 int http_serve(Manager *m, int fd);
-void ws_serve(Manager *m, int fd, bool lan, const char *key, uint64_t seq);
+/* session is the authenticated LAN session secret, or NULL for loopback. */
+void ws_serve(Manager *m, int fd, const char *session, const char *key, uint64_t seq);
 
 typedef struct Http {
     int fd;

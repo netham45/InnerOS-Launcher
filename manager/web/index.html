@@ -1,50 +1,183 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>InnerOS Linux</title><link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>InnerOS Linux</title>
+    <link rel="stylesheet" href="/app.css">
+    <script src="/app.js" defer></script>
+</head>
 <body>
-<header><h1>InnerOS Linux</h1><p id="status" role="status"></p><p id="error" role="alert"></p></header>
-<main>
-<form id="login" hidden><label>Console access token <input name="token" required autocomplete="off" spellcheck="false"></label> <button>Sign in</button></form>
-<div id="manager" hidden>
-<section id="autoload-offer" hidden><h2>Start InnerOS with Payload Manager?</h2><p>Enabling autoload also activates other items in Payload Manager's autoload list.</p><button id="autoload-yes">Enable</button><button id="autoload-no">Not now</button></section>
-<section><h2>Installations</h2><div id="installs"></div>
-<details id="new-panel"><summary>Create installation</summary>
-<form id="create">
-<label>Profile <select name="profile" required></select></label>
-<label>Installation ID <input name="id" pattern="[a-z0-9][a-z0-9\-]{0,62}" maxlength="63" required></label>
-<label>Display name <input name="name" maxlength="96" required></label>
-<label>Hostname <input name="hostname" value="inneros" maxlength="63" required></label>
-<label>Username <input name="username" value="inneros" maxlength="31" required></label>
-<label>Password <input type="password" name="password" required autocomplete="new-password" maxlength="256"></label>
-<label>Additional packages (space separated) <input name="packages"></label>
-<label>Storage <select name="location"><option value="internal">Internal (/data)</option></select></label>
-<label>Disk (GiB) <input name="disk_gib" type="number" min="1" value="64" required></label>
-<label>Swap (GiB) <input name="swap_gib" type="number" min="0" value="0" required></label>
-<label>System RAM (GiB) <input name="system_ram_gib" type="range" min="1" max="10" value="5"><output>5</output></label>
-<label>VRAM (MiB) <input name="vram_mib" type="range" min="256" max="8192" step="2" value="4096"><output>4096</output></label>
-<button>Create and start installer</button></form>
-</details>
-<form id="import"><label>Import archive <input name="archive" type="file" accept=".gz,.tgz" required></label><button>Import</button></form>
-<form id="edit" hidden>
-<h3>Edit installation</h3>
-<label>Display name <input name="name" maxlength="96" required></label>
-<label>Disk (GiB, can only grow) <input name="disk_gib" type="number" required></label>
-<label>Swap (GiB, 0 to disable) <input name="swap_gib" type="number" min="0" required></label>
-<label>System RAM (GiB) <input name="system_ram_gib" type="range" min="1" max="10" value="5"><output>5</output></label>
-<label>VRAM (MiB) <input name="vram_mib" type="range" min="256" max="8192" step="2" value="4096"><output>4096</output></label>
-<label>Additional kernel command line <input name="extra_cmdline" maxlength="674"></label>
-<label><input name="ssh_forward" type="checkbox"> Forward TCP 2222 to guest SSH</label>
-<button>Save changes</button><button id="edit-cancel" type="button">Cancel</button>
-</form></section>
-<section><h2>Settings</h2><form id="settings">
-<label>Network access <select name="bind"><option value="127.0.0.1">This PS5 only</option><option value="0.0.0.0">Local network</option></select></label>
-<small>Network changes take effect after restarting the manager.</small>
-<label><input name="wait" type="checkbox"> Wait for a LAN log viewer before Run</label>
-<label><input name="open_browser" type="checkbox"> Open the launcher on first start</label>
-<button>Save</button></form>
-<label id="autoload-setting" hidden><input type="checkbox" id="autoload"> Start InnerOS with Payload Manager</label>
-<p>Access token: <code id="token"></code> <button id="rotate">Regenerate</button></p></section>
-<section><h2>Logs</h2><pre id="logs" tabindex="0"></pre></section>
-</div>
+<svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
+    <symbol id="mark" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M8 9l8-4.5"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/></symbol>
+    <symbol id="sliders" viewBox="0 0 24 24"><path d="M5 4v4m0 4v8m7-16v10m0 4v2m7-16v2m0 4v10M2 8h6v4H2zm7 6h6v4H9zm7-8h6v4h-6z"/></symbol>
+    <symbol id="startup" viewBox="0 0 24 24"><path d="M12 3v8m-5-6a9 9 0 1 0 10 0"/></symbol>
+    <symbol id="terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m7 9 5 5 5-5"/></symbol>
+    <symbol id="back" viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6"/></symbol>
+    <symbol id="disk" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 13h18M7 16h.1m3.9 0h.1"/></symbol>
+</svg>
+<header class="topbar">
+    <div class="shell topbar-inner">
+        <div class="brand"><span class="brand-mark"><svg aria-hidden="true"><use href="#mark" xlink:href="#mark"/></svg></span><span><strong>InnerOS</strong><small>PS5 Linux Launcher</small></span></div>
+        <nav id="toolbar" class="toolbar" aria-label="Launcher tools" hidden>
+            <details id="startup-menu" class="startup-menu" hidden>
+                <summary class="control" aria-controls="startup-options"><svg aria-hidden="true"><use href="#startup" xlink:href="#startup"/></svg> Startup <span id="startup-dot" class="startup-dot" hidden></span><svg class="chevron" aria-hidden="true"><use href="#chevron" xlink:href="#chevron"/></svg></summary>
+                <div id="startup-options" class="popover">
+                    <label class="setting-row">
+                        <span>Start InnerOS with Payload Manager<small>Also turns on the other entries in Payload Manager’s autoload list.</small></span>
+                        <input type="checkbox" id="autoload" class="switch">
+                    </label>
+                    <button id="autoload-no" type="button" hidden>Not now</button>
+                </div>
+            </details>
+            <button type="button" data-panel="settings-panel"><svg aria-hidden="true"><use href="#sliders" xlink:href="#sliders"/></svg> Settings</button>
+            <button type="button" data-panel="logs-panel"><svg aria-hidden="true"><use href="#terminal" xlink:href="#terminal"/></svg> Logs</button>
+            <button type="button" data-panel="import-panel"><svg aria-hidden="true"><use href="#upload" xlink:href="#upload"/></svg> Import</button>
+            <button id="new-panel" class="primary" type="button" data-panel="create-panel" hidden><svg aria-hidden="true"><use href="#plus" xlink:href="#plus"/></svg> Create</button>
+        </nav>
+    </div>
+</header>
+<main class="shell">
+    <p id="loading" class="lead">Connecting to InnerOS…</p>
+    <section id="login-panel" class="panel login-panel" hidden>
+        <p class="eyebrow">Local network</p>
+        <h1 tabindex="-1">Connect to your PS5</h1>
+        <p class="lead" id="login-help">On your PS5, open InnerOS and go to <strong>Settings → Access code</strong>. Enter the 8-character code shown there.</p>
+        <form id="login" class="form-body">
+            <label class="field">Access code
+                <input name="token" class="code-entry" aria-describedby="login-help" minlength="8" maxlength="8" pattern="[2-9A-HJ-NP-Za-hj-np-z]{8}" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+            </label>
+            <div class="actions"><button class="primary" type="submit">Connect</button></div>
+        </form>
+    </section>
+    <div id="manager" hidden>
+        <section id="installations-panel" aria-labelledby="installations-title">
+            <div class="hero">
+                <div>
+                    <p class="eyebrow">Linux on your PS5</p>
+                    <h1 id="installations-title" tabindex="-1">Installations</h1>
+                    <p class="lead">Launch and manage your Linux installations.</p>
+                </div>
+                <div class="console-status"><span class="status-dot" aria-hidden="true"></span><p id="status" role="status"></p></div>
+            </div>
+            <div id="installs" class="installs"></div>
+            <template id="install-card">
+                <article class="card">
+                    <div class="card-top">
+                        <span class="disk-mark"><svg aria-hidden="true"><use href="#disk" xlink:href="#disk"/></svg></span>
+                        <div class="card-title"><h2 tabindex="-1"></h2><p></p></div>
+                        <span class="state"></span>
+                    </div>
+                    <p class="card-info" hidden></p>
+                    <p class="card-warning" hidden></p>
+                    <div class="actions" hidden></div>
+                </article>
+            </template>
+            <div id="empty-installs" class="empty-state" hidden>
+                <span class="disk-mark"><svg aria-hidden="true"><use href="#disk" xlink:href="#disk"/></svg></span>
+                <h2>No installations yet</h2>
+                <p class="lead">Create a new installation or import an InnerOS archive.</p>
+                <div class="actions">
+                    <button id="empty-create" class="primary" type="button" data-panel="create-panel" hidden>Create installation</button>
+                    <button type="button" data-panel="import-panel">Import archive</button>
+                </div>
+            </div>
+        </section>
+        <section id="create-panel" class="panel" hidden>
+            <header class="panel-header">
+                <button class="back" type="button" data-back><svg aria-hidden="true"><use href="#back" xlink:href="#back"/></svg> Installations</button>
+                <h1 tabindex="-1">Create installation</h1>
+                <p class="lead">Set up a Linux profile and start its installer.</p>
+            </header>
+            <form id="create" class="form-body">
+                <fieldset>
+                    <legend>Installation details</legend>
+                    <div class="fields">
+                        <label class="field">Linux profile <select name="profile" required></select></label>
+                        <label class="field">Display name <input name="name" maxlength="96" required></label>
+                        <label class="field">Installation ID <input name="id" pattern="[a-z0-9][a-z0-9\-]{0,62}" maxlength="63" required><small>Lowercase letters, numbers and hyphens; used as the folder name.</small></label>
+                        <label class="field">Linux hostname <input name="hostname" value="inneros" maxlength="63" required></label>
+                        <label class="field">Linux username <input name="username" value="inneros" maxlength="31" required></label>
+                        <label class="field">Linux password <input type="password" name="password" required autocomplete="new-password" maxlength="256"></label>
+                        <label class="field full">Additional packages <input name="packages"><small>Separate package names with spaces. Not available for Bazzite.</small></label>
+                    </div>
+                </fieldset>
+                <fieldset>
+                    <legend>Storage and memory</legend>
+                    <div class="fields">
+                        <label class="field full">Storage location <select name="location"><option value="internal">Internal storage (/data)</option></select></label>
+                        <label class="field">Disk size (GiB) <input name="disk_gib" type="number" min="1" value="64" required></label>
+                        <label class="field">Swap size (GiB) <input name="swap_gib" type="number" min="0" value="0" required><small>Set to 0 to disable swap.</small></label>
+                        <label class="field">System RAM (GiB)<span class="range"><input id="create-ram" name="system_ram_gib" type="range" min="1" max="10" value="5"><output for="create-ram">5</output></span></label>
+                        <label class="field">Video RAM (MiB)<span class="range"><input id="create-vram" name="vram_mib" type="range" min="256" max="8192" step="2" value="4096"><output for="create-vram">4096</output></span></label>
+                    </div>
+                </fieldset>
+                <div class="actions"><button class="primary" type="submit">Create and start installer</button><button type="button" data-back>Cancel</button></div>
+            </form>
+        </section>
+        <section id="import-panel" class="panel" hidden>
+            <header class="panel-header">
+                <button class="back" type="button" data-back><svg aria-hidden="true"><use href="#back" xlink:href="#back"/></svg> Installations</button>
+                <h1 tabindex="-1">Import installation</h1>
+                <p class="lead">Restore an installation from an InnerOS export on this device.</p>
+            </header>
+            <form id="import" class="form-body">
+                <label class="field">InnerOS archive <input name="archive" type="file" accept=".gz,.tgz" required><small>Choose a .tar.gz or .tgz file.</small></label>
+                <div class="actions"><button class="primary" type="submit">Import archive</button><button type="button" data-back>Cancel</button></div>
+            </form>
+        </section>
+        <section id="edit-panel" class="panel" hidden>
+            <header class="panel-header">
+                <button class="back" type="button" data-back><svg aria-hidden="true"><use href="#back" xlink:href="#back"/></svg> Installations</button>
+                <h1 tabindex="-1">Edit installation</h1>
+                <p id="edit-name" class="lead"></p>
+            </header>
+            <form id="edit" class="form-body">
+                <div class="fields">
+                    <label class="field full">Display name <input name="name" maxlength="96" required></label>
+                    <label class="field">Disk size (GiB) <input name="disk_gib" type="number" required><small>The disk can grow but cannot shrink.</small></label>
+                    <label class="field">Swap size (GiB) <input name="swap_gib" type="number" min="0" required><small>Set to 0 to disable swap.</small></label>
+                    <label class="field">System RAM (GiB)<span class="range"><input id="edit-ram" name="system_ram_gib" type="range" min="1" max="10" value="5"><output for="edit-ram">5</output></span></label>
+                    <label class="field">Video RAM (MiB)<span class="range"><input id="edit-vram" name="vram_mib" type="range" min="256" max="8192" step="2" value="4096"><output for="edit-vram">4096</output></span></label>
+                    <label class="field full">Additional kernel command line <input name="extra_cmdline" maxlength="674"><small>Append these arguments when Linux boots.</small></label>
+                    <label class="setting-row full"><span>Forward TCP port 2222 to Linux SSH<small>Connect to the guest’s SSH service through port 2222 on the PS5.</small></span><input name="ssh_forward" type="checkbox" class="switch"></label>
+                </div>
+                <div class="actions"><button class="primary" type="submit">Save changes</button><button type="button" data-back>Cancel</button></div>
+            </form>
+        </section>
+        <section id="settings-panel" class="panel" hidden>
+            <header class="panel-header">
+                <button class="back" type="button" data-back><svg aria-hidden="true"><use href="#back" xlink:href="#back"/></svg> Installations</button>
+                <h1 tabindex="-1">Settings</h1>
+                <p class="lead">Control who can open InnerOS and what happens when it starts.</p>
+            </header>
+            <form id="settings" class="form-body">
+                <div class="settings-list">
+                    <label class="setting-row"><span>Allow other devices on your network to open this page<small>They’ll need the access code below. Restart InnerOS to apply this change.</small></span><input name="bind" type="checkbox" class="switch"></label>
+                    <label class="setting-row"><span>Wait for a log viewer before starting Linux<small>Wait up to <span id="wait-seconds"></span> seconds for this page to connect from another device.</small></span><input name="wait" type="checkbox" class="switch"></label>
+                    <label class="setting-row"><span>Open InnerOS on the PS5 the first time it starts<small>On a fresh install, show this page instead of waiting for you to open InnerOS from Media.</small></span><input name="open_browser" type="checkbox" class="switch"></label>
+                </div>
+                <div class="actions"><button class="primary" type="submit">Save settings</button></div>
+            </form>
+            <section class="code-row" aria-labelledby="access-code">
+                <div><h2 id="access-code">Access code</h2><p>Use this code to connect from another device on your network.</p></div>
+                <code id="token"></code>
+                <button id="rotate" type="button" hidden>Generate new code</button>
+            </section>
+        </section>
+        <section id="logs-panel" class="panel wide-panel" hidden>
+            <header class="panel-header">
+                <button class="back" type="button" data-back><svg aria-hidden="true"><use href="#back" xlink:href="#back"/></svg> Installations</button>
+                <h1 tabindex="-1">Live logs</h1>
+                <p class="lead">Follow messages from the launcher and Linux.</p>
+            </header>
+            <pre id="logs" tabindex="0" aria-label="Live log output"></pre>
+        </section>
+    </div>
+    <div class="notices"><p id="error" role="alert"></p><p id="feedback" role="status"></p></div>
 </main>
-</body></html>
+</body>
+</html>

@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import struct
 import subprocess
@@ -46,10 +47,11 @@ def request(addr, port, path, method='GET', body=None, **headers):
         c.close()
 
 
-def ws(addr, port, target):
+def ws(addr, port, target, cookie=None):
     sock = socket.create_connection((addr, port), timeout=2)
+    auth = f'Cookie: {cookie}\r\n' if cookie else ''
     sock.sendall((f'GET {target} HTTP/1.1\r\nHost: {addr}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
-                  'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n').encode())
+                  f'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{auth}\r\n').encode())
     reader = sock.makefile('rb')
     response = reader.readline().strip()
     headers = {}
@@ -95,22 +97,32 @@ if __name__ == '__main__':
             p = subprocess.run([exe,'--root',tmp],capture_output=True,timeout=2)
             assert p.returncode == 1 and startup.read_text().splitlines()[-1].startswith('Bind manager: errno=')
             assert not (root/'token').exists()
-        (root/'token').write_text('not a valid token')
-        p = subprocess.run([exe,'--root',tmp],capture_output=True,timeout=2)
-        assert p.returncode == 1 and startup.read_text().splitlines()[-1].startswith('Load access token: errno=')
-        (root/'token').unlink()
+        for invalid in ('not a valid code', '0OI1LABC', 'x'*64):
+            (root/'token').write_text(invalid)
+            p = subprocess.run([exe,'--root',tmp],capture_output=True,timeout=2)
+            assert p.returncode == 1 and startup.read_text().splitlines()[-1].startswith('Load access token: errno=')
+        old_token = 'deadbeef'*8
+        (root/'token').write_text(old_token)
         proc = subprocess.Popen([exe,'--root',tmp],stderr=subprocess.PIPE)
         try:
             wait_port(port,proc)
             get = lambda addr, path, **h: request(addr,port,path,**h)
             post = lambda addr, path, b, **h: request(addr,port,path,'POST',b,**h)
             csrf = {'X-InnerOS':'1'}
-            assert get(local,'/api/settings')[0] == 200
+            status, _, body = get(local,'/api/settings')
+            settings = json.loads(body)
+            assert status == 200 and settings['can_rotate_token']
             assert startup.read_text().splitlines()[-1] == 'HTTP ready'
             assert get(local,'/api/settings',Host='evil.example')[0] == 403
             assert get(lan,'/api/settings')[0] == 401
-            assert get(lan,'/')[0] == 200
+            status, _, html = get(lan,'/')
+            assert status == 200
+            for fragment in (b'id="installations-title"', b'data-panel="settings-panel"',
+                             b'id="access-code"', b'maxlength="8"', b'Wait for a log viewer'):
+                assert fragment in html, fragment
             token = (root/'token').read_text()
+            assert re.fullmatch(r'[2-9A-HJ-NP-Z]{8}',token) and settings['token'] == token
+            wrong = [value for value in ('AAAAAAAA', 'BBBBBBBB', 'CCCCCCCC') if value != token]
             assert os.stat(root/'token').st_mode & 0o777 == 0o600
             assert post(lan,'/api/login',{'token':token})[0] == 403
             assert post(lan,'/api/login',{'token':'wrong'},**csrf)[0] == 401
@@ -118,7 +130,10 @@ if __name__ == '__main__':
             status, h, _ = post(lan,'/api/login',{'token':token},**csrf)
             assert status == 204 and 'HttpOnly' in h['Set-Cookie']
             auth = dict(Cookie=h['Set-Cookie'].split(';')[0])
-            assert get(lan,'/api/settings',**auth)[0] == 200
+            assert re.fullmatch(r'inneros=[a-f0-9]{32}',auth['Cookie'])
+            assert get(lan,'/api/settings',Cookie='inneros='+token)[0] == 401
+            status, _, body = get(lan,'/api/settings',**auth)
+            assert status == 200 and not json.loads(body)['can_rotate_token']
             assert post(lan,'/api/settings/token',{},**auth)[0] == 403
             sock, stream, reply, _ = ws(lan,port,'/ws/logs')
             with sock, stream:
@@ -129,11 +144,35 @@ if __name__ == '__main__':
                 op, line = frame(stream)
                 assert op == 0x81 and json.loads(line)['seq'] == 1
                 sock.sendall(bytes([0x89,0x81,1,2,3,4,ord('a')^1]))
+                for _ in range(3):  # Four failures including the earlier bad login.
+                    assert post(lan,'/api/login',{'token':wrong[0]},**csrf)[0] == 401
+                other, reader, reply, _ = ws(lan,port,'/ws/logs?token='+wrong[1])
+                with other, reader:
+                    assert b'401' in reply
+                assert post(lan,'/api/login',{'token':token},**csrf)[0] == 429
+                other, reader, reply, _ = ws(lan,port,'/ws/logs?token='+token)
+                with other, reader:
+                    assert b'429' in reply
+                assert get(lan,'/api/settings',**auth)[0] == 200
+                assert get(local,'/api/settings')[0] == 200
+                other, reader, reply, _ = ws(lan,port,'/ws/logs',auth['Cookie'])
+                with other, reader:
+                    assert b'101' in reply
                 assert frame(stream) == (0x8a,b'a')
                 assert post(local,'/api/settings/token',{},**csrf)[0] == 200
                 assert frame(stream)[0] == 0x88
             assert get(lan,'/api/settings',**auth)[0] == 401
-            assert (root/'token').read_text() != token
+            rotated = (root/'token').read_text()
+            assert re.fullmatch(r'[2-9A-HJ-NP-Z]{8}',rotated) and rotated != token
+            assert post(lan,'/api/login',{'token':old_token},**csrf)[0] == 401
+            assert post(lan,'/api/login',{'token':rotated},**csrf)[0] == 204
+            assert post(local,'/api/upgrade',{},**csrf)[0] == 202
+            assert proc.wait(timeout=3) == 0
+            proc = subprocess.Popen([exe,'--root',tmp],stderr=subprocess.PIPE)
+            wait_port(port,proc)
+            assert get(lan,'/api/settings',**auth)[0] == 401
+            assert json.loads(get(local,'/api/settings')[2])['token'] == rotated
+            assert post(lan,'/api/login',{'token':rotated},**csrf)[0] == 204
             assert post(local,'/api/upgrade',{},**csrf)[0] == 202
             assert proc.wait(timeout=3) == 0
         finally:

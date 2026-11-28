@@ -42,6 +42,7 @@ static void settings(Manager *m, Http *r, const char *action)
         char error[IO_ERROR];
         json_object *o = yaml_parse(path,error);
         if (o) {
+            json_object_object_add(o,"can_rotate_token",json_object_new_boolean(r->local));
             json_object_object_add(o,"token",json_object_new_string(m->token));
             int autoload = platform_autoload(-1);
             json_object_object_add(o,"autoload_available",json_object_new_boolean(autoload>=0));
@@ -74,11 +75,10 @@ static void settings(Manager *m, Http *r, const char *action)
         int rc = token_rotate(m);
         char token[IO_TOKEN+1]; strcpy(token,m->token);
         pthread_mutex_unlock(&m->lock);
-        if (rc) { api_error(r,500,"Could not replace token"); return; }
-        char body[100], cookie[160];
+        if (rc) { api_error(r,500,"Could not replace access code"); return; }
+        char body[100];
         snprintf(body,sizeof(body),"{\"token\":\"%s\"}",token);
-        snprintf(cookie,sizeof(cookie),"Set-Cookie: inneros=%s; Path=/; HttpOnly; SameSite=Strict\r\n",token);
-        http_send(r,200,"application/json",body,strlen(body),cookie); return;
+        http_send(r,200,"application/json",body,strlen(body),NULL); return;
     }
     json_object *o = http_json(r);
     if (!o) { api_error(r,400,"Expected settings object"); return; }

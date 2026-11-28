@@ -31,7 +31,7 @@ int platform_load(const char *path);
 pid_t platform_compositor(const Launch *launch);
 int platform_alive(pid_t pid);
 int platform_close(Manager *m, pid_t pid);
-int platform_title(Manager *m, const char *title, const char *id, const char *name);
+int platform_title(Manager *m, const char *title, const char *id, const char *name, const char *profile);
 int platform_untitle(const char *title);
 int platform_autoload(int request); /* -1=query, 0=disable, 1=enable; returns enabled or -1 */
 

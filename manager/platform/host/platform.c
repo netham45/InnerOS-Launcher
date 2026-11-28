@@ -77,9 +77,9 @@ pid_t platform_compositor(const Launch *l)
 int platform_alive(pid_t pid) { return pid > 0 && (!kill(pid,0) || errno == EPERM); }
 int platform_close(Manager *m, pid_t pid) { (void)m; return kill(pid,SIGKILL); }
 
-int platform_title(Manager *m, const char *title, const char *id, const char *name)
+int platform_title(Manager *m, const char *title, const char *id, const char *name, const char *profile)
 {
-    (void)m; (void)title; (void)id; (void)name;
+    (void)m; (void)title; (void)id; (void)name; (void)profile;
     errno = ENOTSUP; return -1;
 }
 int platform_untitle(const char *title) { (void)title; errno = ENOTSUP; return -1; }

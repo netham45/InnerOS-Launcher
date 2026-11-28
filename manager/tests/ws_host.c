@@ -11,7 +11,7 @@ typedef struct { Manager *manager; int fd; } Viewer;
 static void *serve(void *opaque)
 {
     Viewer *ctx=opaque;
-    ws_serve(ctx->manager,ctx->fd,false,"dGhlIHNhbXBsZSBub25jZQ==",1);
+    ws_serve(ctx->manager,ctx->fd,NULL,"dGhlIHNhbXBsZSBub25jZQ==",1);
     close(ctx->fd);
     return NULL;
 }

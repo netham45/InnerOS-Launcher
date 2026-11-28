@@ -178,14 +178,22 @@ def png_icon(path):
                      chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b''))
 
 
+def tile_resources(directory):
+    fallback = directory / 'icon0.png'
+    png_icon(fallback)
+    yield fallback, 'assets/icon0.png'
+    for tile in ('inneros', 'debian', 'ubuntu', 'kubuntu', 'fedora', 'bazzite'):
+        name = f'{tile}.png'
+        yield ROOT / 'assets/tiles/ps5' / name, f'assets/{name}'
+
+
 def local_resources(directory, tag, commit):
     ps5 = ROOT / 'build/ps5'
-    png_icon(directory / 'icon0.png')
     (directory / 'autostart.txt').touch()
     for file, dest in ((ps5 / 'inneros-manager.elf', 'bin/inneros-manager.elf'),
                        (ps5 / 'close.elf', 'bin/close.elf'),
-                       (directory / 'icon0.png', 'assets/icon0.png'),
-                       (directory / 'autostart.txt', 'native/autostart.txt')):
+                       (directory / 'autostart.txt', 'native/autostart.txt'),
+                       *tile_resources(directory)):
         yield file, dict(name=file.name, path=dest, size=file.stat().st_size,
                          repo='netham45/InnerOS-Launcher', tag=tag, commit=commit)
 

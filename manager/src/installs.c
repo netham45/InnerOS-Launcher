@@ -222,7 +222,8 @@ static int dashboard(Manager *m, const char *id, json_object *c, const char *yam
         if (i == 10000) { errno = ENOSPC; goto fail; }
         snprintf(title,sizeof(title),"INOS1%04u",i);
     }
-    if (platform_title(m,title,id,string_field(c,"name"))) goto fail;
+    const char *profile = string_field(field(c,"distro"),"profile");
+    if (platform_title(m,title,id,string_field(c,"name"),profile)) goto fail;
     json_object_object_add(dash,"title_id",json_object_new_string(title));
     if (!save_json(yaml,c)) return 0;
     if (!existing) platform_untitle(title);

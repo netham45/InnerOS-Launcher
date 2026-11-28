@@ -69,7 +69,7 @@ static int read_control(int fd, unsigned char b[131], size_t *n, uint64_t *last)
     return 0;
 }
 
-void ws_serve(Manager *m, int fd, bool lan, const char *key, uint64_t seq)
+void ws_serve(Manager *m, int fd, const char *session, const char *key, uint64_t seq)
 {
     Http r = {.fd = fd};
     if (!key || strlen(key) != 24 || strspn(key,b64) != 22 || strcmp(key+22,"==") ||
@@ -99,9 +99,9 @@ void ws_serve(Manager *m, int fd, bool lan, const char *key, uint64_t seq)
     setsockopt(fd,SOL_SOCKET,SO_SNDBUF,&sendbuf,sizeof(sendbuf));
     if (fcntl(fd,F_SETFL,O_NONBLOCK) < 0) goto end;
     pthread_mutex_lock(&m->lock);
-    char token[IO_TOKEN+1];
-    strcpy(token,m->token);
-    if (lan) { ++m->lan_viewers; joined = true; pthread_cond_broadcast(&m->changed); }
+    if (session && secret_equal(session,m->session,IO_SESSION)) {
+        ++m->lan_viewers; joined = true; pthread_cond_broadcast(&m->changed);
+    }
     pthread_mutex_unlock(&m->lock);
     bool live = false;
     uint64_t ping = mono_ms(), last = ping;
@@ -109,7 +109,7 @@ void ws_serve(Manager *m, int fd, bool lan, const char *key, uint64_t seq)
     unsigned char input[131];
     while (true) {
         pthread_mutex_lock(&m->lock);
-        bool stop = m->exiting || (lan && !token_equal(token,m->token));
+        bool stop = m->exiting || (session && !secret_equal(session,m->session,IO_SESSION));
         pthread_mutex_unlock(&m->lock);
         if (stop) { frame(fd,8,"\x03\xe9",2); break; }
         LogLine l;

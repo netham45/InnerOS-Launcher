@@ -70,11 +70,26 @@ static int load_shell_modules(void)
     return 0;
 }
 
-int platform_title(Manager *m, const char *title, const char *id, const char *name)
+static const char *title_icon(const char *id, const char *profile)
+{
+    static const struct { const char *profile, *file; } logos[] = {
+        {"debian","debian.png"}, {"ubuntu","ubuntu.png"}, {"kubuntu","kubuntu.png"},
+        {"fedora","fedora.png"}, {"bazzite","bazzite.png"}
+    };
+    if (!id) return "inneros.png";
+    if (profile) {
+        for (size_t i = 0; i < sizeof(logos)/sizeof(*logos); ++i)
+            if (!strcmp(profile,logos[i].profile)) return logos[i].file;
+    }
+    return "icon0.png";
+}
+
+int platform_title(Manager *m, const char *title, const char *id, const char *name, const char *profile)
 {
     char dir[PATH_MAX], path[PATH_MAX], icon_path[PATH_MAX], url[128];
     snprintf(dir,sizeof(dir),"/user/app/%s/sce_sys",title);
-    if (mkdirs(dir,0755) || path_make(path,dir,"icon0.png") || path_make(icon_path,m->root,"assets/icon0.png")) return -1;
+    if (mkdirs(dir,0755) || path_make(path,dir,"icon0.png") ||
+        path_make(icon_path,m->root,"assets/%s",title_icon(id,profile))) return -1;
     size_t size;
     char *icon = read_small(icon_path,1048576,&size);
     int rc = icon ? atomic_write(path,icon,size,0644) : -1;
@@ -129,7 +144,7 @@ int platform_init(Manager *m, bool first)
     if (rc || load_shell_modules()) return -1;
     int user_rc = ps5_shell.sceUserServiceInitialize(NULL);
     ps5log("sceUserServiceInitialize rc=0x%x",user_rc);
-    bool registered = !platform_title(m,MAIN_TITLE,NULL,"InnerOS Linux");
+    bool registered = !platform_title(m,MAIN_TITLE,NULL,"InnerOS Linux",NULL);
     if (!first) return 0;
     bool launched = false;
     if (m->cfg.open_browser) {

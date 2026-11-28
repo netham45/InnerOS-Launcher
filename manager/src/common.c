@@ -245,36 +245,59 @@ void clear_bytes(void *data, size_t size)
     while (size--) *p++ = 0;
 }
 
-bool token_equal(const char *a, const char *b)
+static const char code_alphabet[] = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+static const char hex[] = "0123456789abcdef";
+_Static_assert(sizeof(code_alphabet) == 33, "access code needs 32 symbols");
+
+bool secret_equal(const char *a, const char *b, size_t n)
 {
-    if (!a || !b || strlen(a) != IO_TOKEN || strlen(b) != IO_TOKEN) return false;
     unsigned diff = 0;
-    for (size_t i = 0; i < IO_TOKEN; ++i) diff |= (unsigned char)a[i] ^ (unsigned char)b[i];
+    for (size_t i = 0; i < n; ++i) diff |= (unsigned char)a[i] ^ (unsigned char)b[i];
     return diff == 0;
 }
+
+static void set_session(Manager *m, const unsigned char *rnd)
+{
+    for (size_t i = 0; i < IO_SESSION / 2; ++i) {
+        m->session[2*i] = hex[rnd[i] >> 4];
+        m->session[2*i+1] = hex[rnd[i] & 15];
+    }
+    m->session[IO_SESSION] = 0;
+}
+
 int token_rotate(Manager *m)
 {
-    const char *hex = "0123456789abcdef";
-    unsigned char rnd[IO_TOKEN / 2];
+    unsigned char rnd[IO_TOKEN + IO_SESSION / 2];
     char token[IO_TOKEN + 1], path[PATH_MAX];
-    if (random_bytes(rnd,sizeof(rnd)) || path_make(path,m->root,"token")) return -1;
-    for (size_t i = 0; i < sizeof(rnd); ++i) {
-        token[2*i] = hex[rnd[i] >> 4]; token[2*i+1] = hex[rnd[i] & 15];
-    }
-    token[IO_TOKEN] = 0;
-    if (atomic_write(path, token, IO_TOKEN, 0600)) return -1;
-    memcpy(m->token, token, sizeof(token));
+    if (path_make(path,m->root,"token")) return -1;
+    do {
+        if (random_bytes(rnd,sizeof(rnd))) return -1;
+        for (size_t i = 0; i < IO_TOKEN; ++i) token[i] = code_alphabet[rnd[i] & 31];
+        token[IO_TOKEN] = 0;
+    } while (secret_equal(token,m->token,IO_TOKEN));
+    if (atomic_write(path,token,IO_TOKEN,0600)) return -1;
+    memcpy(m->token,token,sizeof(token));
+    set_session(m,rnd+IO_TOKEN);
+    m->code_failures = 0;
+    m->code_retry_at = 0;
     return 0;
 }
+
 int token_load(Manager *m)
 {
+    enum { LEGACY_TOKEN = 64 };
     char path[PATH_MAX]; size_t n;
-    if (path_make(path, m->root, "token")) return -1;
-    char *s = read_small(path, IO_TOKEN, &n);
+    if (path_make(path,m->root,"token")) return -1;
+    char *s = read_small(path,LEGACY_TOKEN,&n);
     if (!s) return errno == ENOENT ? token_rotate(m) : -1;
-    bool ok = n == IO_TOKEN && strspn(s, "0123456789abcdef") == n;
-    if (ok) memcpy(m->token, s, IO_TOKEN + 1);
+    bool ok = n == IO_TOKEN && strspn(s,code_alphabet) == n;
+    bool legacy = n == LEGACY_TOKEN && strspn(s,hex) == n;
+    if (ok) memcpy(m->token,s,IO_TOKEN+1);
     free(s);
-    if (!ok) errno = EINVAL;
-    return ok ? 0 : -1;
+    if (legacy) return token_rotate(m);
+    if (!ok) { errno = EINVAL; return -1; }
+    unsigned char rnd[IO_SESSION / 2];
+    if (random_bytes(rnd,sizeof(rnd))) return -1;
+    set_session(m,rnd);
+    return 0;
 }

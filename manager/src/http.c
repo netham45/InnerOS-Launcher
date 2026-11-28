@@ -15,6 +15,8 @@
 
 #define CLIENTS 24
 #define HEADERS 8192
+#define CODE_ATTEMPTS 5
+#define CODE_WINDOW_MS 30000
 extern const unsigned char ui_html[], ui_html_end[], ui_js[], ui_js_end[], ui_css[], ui_css_end[];
 
 static bool same(const char *a, const char *b) { return a && !strcmp(a,b); }
@@ -120,6 +122,7 @@ int http_head(Http *r, unsigned status, const char *type, uint64_t length, const
     case 409: reason="Conflict"; break;
     case 411: reason="Length Required"; break;
     case 413: reason="Content Too Large"; break;
+    case 429: reason="Too Many Requests"; break;
     case 500: reason="Internal Server Error"; break;
     case 503: reason="Service Unavailable"; break;
     default: reason="Error"; break;
@@ -190,19 +193,34 @@ static bool loop_host(const char *host, unsigned port)
     return false;
 }
 
-static bool cookie(const char *s, const char *token)
+static bool cookie(const char *s, const char *session)
 {
+    static const char name[] = "inneros=";
     while (s && *s) {
         s += strspn(s," ;\t");
         size_t n = strcspn(s,";");
-        if (n == sizeof("inneros=")-1+IO_TOKEN && !strncmp(s,"inneros=",sizeof("inneros=")-1)) {
-            char value[IO_TOKEN+1];
-            memcpy(value,s+sizeof("inneros=")-1,IO_TOKEN); value[IO_TOKEN] = 0;
-            return token_equal(value,token);
-        }
+        if (n == sizeof(name)-1+IO_SESSION && !strncmp(s,name,sizeof(name)-1))
+            return secret_equal(s+sizeof(name)-1,session,IO_SESSION);
         s += n;
     }
     return false;
+}
+
+/* Called under m->lock. Count guesses across both access-code entry points. */
+static unsigned code_status(Manager *m, bool local, const char *code)
+{
+    uint64_t now = local ? 0 : mono_ms();
+    if (!local && now >= m->code_retry_at) m->code_failures = 0;
+    if (!local && m->code_failures >= CODE_ATTEMPTS) return 429;
+    if (code && strlen(code) == IO_TOKEN && secret_equal(code,m->token,IO_TOKEN)) return 200;
+    if (!local && (!m->code_failures++ || m->code_failures == CODE_ATTEMPTS))
+        m->code_retry_at = now + CODE_WINDOW_MS;
+    return 401;
+}
+
+static void code_error(Http *r, unsigned status)
+{
+    api_error(r,status,status == 429 ? "Too many incorrect codes. Wait 30 seconds and try again." : "Incorrect access code");
 }
 
 static bool query(const char *s, const char *key, char *buf, size_t cap)
@@ -241,24 +259,30 @@ static void route(Manager *m, Http *r)
         http_send(r,200,"text/css; charset=utf-8",ui_css,(size_t)(ui_css_end-ui_css),NULL); return;
     }
     bool ws = get && !strcmp(path,"/ws/logs");
-    pthread_mutex_lock(&m->lock);
-    char token[IO_TOKEN+1], supplied[IO_TOKEN+1];
-    strcpy(token,m->token);
-    bool stop = m->exiting;
-    pthread_mutex_unlock(&m->lock);
+    char session[IO_SESSION+1];
     if (post && !strcmp(path,"/api/login")) {
         json_object *o = http_json(r);
-        bool ok = token_equal(token,string_field(o,"token"));
+        pthread_mutex_lock(&m->lock);
+        unsigned status = code_status(m,r->local,string_field(o,"token"));
+        if (status == 200) memcpy(session,m->session,sizeof(session));
+        pthread_mutex_unlock(&m->lock);
         json_object_put(o);
-        if (!ok) { api_error(r,401,"Bad access token"); return; }
+        if (status != 200) { code_error(r,status); return; }
         char c[160];
-        snprintf(c,sizeof(c),"Set-Cookie: inneros=%s; Path=/; HttpOnly; SameSite=Strict\r\n",token);
+        snprintf(c,sizeof(c),"Set-Cookie: inneros=%s; Path=/; HttpOnly; SameSite=Strict\r\n",session);
         http_send(r,204,"application/json",NULL,0,c); return;
     }
-    if (!r->local && !cookie(r->cookie,token) &&
-        !(ws && query(qs,"token",supplied,sizeof(supplied)) && token_equal(token,supplied))) {
-        api_error(r,401,"Access token required"); return;
+    pthread_mutex_lock(&m->lock);
+    bool stop = m->exiting;
+    unsigned status = 200;
+    if (!r->local && !cookie(r->cookie,m->session)) {
+        char supplied[IO_TOKEN+1];
+        status = ws && query(qs,"token",supplied,sizeof(supplied)) ? code_status(m,false,supplied) : 401;
     }
+    if (ws && !r->local && status == 200) memcpy(session,m->session,sizeof(session));
+    pthread_mutex_unlock(&m->lock);
+    if (status == 429) { code_error(r,status); return; }
+    if (status != 200) { api_error(r,401,"Access code required"); return; }
     if (stop) { api_error(r,503,"Manager is upgrading"); return; }
     if (ws) {
         uint64_t seq = 0;
@@ -267,7 +291,7 @@ static void route(Manager *m, Http *r)
             (query(qs,"from",value,sizeof(value)) && !number(value,&seq))) {
             api_error(r,400,"Invalid WebSocket upgrade"); return;
         }
-        ws_serve(m,r->fd,!r->local,r->ws_key,seq); return;
+        ws_serve(m,r->fd,r->local ? NULL : session,r->ws_key,seq); return;
     }
     if (post && !strcmp(path,"/api/upgrade")) {
         if (!r->local) { api_error(r,403,"Loopback only"); return; }

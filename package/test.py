@@ -8,12 +8,13 @@ import socket
 import ssl
 import subprocess
 import tempfile
+import struct
 import threading
 import urllib.error
 import urllib.request
 from unittest.mock import patch
 
-from build import ASSETS, ROOT, ReleaseRedirect, download, private_release
+from build import ASSETS, ROOT, ReleaseRedirect, download, emit_table, private_release, tile_resources
 
 
 def configure(root):
@@ -51,6 +52,23 @@ def run_fixtures(root):
     (releases/first['repo']/first['tag']/first['name']).write_bytes(b'wrong size')
     p=subprocess.run(cmd,cwd=ROOT,capture_output=True,text=True,timeout=3)
     assert p.returncode==1 and 'wrong asset size' in p.stderr
+
+
+def check_tiles(root):
+    icons = list(tile_resources(root))
+    names = {'icon0', 'inneros', 'debian', 'ubuntu', 'kubuntu', 'fedora', 'bazzite'}
+    assert {path for _, path in icons} == {f'assets/{name}.png' for name in names}
+    assert len(icons) == len(names)
+    for file, _ in icons:
+        data = file.read_bytes()
+        assert len(data) < 1048576
+        assert data.startswith(b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR')
+        assert struct.unpack('!IIBBBBB', data[16:29]) == (512, 512, 8, 2, 0, 0, 0)
+    table = root/'tile-resources.c'
+    emit_table(table, [(file, dict(path=path, name=file.name)) for file, path in icons])
+    text = table.read_text()
+    assert text.count('.incbin') == len(names)
+    assert all(f'"assets/{name}.png"' in text for name in names)
 
 
 def reject_non_github(root):
@@ -116,6 +134,7 @@ def reject_tls(root):
 with tempfile.TemporaryDirectory(prefix='inos-package-') as tmp:
     root=Path(tmp)
     run_fixtures(root)
+    check_tiles(root)
     reject_non_github(root)
     authenticate_private_release(root)
     reject_tls(root)
