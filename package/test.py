@@ -45,6 +45,7 @@ def run_fixtures(root):
     assert json.loads((out/'bundle-contents.json').read_text())=={'resources':expected}
     src=(out/'resources.c').read_text()
     assert src.count('.incbin')==len(expected) and 'SHA256SUMS' not in src
+    assert src.count('.pushsection .rodata.inneros_assets,')==len(expected)
     assert not (out/'inneros-launcher.elf').exists()
     first = expected[0]
     (releases/first['repo']/first['tag']/first['name']).write_bytes(b'wrong size')

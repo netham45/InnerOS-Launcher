@@ -196,7 +196,8 @@ def emit_table(path, items):
     for i, (file, meta) in enumerate(items):
         symbol = f'inneros_resource_{i}'
         asm_path = json.dumps(str(file.resolve()))
-        assembly = (f'.pushsection .inneros_assets,"a",@progbits\n'
+        # The SDK linker script supplies the CRT image symbols and collects .rodata.*.
+        assembly = (f'.pushsection .rodata.inneros_assets,"a",@progbits\n'
                     f'.global {symbol}, {symbol}_end\n.hidden {symbol}, {symbol}_end\n'
                     f'{symbol}:\n.incbin {asm_path}\n{symbol}_end:\n.popsection\n')
         lines.append(f'__asm__({json.dumps(assembly)});')
