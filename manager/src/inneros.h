@@ -60,6 +60,8 @@ const char *string_field(json_object *o, const char *key);
 int save_json(const char *path, json_object *o);
 bool valid_id(const char *s);
 int loop_connect(unsigned port, int timeout_ms);
+/* Return 0 only when this process can bind the loopback port without reuse. */
+int loop_bind_probe(unsigned port);
 int random_bytes(void *data, size_t size);
 void clear_bytes(void *data, size_t size);
 int token_load(Manager *m);

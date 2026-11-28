@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef INNEROS_PS5
+#include "console.h"
 #include <ps5/klog.h>
 #include <sys/syscall.h>
 #endif
@@ -22,6 +23,11 @@ int main(int argc, char **argv)
     (void)argc; (void)argv;
     syscall(SYS_thr_set_name,-1,"inneros-manager");
     klog_puts("InnerOS manager: main entered");
+    /* Keep ownership until exit, including while starting up or draining clients. */
+    if (mkdirs(IO_ROOT "/run",0700) || ps5_manager_lock()<0) {
+        klog_perror("InnerOS manager ownership");
+        return 1;
+    }
 #endif
     if (*root != '/' || strlen(root) > 256 || strpbrk(root,"\r\n:|")) return 2;
     strcpy(m.root,root);

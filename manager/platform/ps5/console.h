@@ -40,6 +40,10 @@ int sceLncUtilGetAppTitleId(uint32_t id, char *title);
 int sceLncUtilSuspendApp(uint32_t id);
 uint32_t sceLncUtilKillApp(uint32_t id);
 int ps5_elfldr(const char *path);
+/* Payload Manager-compatible raw ELF transfer to the resident elfldr. */
+int ps5_elfldr_raw(const char *path);
+/* The returned descriptor owns the manager slot until closed or process exit. */
+int ps5_manager_lock(void);
 void ps5_notify(const char *text);
 int ps5_process_walk(int (*visit)(const struct kinfo_proc *, void *), void *context);
 #endif

@@ -2,11 +2,13 @@
 #include "bundle.h"
 #include "inneros.h"
 #include <assert.h>
+#include <arpa/inet.h>
 #include <errno.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -30,6 +32,16 @@ static void dir_step(const char *op, const char *path, int rc, int error)
 int main(int argc, char **argv)
 {
     assert(argc==2);
+    int listener = socket(AF_INET,SOCK_STREAM,0);
+    struct sockaddr_in any = {.sin_family=AF_INET,.sin_addr.s_addr=htonl(INADDR_ANY)};
+    socklen_t addrlen = sizeof(any);
+    assert(listener>=0 && !bind(listener,(struct sockaddr *)&any,sizeof(any)));
+    assert(!getsockname(listener,(struct sockaddr *)&any,&addrlen));
+    unsigned port = ntohs(any.sin_port);
+    assert(port && loop_bind_probe(port)==-1 && errno==EADDRINUSE);
+    assert(!listen(listener,1));
+    assert(loop_bind_probe(port)==-1 && errno==EADDRINUSE);
+    assert(!close(listener) && !loop_bind_probe(port));
     char traced[PATH_MAX];
     assert(!path_make(traced,argv[1],"traced"));
     trace_path = traced;

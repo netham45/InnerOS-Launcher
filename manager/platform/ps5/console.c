@@ -2,8 +2,10 @@
 #include "inneros.h"
 #include "console.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
@@ -22,6 +24,40 @@ int ps5_elfldr(const char *path)
     if (!rc) shutdown(fd,SHUT_WR);
     close(fd);
     return rc;
+}
+
+int ps5_elfldr_raw(const char *path)
+{
+    int in = open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (in<0) return -1;
+    int rc = -1, fd = loop_connect(9021,500);
+    if (fd>=0) {
+        struct timeval timeout = {.tv_sec=2};
+        if (!setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout))) {
+            unsigned char buf[16384];
+            for (;;) {
+                ssize_t n = read(in,buf,sizeof(buf));
+                if (n<0 && errno==EINTR) continue;
+                if (n<=0) { rc = n<0 ? -1 : 0; break; }
+                if (fd_write(fd,buf,(size_t)n)) break;
+            }
+        }
+    }
+    int saved = errno;
+    if (fd>=0) close(fd);
+    close(in);
+    errno = saved;
+    return rc;
+}
+
+int ps5_manager_lock(void)
+{
+    int fd = open(IO_ROOT "/run/manager.lock",O_WRONLY|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
+    if (fd<0 || !flock(fd,LOCK_EX|LOCK_NB)) return fd;
+    int saved = errno;
+    close(fd);
+    errno = saved;
+    return -1;
 }
 
 void ps5_notify(const char *text)

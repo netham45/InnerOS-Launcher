@@ -210,6 +210,18 @@ fail:;
     return -1;
 }
 
+int loop_bind_probe(unsigned port)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    int rc = bind(fd,(struct sockaddr *)&a,sizeof(a));
+    int saved = errno;
+    close(fd);
+    errno = saved;
+    return rc;
+}
+
 int random_bytes(void *data, size_t size)
 {
 #ifdef INNEROS_PS5

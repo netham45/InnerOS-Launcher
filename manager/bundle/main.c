@@ -46,17 +46,31 @@ static int upgrade(int fd)
     return -1;
 }
 
-static int wait_port(bool running, unsigned timeout_ms)
+static int claim_idle_manager(unsigned timeout_ms)
+{
+    const uint64_t end = mono_ms()+timeout_ms;
+    for (;;) {
+        int lock = ps5_manager_lock();
+        if (lock>=0) {
+            if (!loop_bind_probe(IO_PORT)) return lock;
+            int error = errno;
+            close(lock);
+            errno = error;
+            if (error!=EADDRINUSE) return -1;
+        } else if (errno!=EWOULDBLOCK) return -1;
+        if (!timeout_ms) return -1;
+        if (mono_ms()>=end) { errno=ETIMEDOUT; return -1; }
+        poll(NULL,0,200);
+    }
+}
+
+static int wait_manager(unsigned timeout_ms)
 {
     const uint64_t end=mono_ms()+timeout_ms;
     do {
         int fd=loop_connect(IO_PORT,150);
-        if (fd>=0) {
-            close(fd);
-            if (running) return 0;
-        } else if (errno==ECONNREFUSED) {
-            if (!running) return 0;
-        } else if (errno!=ETIMEDOUT) return -1;
+        if (fd>=0) { close(fd); return 0; }
+        if (errno!=ECONNREFUSED && errno!=ETIMEDOUT) return -1;
         poll(NULL,0,200);
     } while (mono_ms()<end);
     errno=ETIMEDOUT; return -1;
@@ -90,15 +104,24 @@ int main(void)
     int lock=open(IO_ROOT "/run/bundle.lock",O_WRONLY|O_CREAT|O_NOFOLLOW,0600);
     startup_step("open",IO_ROOT "/run/bundle.lock",lock < 0 ? -1 : 0,lock < 0 ? errno : 0);
     if (lock<0) goto done;
+    int owner = -1;
     if (flock(lock,LOCK_EX|LOCK_NB)) { ps5_notify("Another InnerOS bundle is already active"); goto end; }
     int existing=loop_connect(IO_PORT,150);
+    int probe_error = existing<0 ? errno : 0;
+    startup_step("manager connection probe",NULL,existing<0 ? -1 : 0,probe_error);
     if (existing>=0) {
         int accepted=upgrade(existing);
         close(existing);
         if (accepted) { ps5_notify("Could not request an InnerOS upgrade"); goto end; }
         ps5_notify("InnerOS will upgrade after the current session ends");
-        if (wait_port(false,20*60*1000)) { ps5_notify("InnerOS is still busy. Launch the bundle again once idle."); goto end; }
-    } else if (errno!=ECONNREFUSED) { ps5_notify("Could not check whether the InnerOS manager is running"); goto end; }
+    }
+    owner = claim_idle_manager(existing>=0 ? 20*60*1000 : 0);
+    startup_step("manager idle claim",NULL,owner<0 ? -1 : 0,owner<0 ? errno : 0);
+    if (owner<0) {
+        ps5_notify(existing>=0 ? "InnerOS is still busy. Launch the bundle again once idle." :
+                                 "Could not confirm the InnerOS manager is stopped");
+        goto end;
+    }
     for (const Resource *r=resources;r->name;++r) {
         if (extract_resource(IO_ROOT,r)<0) {
             char error[240]; snprintf(error,sizeof(error),"Could not extract InnerOS asset %.140s: %s",r->name,strerror(errno));
@@ -106,15 +129,18 @@ int main(void)
         }
     }
     const char *manager = IO_ROOT "/bin/inneros-manager.elf";
-    int start_rc = ps5_elfldr(manager);
-    startup_step("elfldr request",manager,start_rc,start_rc ? errno : 0);
+    close(owner);
+    owner = -1;
+    int start_rc = ps5_elfldr_raw(manager);
+    startup_step("elfldr raw transfer",manager,start_rc,start_rc ? errno : 0);
     if (!start_rc) {
-        start_rc = wait_port(true,15000);
+        start_rc = wait_manager(15000);
         startup_step("manager listen",NULL,start_rc,start_rc ? errno : 0);
     }
     if (start_rc) { ps5_notify("InnerOS manager did not start"); goto end; }
     rc=0;
 end:
+    if (owner>=0) close(owner);
     close(lock);
 done:
     startup_step("exit",NULL,rc,0);
