@@ -9,6 +9,8 @@ permissions:
 jobs:
   package:
     uses: ./.github/workflows/package.yml
+    secrets:
+      INNEROS_KERNEL_TOKEN: ${{ secrets.INNEROS_KERNEL_TOKEN }}
     permissions:
       contents: read
   release:

@@ -2,6 +2,7 @@
 """Package release artifacts, never build upstream components here."""
 import argparse
 import binascii
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,7 @@ ASSETS = {
         'provisioner.squashfs': 'installer/provisioner.squashfs', 'profiles.json': 'installer/profiles.json',
     }),
 }
+PRIVATE_REPOS = {'netham45/inneros-kernel', 'netham45/inneros-images'}
 REDIRECTS = {'objects.githubusercontent.com', 'release-assets.githubusercontent.com'}
 MANIFEST_LIMIT = 1048576
 
@@ -91,9 +93,36 @@ def fetch(repo, tag, name, output, limit, exact, fixture):
             copy_asset(source, output, limit, exact)
 
 
+def private_release(repo, tag, token):
+    if not token:
+        raise ValueError(f'{repo}@{tag}: set INNEROS_KERNEL_TOKEN with Contents: read access')
+    base = f'https://api.github.com/repos/{repo}/releases'
+    opener = urllib.request.build_opener(ReleaseRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+
+    def request(path, accept):
+        req = urllib.request.Request(f'{base}/{path}', headers={'Accept': accept})
+        # A presigned asset URL needs no GitHub credential.
+        req.add_unredirected_header('Authorization', f'Bearer {token}')
+        return opener.open(req, timeout=30)
+
+    with request(f'tags/{tag}', 'application/vnd.github+json') as response:
+        assets = {asset['name']: asset['id'] for asset in json.load(response)['assets']}
+
+    def fetch_asset(name, output, limit, exact):
+        if name not in assets:
+            raise ValueError(f'{repo}@{tag}: missing release asset {name}')
+        with request(f'assets/{assets[name]:d}', 'application/octet-stream') as response:
+            copy_asset(response, output, limit, exact)
+
+    return fetch_asset
+
+
 def pinned_resources(pins, downloads, fixture):
     if not isinstance(pins, dict) or set(pins) != set(ASSETS):
         raise ValueError('Expected exactly the core, loader, frontend and provisioner pins')
+    # Don't propagate the download credential to compiler subprocesses.
+    token = os.environ.pop('INNEROS_KERNEL_TOKEN', '') if fixture is None else ''
+    private = {}
     for group, (manifest, required) in ASSETS.items():
         pin = pins[group]
         if not isinstance(pin, dict) or set(pin) != {'repo', 'tag'}:
@@ -101,10 +130,17 @@ def pinned_resources(pins, downloads, fixture):
         repo, tag = pin['repo'], pin['tag']
         if not isinstance(repo, str) or not REPO.fullmatch(repo) or not isinstance(tag, str) or not FILE.fullmatch(tag):
             raise ValueError(f'{group}: invalid GitHub repo or release tag')
+        if fixture is None and repo.casefold() in PRIVATE_REPOS:
+            key = (repo, tag)
+            if key not in private:
+                private[key] = private_release(repo, tag, token)
+            fetch_asset = private[key]
+        else:
+            fetch_asset = partial(fetch, repo, tag, fixture=fixture)
         directory = downloads / group
         directory.mkdir(parents=True, exist_ok=True)
         manifest_path = directory / manifest
-        fetch(repo, tag, manifest, manifest_path, MANIFEST_LIMIT, False, fixture)
+        fetch_asset(manifest, manifest_path, MANIFEST_LIMIT, False)
         contents = json.loads(manifest_path.read_bytes())
         if not isinstance(contents, dict) or not isinstance(contents.get('repo'), str) or contents['repo'].casefold() != repo.casefold():
             raise ValueError(f'{manifest}: repo mismatch')
@@ -123,7 +159,7 @@ def pinned_resources(pins, downloads, fixture):
             if name not in files:
                 raise ValueError(f'{manifest}: missing runtime asset {name}')
             local = directory / name
-            fetch(repo, tag, name, local, files[name], True, fixture)
+            fetch_asset(name, local, files[name], True)
             yield local, dict(name=name, path=dest, size=files[name], repo=repo, tag=tag, commit=commit)
 
 

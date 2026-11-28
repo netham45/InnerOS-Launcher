@@ -50,4 +50,5 @@ sdk=$(realpath -m "${PS5_PAYLOAD_SDK:-$root/build/sdk}")
 exec podman run --rm --network=host --userns=keep-id --user "$(id -u):$(id -g)" \
     --volume "$root:$root:rw" --volume "$sdk:$sdk:ro" --workdir "$root" \
     --env "PS5_PAYLOAD_SDK=$sdk" --env "PS5_BUILD_JOBS=${PS5_BUILD_JOBS:-4}" \
+    --env INNEROS_KERNEL_TOKEN \
     "$image" "$@"

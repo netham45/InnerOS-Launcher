@@ -5,6 +5,9 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    secrets:
+      INNEROS_KERNEL_TOKEN:
+        required: true
 
 permissions:
   contents: read
@@ -25,7 +28,12 @@ jobs:
           make test-b7 test-b8 test-b11 test-b12 test-b10
           PYTHONDONTWRITEBYTECODE=1 python3 package/test.py
       - name: Package pinned component releases
-        run: bash package/build.sh --tag "$GITHUB_REF_NAME"
+        env:
+          # Fine-grained PAT with Contents: read on InnerOS-Kernel and InnerOS-Images.
+          INNEROS_KERNEL_TOKEN: ${{ secrets.INNEROS_KERNEL_TOKEN }}
+        run: |
+          : "${INNEROS_KERNEL_TOKEN:?Set the read-only INNEROS_KERNEL_TOKEN Actions secret}"
+          bash package/build.sh --tag "$GITHUB_REF_NAME"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: inneros-launcher

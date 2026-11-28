@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import http.server
+import io
 import json
 import os
 from pathlib import Path
@@ -9,9 +10,10 @@ import subprocess
 import tempfile
 import threading
 import urllib.error
+import urllib.request
 from unittest.mock import patch
 
-from build import ASSETS, ROOT, ReleaseRedirect, download
+from build import ASSETS, ROOT, ReleaseRedirect, download, private_release
 
 
 def configure(root):
@@ -61,6 +63,32 @@ def reject_non_github(root):
     else: raise AssertionError('Non-GitHub redirect accepted')
 
 
+def authenticate_private_release(root):
+    requests = []
+
+    def open_request(request, *, timeout):
+        requests.append((request.full_url, request.get_header('Accept')))
+        assert timeout == 30 and request.get_header('Authorization') == 'Bearer read-token'
+        if '/tags/' in request.full_url:
+            return io.BytesIO(b'{"assets":[{"name":"file.bin","id":123}]}')
+        redirect = ReleaseRedirect().redirect_request(
+            request, None, 302, '', {}, 'https://release-assets.githubusercontent.com/file.bin?signed=yes'
+        )
+        assert not redirect.has_header('Authorization')
+        return io.BytesIO(b'asset')
+
+    with patch('urllib.request.OpenerDirector.open', side_effect=open_request):
+        fetch_asset = private_release('netham45/InnerOS-Kernel', 'v0.1.0', 'read-token')
+        destination = root/'file.bin'
+        fetch_asset('file.bin', destination, 5, True)
+        assert destination.read_bytes() == b'asset'
+    base = 'https://api.github.com/repos/netham45/InnerOS-Kernel/releases'
+    assert requests == [
+        (base + '/tags/v0.1.0', 'application/vnd.github+json'),
+        (base + '/assets/123', 'application/octet-stream'),
+    ]
+
+
 def reject_tls(root):
     key, cert = root/'key.pem', root/'cert.pem'
     subprocess.run(['openssl','req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1','-noenc',
@@ -88,4 +116,5 @@ with tempfile.TemporaryDirectory(prefix='inos-package-') as tmp:
     root=Path(tmp)
     run_fixtures(root)
     reject_non_github(root)
+    authenticate_private_release(root)
     reject_tls(root)
