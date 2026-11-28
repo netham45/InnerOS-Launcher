@@ -3,6 +3,7 @@
 #include "console.h"
 #include "hbldr.h"
 #include "ps5log.h"
+#include <dlfcn.h>
 #include <errno.h>
 #include <ps5/kernel.h>
 #include <signal.h>
@@ -13,14 +14,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-int sceAppInstUtilInitialize(void);
-int sceAppInstUtilTerminate(void);
-int sceAppInstUtilAppInstallAll(void *reserved);
-int sceAppInstUtilAppUnInstall(const char *title);
-int sceUserServiceGetForegroundUser(uint32_t *id);
-int sceSystemServiceLaunchWebBrowser(const char *uri);
-struct LaunchContext { uint32_t size, user, option; uint64_t crash; uint32_t check; };
-int sceSystemServiceLaunchApp(const char *title, char **argv, struct LaunchContext *context);
+struct Ps5Shell ps5_shell;
 
 static Ring *logs;
 void ps5log(const char *fmt,...)
@@ -30,6 +24,50 @@ void ps5log(const char *fmt,...)
     vsnprintf(line,sizeof(line),fmt,ap);
     va_end(ap);
     log_line(logs,"hbldr","info",line);
+}
+
+static void *open_shell_module(const char *name)
+{
+    char line[112];
+    snprintf(line,sizeof(line),"Opening PS5 shell module %s",name);
+    log_line(logs,"manager","info",line);
+    void *module = dlopen(name,RTLD_LAZY);
+    if (!module) {
+        const char *error = dlerror();
+        log_line(logs,"manager","error",error ? error : "Cannot open PS5 shell module");
+    }
+    return module;
+}
+
+static int load_shell_modules(void)
+{
+#define RESOLVE(module, name) do {                                             \
+    ps5_shell.name = dlsym(module,#name);                                      \
+    if (!ps5_shell.name) {                                                     \
+        log_line(logs,"manager","error","Unresolved PS5 shell symbol " #name); \
+        return -1;                                                            \
+    }                                                                         \
+} while (0)
+    void *system = open_shell_module("libSceSystemService.sprx");
+    if (!system) return -1;
+    RESOLVE(system,sceSystemServiceLaunchApp);
+    RESOLVE(system,sceSystemServiceLaunchWebBrowser);
+    RESOLVE(system,sceSystemServiceGetAppIdOfRunningBigApp);
+
+    void *user = open_shell_module("libSceUserService.sprx");
+    if (!user) return -1;
+    RESOLVE(user,sceUserServiceInitialize);
+    RESOLVE(user,sceUserServiceGetForegroundUser);
+
+    void *installer = open_shell_module("libSceAppInstUtil.sprx");
+    if (!installer) return -1;
+    RESOLVE(installer,sceAppInstUtilInitialize);
+    RESOLVE(installer,sceAppInstUtilTerminate);
+    RESOLVE(installer,sceAppInstUtilAppInstallAll);
+    RESOLVE(installer,sceAppInstUtilAppUnInstall);
+#undef RESOLVE
+    log_line(logs,"manager","info","PS5 shell modules ready");
+    return 0;
 }
 
 int platform_title(Manager *m, const char *title, const char *id, const char *name)
@@ -56,14 +94,14 @@ int platform_title(Manager *m, const char *title, const char *id, const char *na
     rc = atomic_write(path,s,strlen(s),0644);
     json_object_put(param);
     if (rc) return -1;
-    rc = sceAppInstUtilInitialize();
+    rc = ps5_shell.sceAppInstUtilInitialize();
     if (!rc) {
         uint32_t handle;
         int (*install)(const char *,const char *,void *) = NULL;
         if (!kernel_dynlib_handle(-1,"libSceAppInstUtil.sprx",&handle))
             install = (void *)kernel_dynlib_resolve(-1,handle,"Wudg3Xe3heE");
-        rc = install ? install(title,"/user/app/",NULL) : sceAppInstUtilAppInstallAll(NULL);
-        sceAppInstUtilTerminate();
+        rc = install ? install(title,"/user/app/",NULL) : ps5_shell.sceAppInstUtilAppInstallAll(NULL);
+        ps5_shell.sceAppInstUtilTerminate();
     }
     ps5log("Register title %s rc=0x%x",title,rc);
     if (rc) errno=EIO;
@@ -72,8 +110,8 @@ int platform_title(Manager *m, const char *title, const char *id, const char *na
 
 int platform_untitle(const char *title)
 {
-    int rc = sceAppInstUtilInitialize();
-    if (!rc) { rc = sceAppInstUtilAppUnInstall(title); sceAppInstUtilTerminate(); }
+    int rc = ps5_shell.sceAppInstUtilInitialize();
+    if (!rc) { rc = ps5_shell.sceAppInstUtilAppUnInstall(title); ps5_shell.sceAppInstUtilTerminate(); }
     ps5log("Unregister title %s rc=0x%x",title,rc);
     if (rc) { errno=EIO; return -1; }
     char path[64];
@@ -88,22 +126,22 @@ int platform_init(Manager *m, bool first)
 {
     logs = m->ring;
     int rc = kernel_set_ucred_authid(-1,UINT64_C(0x4801000000000013));
-    if (rc) return -1;
+    if (rc || load_shell_modules()) return -1;
     bool registered = !platform_title(m,MAIN_TITLE,NULL,"InnerOS Linux");
     if (!first) return 0;
     bool launched = false;
     if (m->cfg.open_browser) {
-        int user_rc = sceUserServiceInitialize(NULL);
-        struct LaunchContext context = {0};
+        int user_rc = ps5_shell.sceUserServiceInitialize(NULL);
+        Ps5LaunchContext context = {0};
         char *argv[] = {NULL};
-        if (registered && !user_rc && !sceUserServiceGetForegroundUser(&context.user)) {
-            int tile_rc = sceSystemServiceLaunchApp(MAIN_TITLE,argv,&context);
+        if (registered && !user_rc && !ps5_shell.sceUserServiceGetForegroundUser(&context.user_id)) {
+            int tile_rc = ps5_shell.sceSystemServiceLaunchApp(MAIN_TITLE,argv,&context);
             ps5log("First run: launch manager tile rc=0x%x",tile_rc);
             launched = tile_rc >= 0;
         }
         if (!launched) {
             char url[48]; snprintf(url,sizeof(url),"http://127.0.0.1:%u/",m->cfg.port);
-            int browser_rc = sceSystemServiceLaunchWebBrowser(url);
+            int browser_rc = ps5_shell.sceSystemServiceLaunchWebBrowser(url);
             ps5log("First run: launch browser rc=0x%x",browser_rc);
             launched = browser_rc == 0;
         }

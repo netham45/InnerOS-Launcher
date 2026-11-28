@@ -51,9 +51,12 @@ static int wait_port(bool running, unsigned timeout_ms)
     const uint64_t end=mono_ms()+timeout_ms;
     do {
         int fd=loop_connect(IO_PORT,150);
-        if (fd>=0) close(fd);
-        else if (errno!=ECONNREFUSED) return -1;
-        if ((fd>=0)==running) return 0;
+        if (fd>=0) {
+            close(fd);
+            if (running) return 0;
+        } else if (errno==ECONNREFUSED) {
+            if (!running) return 0;
+        } else if (errno!=ETIMEDOUT) return -1;
         poll(NULL,0,200);
     } while (mono_ms()<end);
     errno=ETIMEDOUT; return -1;

@@ -37,6 +37,7 @@ along with this program; see the file COPYING. If not, see
 
 #include <ps5/kernel.h>
 
+#include "console.h"
 #include "fs.h"
 #include "elfldr.h"
 #include "hbldr.h"
@@ -77,22 +78,6 @@ static const char param_json[] = "{\n"
   "}\n";
 
 
-typedef struct app_launch_ctx {
-  uint32_t structsize;
-  uint32_t user_id;
-  uint32_t app_opt;
-  uint64_t crash_report;
-  uint32_t check_flag;
-} app_launch_ctx_t;
-
-
-int sceUserServiceInitialize(void*);
-int sceUserServiceGetForegroundUser(uint32_t *user_id);
-int sceUserServiceTerminate(void);
-
-int sceSystemServiceGetAppIdOfRunningBigApp(void);
-int sceSystemServiceLaunchApp(const char* title_id, char** argv,
-			      app_launch_ctx_t* ctx);
 
 
 
@@ -234,15 +219,15 @@ find_pid(const char* name) {
 static void*
 bigapp_launch_thread(void* arg) {
   char** argv = (char**)arg;
-  app_launch_ctx_t ctx = {0};
+  Ps5LaunchContext ctx = {0};
 
-  int user_rc = sceUserServiceGetForegroundUser(&ctx.user_id);
+  int user_rc = ps5_shell.sceUserServiceGetForegroundUser(&ctx.user_id);
   if(user_rc) {
     ps5log("sceUserServiceGetForegroundUser rc=0x%x", user_rc);
     return 0;
   }
 
-  int rc = sceSystemServiceLaunchApp("INOS00002", argv, &ctx);
+  int rc = ps5_shell.sceSystemServiceLaunchApp("INOS00002", argv, &ctx);
   ps5log("sceSystemServiceLaunchApp title=INOS00002 user=%u rc=0x%x",
          ctx.user_id, rc);
 
@@ -465,7 +450,7 @@ hbldr_launch(const char*cwd, const char* path, int stdio, char** argv,
   int app_id;
   pid_t pid;
 
-  if((app_id=sceSystemServiceGetAppIdOfRunningBigApp()) > 0) {
+  if((app_id=ps5_shell.sceSystemServiceGetAppIdOfRunningBigApp()) > 0) {
     ps5log("Refusing launch: existing BigApp id=0x%x; close it manually first", app_id);
     errno = EBUSY;
     return -1;

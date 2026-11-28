@@ -14,6 +14,26 @@
 /* The natural layout is the Payload Manager v0.5.2 process_mgr.c ABI. */
 struct AppInfo { uint32_t app_id; uint64_t unknown; char title_id[14]; char reserved[0x3c]; };
 int sceKernelGetAppInfo(pid_t pid, struct AppInfo *info);
+
+/* Shell modules are opened by the manager after it enters main and starts diagnostics. */
+typedef struct {
+    uint32_t structsize, user_id, app_opt;
+    uint64_t crash_report;
+    uint32_t check_flag;
+} Ps5LaunchContext;
+
+extern struct Ps5Shell {
+    int (*sceAppInstUtilInitialize)(void);
+    int (*sceAppInstUtilTerminate)(void);
+    int (*sceAppInstUtilAppInstallAll)(void *);
+    int (*sceAppInstUtilAppUnInstall)(const char *);
+    int (*sceUserServiceInitialize)(void *);
+    int (*sceUserServiceGetForegroundUser)(uint32_t *);
+    int (*sceSystemServiceLaunchWebBrowser)(const char *);
+    int (*sceSystemServiceLaunchApp)(const char *, char **, Ps5LaunchContext *);
+    int (*sceSystemServiceGetAppIdOfRunningBigApp)(void);
+} ps5_shell;
+
 int sceUserServiceInitialize(void *param);
 uint32_t sceLncUtilGetAppIdOfRunningBigApp(void);
 int sceLncUtilGetAppTitleId(uint32_t id, char *title);
