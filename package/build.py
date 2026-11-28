@@ -94,8 +94,6 @@ def fetch(repo, tag, name, output, limit, exact, fixture):
 
 
 def private_release(repo, tag, token):
-    if not token:
-        raise ValueError(f'{repo}@{tag}: set INNEROS_KERNEL_TOKEN with Contents: read access')
     base = f'https://api.github.com/repos/{repo}/releases'
     opener = urllib.request.build_opener(ReleaseRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
 
@@ -130,7 +128,7 @@ def pinned_resources(pins, downloads, fixture):
         repo, tag = pin['repo'], pin['tag']
         if not isinstance(repo, str) or not REPO.fullmatch(repo) or not isinstance(tag, str) or not FILE.fullmatch(tag):
             raise ValueError(f'{group}: invalid GitHub repo or release tag')
-        if fixture is None and repo.casefold() in PRIVATE_REPOS:
+        if token and repo.casefold() in PRIVATE_REPOS:
             key = (repo, tag)
             if key not in private:
                 private[key] = private_release(repo, tag, token)

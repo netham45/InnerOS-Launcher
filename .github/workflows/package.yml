@@ -7,7 +7,7 @@ on:
   workflow_call:
     secrets:
       INNEROS_KERNEL_TOKEN:
-        required: true
+        required: false
 
 permissions:
   contents: read
@@ -31,9 +31,7 @@ jobs:
         env:
           # Fine-grained PAT with Contents: read on InnerOS-Kernel and InnerOS-Images.
           INNEROS_KERNEL_TOKEN: ${{ secrets.INNEROS_KERNEL_TOKEN }}
-        run: |
-          : "${INNEROS_KERNEL_TOKEN:?Set the read-only INNEROS_KERNEL_TOKEN Actions secret}"
-          bash package/build.sh --tag "$GITHUB_REF_NAME"
+        run: bash package/build.sh --tag "$GITHUB_REF_NAME"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: inneros-launcher
