@@ -22,6 +22,8 @@ int ps5log_wait_client(unsigned timeout_ms);
  * ring entries. Before-init calls retain backlog under the default "ps5wl".
  */
 void ps5log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/* Same TCP backlog as ps5log, without writes or flushes to stderr. */
+void ps5log_ring(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 /* Keep the process alive for ms, allowing late clients to pull its backlog. */
 void ps5log_flush_wait(int ms);
 /* Fatal-path best effort: no locks, allocation or formatting; connected sockets

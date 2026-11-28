@@ -219,12 +219,9 @@ int ps5log_wait_client(unsigned timeout_ms) {
     }
 }
 
-void ps5log(const char *fmt, ...) {
+static void write_log(int mirror_stderr, const char *fmt, va_list args) {
     char message[4096];
-    va_list args;
-    va_start(args, fmt);
     int n = vsnprintf(message, sizeof(message), fmt, args);
-    va_end(args);
     if (n < 0)
         return;
     pthread_mutex_lock(&lock);
@@ -244,7 +241,8 @@ void ps5log(const char *fmt, ...) {
             lengths[slot] = (size_t)prefix + count + 1;
             ring[slot][lengths[slot] - 1] = '\n';
             ring[slot][lengths[slot]] = '\0';
-            fwrite(ring[slot], 1, lengths[slot], stderr);
+            if (mirror_stderr)
+                fwrite(ring[slot], 1, lengths[slot], stderr);
             void (*sink)(const char *, size_t) = atomic_load_explicit(&line_sink_fn, memory_order_acquire);
             if (sink)
                 sink(ring[slot], lengths[slot]);
@@ -256,8 +254,23 @@ void ps5log(const char *fmt, ...) {
             break;
         start = end + 1;
     } while (*start);
-    fflush(stderr);
+    if (mirror_stderr)
+        fflush(stderr);
     pthread_mutex_unlock(&lock);
+}
+
+void ps5log(const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    write_log(1, fmt, args);
+    va_end(args);
+}
+
+void ps5log_ring(const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    write_log(0, fmt, args);
+    va_end(args);
 }
 
 void ps5log_flush_wait(int ms) {

@@ -44,6 +44,8 @@ typedef struct Manager {
 
 int path_make(char *out, const char *root, const char *fmt, ...) __attribute__((format(printf,3,4)));
 int mkdirs(const char *path, mode_t mode);
+/* Report each mkdir/lstat result, with errno normalized to zero on success. */
+int mkdirs_report(const char *path, mode_t mode, void (*report)(const char *op, const char *path, int rc, int error));
 int fd_write(int fd, const void *p, size_t n);
 int fd_read(int fd, void *p, size_t n);
 int atomic_write(const char *path, const void *data, size_t n, mode_t mode);

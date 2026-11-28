@@ -27,7 +27,7 @@ int path_make(char *out, const char *root, const char *fmt, ...)
     return 0;
 }
 
-int mkdirs(const char *path, mode_t mode)
+int mkdirs_report(const char *path, mode_t mode, void (*report)(const char *, const char *, int, int))
 {
     char b[PATH_MAX];
     if (strlen(path) >= sizeof(b)) { errno = ENAMETOOLONG; return -1; }
@@ -36,15 +36,26 @@ int mkdirs(const char *path, mode_t mode)
         if (*p && *p != '/') continue;
         char c = *p;
         *p = 0;
-        if (mkdir(b, mode)) {
-            if (errno != EEXIST) return -1;
+        int rc = mkdir(b, mode);
+        int error = rc ? errno : 0;
+        if (report) report("mkdir", b, rc, error);
+        if (rc) {
+            if (error != EEXIST) { errno = error; return -1; }
             struct stat st;
-            if (lstat(b, &st)) return -1;
+            rc = lstat(b, &st);
+            error = rc ? errno : 0;
+            if (report) report("lstat", b, rc, error);
+            if (rc) { errno = error; return -1; }
             if (!S_ISDIR(st.st_mode)) { errno = ENOTDIR; return -1; }
         }
         if (!c) return 0;
         *p = c;
     }
+}
+
+int mkdirs(const char *path, mode_t mode)
+{
+    return mkdirs_report(path, mode, NULL);
 }
 
 int fd_write(int fd, const void *p, size_t n)

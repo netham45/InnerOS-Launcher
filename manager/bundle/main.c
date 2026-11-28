@@ -2,15 +2,29 @@
 #include "bundle.h"
 #include "console.h"
 #include "inneros.h"
+#include "ps5log.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <ps5/klog.h>
 #include <signal.h>
 #include <string.h>
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+
+#define STARTUP_LOG_PORT 9644
+
+static void startup_step(const char *operation, const char *path, int rc, int error)
+{
+    const int saved = errno;
+    const char *space = path ? " " : "";
+    const char *target = path ? path : "";
+    klog_printf("InnerOS bundle: %s%s%s rc=%d errno=%d\n",operation,space,target,rc,error);
+    ps5log_ring("%s%s%s rc=%d errno=%d",operation,space,target,rc,error);
+    errno = saved;
+}
 
 static int upgrade(int fd)
 {
@@ -46,11 +60,30 @@ static int wait_port(bool running, unsigned timeout_ms)
 
 int main(void)
 {
-    signal(SIGPIPE,SIG_IGN);
-    if (mkdirs(IO_ROOT "/run",0755)) return 1;
+    klog_puts("InnerOS bundle: main entered");
+    bool signal_failed = signal(SIGPIPE,SIG_IGN) == SIG_ERR;
+    int signal_error = signal_failed ? errno : 0;
+    klog_printf("InnerOS bundle: signal(SIGPIPE) rc=%d errno=%d\n",signal_failed ? -1 : 0,signal_error);
+    klog_puts("InnerOS bundle: starting ps5log");
+    int log_rc = ps5log_init("inneros-bundle",STARTUP_LOG_PORT);
+    int log_error = log_rc ? errno : 0;
+    klog_printf("InnerOS bundle: ps5log_init rc=%d errno=%d\n",log_rc,log_error);
+    /* Replay the markers that preceded the TCP listener without touching stderr. */
+    ps5log_ring("main entered");
+    ps5log_ring("signal(SIGPIPE) rc=%d errno=%d",signal_failed ? -1 : 0,signal_error);
+    ps5log_ring("starting ps5log");
+    ps5log_ring("ps5log_init rc=%d errno=%d",log_rc,log_error);
+
+    int rc = 1;
+    startup_step("mkdirs begin",IO_ROOT "/run",0,0);
+    if (mkdirs_report(IO_ROOT "/run",0755,startup_step)) {
+        startup_step("mkdirs",IO_ROOT "/run",-1,errno);
+        goto done;
+    }
+    startup_step("mkdirs",IO_ROOT "/run",0,0);
     int lock=open(IO_ROOT "/run/bundle.lock",O_WRONLY|O_CREAT|O_NOFOLLOW,0600);
-    if (lock<0) return 1;
-    int rc=1;
+    startup_step("open",IO_ROOT "/run/bundle.lock",lock < 0 ? -1 : 0,lock < 0 ? errno : 0);
+    if (lock<0) goto done;
     if (flock(lock,LOCK_EX|LOCK_NB)) { ps5_notify("Another InnerOS bundle is already active"); goto end; }
     int existing=loop_connect(IO_PORT,150);
     if (existing>=0) {
@@ -72,5 +105,8 @@ int main(void)
     rc=0;
 end:
     close(lock);
+done:
+    startup_step("exit",NULL,rc,0);
+    if (!log_rc) ps5log_flush_wait(500);
     return rc;
 }

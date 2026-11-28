@@ -10,9 +10,31 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+static const char *trace_path;
+static unsigned mkdirs_seen, lstats_seen;
+
+static void dir_step(const char *op, const char *path, int rc, int error)
+{
+    if (!strcmp(path,trace_path)) {
+        if (!strcmp(op,"mkdir")) {
+            assert(!mkdirs_seen ? rc == 0 && error == 0 : rc == -1 && error == EEXIST);
+            ++mkdirs_seen;
+        } else {
+            assert(!strcmp(op,"lstat") && rc == 0 && error == 0);
+            ++lstats_seen;
+        }
+    }
+    errno = EINTR; /* The observer must not interfere with EEXIST handling. */
+}
+
 int main(int argc, char **argv)
 {
     assert(argc==2);
+    char traced[PATH_MAX];
+    assert(!path_make(traced,argv[1],"traced"));
+    trace_path = traced;
+    assert(!mkdirs_report(traced,0700,dir_step) && mkdirs_seen == 1 && !lstats_seen);
+    assert(!mkdirs_report(traced,0700,dir_step) && mkdirs_seen == 2 && lstats_seen == 1);
     const unsigned char a[]="partial", b[]="desired bytes";
     const Resource update={"native/lib/dso.so",b,b+sizeof(b)-1,0755};
     char path[PATH_MAX]; assert(!path_make(path,argv[1],"%s",update.name));
