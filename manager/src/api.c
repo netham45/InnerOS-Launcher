@@ -112,7 +112,11 @@ void api_dispatch(Manager *m, Http *r)
     if (post && !strcmp(p,"/api/settings/autoload")) { settings(m,r,"autoload"); return; }
     char error[IO_ERROR];
     if (post && !strncmp(p,"/api/run/",9)) {
-        if (session_start(m,p+9,error)) api_error(r,409,error);
+        json_object *args = r->local && r->remaining ? http_json(r) : NULL;
+        json_object *tile = field(args,"dashboard");
+        bool dashboard = json_object_is_type(tile,json_type_boolean) && json_object_get_boolean(tile);
+        json_object_put(args);
+        if (session_start(m,p+9,dashboard,error)) api_error(r,409,error);
         else http_send(r,202,"application/json","{}",2,NULL);
         return;
     }

@@ -205,6 +205,76 @@ int platform_processes(Manager *m, Processes *p)
     return 0;
 }
 
+typedef struct { pid_t pid; unsigned count; } Webviews;
+
+static int webview_process(const struct kinfo_proc *p, void *data)
+{
+    Webviews *views = data;
+    if (p->ki_pid > 1 && p->ki_stat != 5 /* SZOMB */ && named(p,"SceNKWebProcess")) {
+        views->pid = p->ki_pid;
+        ++views->count;
+    }
+    return 0;
+}
+
+typedef struct { uint32_t size, user_id; } ShellUri;
+extern int sceKernelLoadStartModule(const char *, size_t, const void *, uint32_t, void *, int *);
+
+static int navigate_home(void)
+{
+    static int (*launch)(const char *, ShellUri *);
+    if (!launch) {
+        int module = sceKernelLoadStartModule("/system_ex/common_ex/lib/libSceShellUIUtil.sprx",0,NULL,0,NULL,NULL);
+        if (module < 0) return module;
+        intptr_t init = kernel_dynlib_dlsym(-1,(uint32_t)module,"sceShellUIUtilInitialize");
+        intptr_t uri = kernel_dynlib_dlsym(-1,(uint32_t)module,"sceShellUIUtilLaunchByUri");
+        if (init <= 0 || uri <= 0) return -1;
+        int rc = ((int (*)(void))init)();
+        if (rc < 0) return rc;
+        launch = (int (*)(const char *, ShellUri *))uri;
+    }
+    ShellUri param = {.size=sizeof(param)};
+    int rc = ps5_shell.sceUserServiceGetForegroundUser(&param.user_id);
+    if (rc < 0) return rc;
+    return launch("pshomeui:navigateToHome?bootCondition=psButton",&param);
+}
+
+int platform_leave_dashboard_page(char error[IO_ERROR])
+{
+    if (ps5_shell.sceSystemServiceGetAppIdOfRunningBigApp() > 0) {
+        snprintf(error,IO_ERROR,"Close the running foreground app before launching Linux");
+        return -1;
+    }
+    Webviews views = {0};
+    if (ps5_process_walk(webview_process,&views) || views.count > 1) {
+        snprintf(error,IO_ERROR,"Could not identify a single dashboard web view");
+        return -1;
+    }
+    if (!views.count) return 0; /* The page is already gone. */
+
+    pid_t browser = views.pid;
+    int rc = navigate_home();
+    ps5log("Dashboard ShellUI Home request web pid=%d rc=0x%x",browser,(unsigned)rc);
+    if (rc < 0) {
+        snprintf(error,IO_ERROR,"Could not close the dashboard web view (ShellUI 0x%x)",(unsigned)rc);
+        return -1;
+    }
+    /* ShellUI handles the URI asynchronously. Do not start the BigApp while
+     * Home is still pending: it could put the new compositor in the background. */
+    const uint64_t deadline = mono_ms()+3000;
+    do {
+        views = (Webviews){0};
+        if (ps5_process_walk(webview_process,&views)) break;
+        if (!views.count) {
+            ps5log("Dashboard web view closed before compositor launch (pid=%d)",browser);
+            return 0;
+        }
+        usleep(100000);
+    } while (mono_ms()<deadline);
+    snprintf(error,IO_ERROR,"ShellUI did not close the dashboard web view; Linux was not launched");
+    return -1;
+}
+
 int platform_load(const char *path) { return ps5_elfldr(path); }
 pid_t platform_compositor(const Launch *l)
 {

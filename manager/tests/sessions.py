@@ -100,17 +100,17 @@ def end_to_end(exe, root):
           user=dict(name='inneros',admin=True,ssh_authorized_keys=[]),
           storage=dict(location='internal',dir=str(dirpath),disk_gib=24,swap_gib=0),
           memory=dict(system_ram_gib=5,vram_mib=4096),boot=dict(extra_cmdline='',root_part=0,root_opts=''),
-          network=dict(ssh_forward=True),dashboard=dict(title_id=None))))
+          network=dict(ssh_forward=True),dashboard=dict(title_id='INOS10000'))))
         (root/'state/demo.json').write_text('{"state":"complete"}')
         (root/'core/lkl-core-ps5.blob').write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
-        post = lambda p: request(LOCAL,port,'/api/'+p,'POST',{},**HEAD)[0]
+        post = lambda p, body={}: request(LOCAL,port,'/api/'+p,'POST',body,**HEAD)[0]
         status = lambda: json.loads(request(LOCAL,port,'/api/status')[2])
         first_pid = None
         for i, op, reason, message in [(1,'shutdown','shutdown','Last session shut down'),
                                        (2,'force','forced','Last session was force-stopped')]:
             ready = root/'run/ready'; ready.unlink(missing_ok=True)
             frontend = root/'run/frontend-loading'; frontend.unlink(missing_ok=True)
-            assert post('run/demo') == 202
+            assert post('run/demo', {'dashboard': i == 2}) == 202
             assert post('run/demo') == 409 and post('upgrade') == 409
             stop = time.monotonic()+3
             while not frontend.exists() and time.monotonic()<stop: time.sleep(.02)

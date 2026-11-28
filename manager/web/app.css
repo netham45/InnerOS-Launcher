@@ -64,17 +64,28 @@ summary.control::-webkit-details-marker { display: none; }
 .console-status[data-state="active"] .status-dot { background: #fad796; }
 .installs { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: .95rem; }
 .card, .panel, .empty-state { background: var(--surface); border: 1px solid var(--edge); border-radius: .85rem; }
-.card { position: relative; isolation: isolate; display: flex; flex-direction: column; min-width: 0; padding: 1.02rem; overflow-wrap: anywhere; }
-.card-art { position: absolute; inset: 0; z-index: -1; display: flex; align-items: center; justify-content: flex-end; overflow: hidden; border-radius: inherit; pointer-events: none; }
-.card-art::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, var(--surface) 45%, transparent 100%); }
-.card-art img, .card-art svg { width: 44%; max-width: 14rem; height: auto; opacity: .28; }
-.card-art svg { width: 30%; margin-right: 6%; stroke-width: 1; color: var(--accent); }
+.card { position: relative; display: flex; flex-direction: column; min-width: 0; padding: 1.02rem; overflow-wrap: anywhere; }
+.card[data-distro] {
+    background-image: linear-gradient(90deg, var(--surface) 42%, #141b2ee8 54%, #141b2e35 100%), var(--distro-art);
+    background-repeat: no-repeat;
+    background-position: center, right center;
+    background-size: 100% 100%, 58% auto;
+}
+.card[data-distro="bazzite"] { --distro-art: url("/assets/bazzite.png"); }
+.card[data-distro="debian"] { --distro-art: url("/assets/debian.png"); }
+.card[data-distro="fedora"] { --distro-art: url("/assets/fedora.png"); }
+.card[data-distro="kubuntu"] { --distro-art: url("/assets/kubuntu.png"); }
+.card[data-distro="ubuntu"] { --distro-art: url("/assets/ubuntu.png"); }
+.card-art { position: absolute; top: 50%; right: 8%; transform: translateY(-50%); width: 30%; max-width: 11rem; height: auto; color: var(--accent); stroke-width: 1; opacity: .35; pointer-events: none; }
+.card[data-distro] .card-art { display: none; }
+.card > :not(.card-art) { position: relative; }
+.card[data-distro] .card-title, .card[data-distro] .card-info, .card[data-distro] .card-warning { max-width: 68%; }
 .card-top { display: flex; align-items: flex-start; }
 .disk-mark { width: 2.75rem; height: 2.75rem; margin-right: .7rem; }
 .disk-mark svg { width: 1.45rem; height: 1.45rem; }
 .card-title { flex: 1; min-width: 0; margin-right: .7rem; }
 .card-title p { margin-top: .22rem; color: var(--muted); font-size: .84rem; }
-.state { border: 1px solid var(--edge); border-radius: 2rem; padding: .17rem .49rem; color: var(--muted); background: var(--surface); font-size: .74rem; font-weight: 700; }
+.state { margin-left: auto; border: 1px solid var(--edge); border-radius: 2rem; padding: .17rem .49rem; color: var(--muted); background: var(--surface); font-size: .74rem; font-weight: 700; }
 .state[data-state="complete"] { color: var(--accent); background: #1a353b; border-color: #3b615d; }
 .state[data-state="running"] { color: #fad796; background: #3f3429; border-color: #6e5b43; }
 .state[data-state="failed"] { color: var(--danger); background: #3e293b; border-color: #714454; }

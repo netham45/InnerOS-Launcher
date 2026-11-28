@@ -188,7 +188,7 @@ static void report(Manager *m, const char *error, bool restart)
     log_line(m->ring,"manager",restart ? "error" : "info",error);
 }
 
-typedef struct { Manager *m; bool install; char id[64]; json_object *config, *state; Launch launch; } Run;
+typedef struct { Manager *m; bool install, dashboard; char id[64]; json_object *config, *state; Launch launch; } Run;
 
 static void *run(void *arg)
 {
@@ -213,6 +213,9 @@ static void *run(void *arg)
     pthread_mutex_lock(&m->lock);
     m->phase = RUN_FRONTEND;
     pthread_mutex_unlock(&m->lock);
+#ifdef INNEROS_PS5
+    if (r->dashboard && platform_leave_dashboard_page(error)) { report(m,error,false); goto end; }
+#endif
     pid_t pid = platform_compositor(&r->launch);
     if (pid <= 0) { report(m,"Compositor launch failed (close other foreground apps)",true); goto end; }
     pthread_mutex_lock(&m->lock);
@@ -270,7 +273,7 @@ end:
     return NULL;
 }
 
-int session_run_reserved(Manager *m, const char *id, bool install, char error[IO_ERROR])
+int session_run_reserved(Manager *m, const char *id, bool install, bool dashboard, char error[IO_ERROR])
 {
     char path[PATH_MAX];
     Run *r = calloc(1,sizeof(*r));
@@ -279,6 +282,7 @@ int session_run_reserved(Manager *m, const char *id, bool install, char error[IO
     path_make(path,m->root,"configs/%s.yaml",id);
     r->config = install_yaml(path,m->root,id,error);
     if (!r->config) goto fail;
+    r->dashboard = dashboard && string_field(field(r->config,"dashboard"),"title_id");
     path_make(path,m->root,"state/%s.json",id);
     r->state = json_file(path);
     if (!r->state) {
@@ -297,11 +301,11 @@ fail:
     return -1;
 }
 
-int session_start(Manager *m, const char *id, char error[IO_ERROR])
+int session_start(Manager *m, const char *id, bool dashboard, char error[IO_ERROR])
 {
     if (!valid_id(id)) { snprintf(error,IO_ERROR,"Invalid installation ID"); return -1; }
     if (session_reserve(m,id,error)) return -1;
-    if (!session_run_reserved(m,id,false,error)) return 0;
+    if (!session_run_reserved(m,id,false,dashboard,error)) return 0;
     session_release(m);
     return -1;
 }

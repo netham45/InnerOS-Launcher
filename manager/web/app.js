@@ -70,14 +70,14 @@ function launchPhase(phase) {
     }
     if (active >= 0) $('run-status').textContent = steps[active].textContent;
 }
-async function launch(id, name, opener) {
+async function launch(id, name, opener, dashboard = false) {
     $('run-name').textContent = name;
     $('run-actions').hidden = true;
     launchPhase();
     $('run-status').textContent = 'Requesting launch…';
     showPanel('run-panel', opener);
     try {
-        await api('run/' + id, {});
+        await api('run/' + id, {dashboard});
         let phase;
         while (panel.id === 'run-panel') {
             const status = await api('status');
@@ -90,7 +90,6 @@ async function launch(id, name, opener) {
             if (phase === 'ready') {
                 $('run-status').textContent = 'Frontend ready. You can close this page.';
                 $('run-actions').hidden = false;
-                setTimeout(() => window.close(), 1000);
                 return;
             }
             await new Promise(resolve => setTimeout(resolve, 350));
@@ -260,11 +259,8 @@ function card(item, status, openDetails) {
     title.id = `install-title-${item.id}`;
     row.setAttribute('aria-labelledby', title.id);
     row.querySelector('.card-title p').textContent = item.error ? 'Invalid configuration' : profileName(item.distro.profile);
-    if (knownProfiles.has(item.distro?.profile)) {
-        const art = row.querySelector('.card-art'), logo = art.querySelector('img');
-        logo.onload = () => { logo.hidden = false; art.querySelector('svg').setAttribute('hidden',''); };
-        logo.src = `/assets/${item.distro.profile}.png`;
-    }
+    const profile = item.distro?.profile;
+    if (knownProfiles.has(profile)) row.dataset.distro = profile;
     state.dataset.state = phase;
     state.textContent = {complete:'Ready', running:'Running', pending:'Not installed', failed:'Failed'}[phase] || phase;
     const warnings = [item.error || item.status?.error];
@@ -398,7 +394,7 @@ async function open() {
         if (deep && !deepLinkHandled) {
             deepLinkHandled = true;
             const id = deep[1];
-            launch(id, installs.find(item => item.id === id)?.name || id);
+            launch(id, installs.find(item => item.id === id)?.name || id, null, true);
         }
     } catch(e) {
         $('loading').hidden = true;

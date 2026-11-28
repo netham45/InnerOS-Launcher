@@ -105,8 +105,10 @@ if __name__ == '__main__':
         cfg.write_text(json.dumps(dict(config(root,port), open_browser=False)))
         assets = root/'assets'
         assets.mkdir()
-        image = (Path(__file__).resolve().parents[2]/'assets/tiles/ps5/inneros.png').read_bytes()
-        (assets/'inneros.png').write_bytes(image)
+        tile_assets = Path(__file__).resolve().parents[2]/'assets/tiles/ps5'
+        images = {name: (tile_assets/name).read_bytes() for name in ('inneros.png', 'kubuntu.png')}
+        for name, image in images.items():
+            (assets/name).write_bytes(image)
         proc = subprocess.Popen([exe,'--root',tmp],stderr=subprocess.PIPE)
         try:
             wait_port(port,proc)
@@ -129,8 +131,11 @@ if __name__ == '__main__':
                              b'id="access-code"', b'maxlength="8"', b'Wait for a log viewer', b'id="run-steps"'):
                 assert fragment in html, fragment
             assert b'open_browser' not in html and b'Linux on your PS5' not in html
-            status, headers, body = get(lan,'/assets/inneros.png')
-            assert status == 200 and headers['Content-Type'] == 'image/png' and body == image
+            for name, image in images.items():
+                status, headers, body = get(lan,'/assets/'+name)
+                assert status == 200 and headers['Content-Type'] == 'image/png' and body == image
+            status, _, css = get(lan,'/app.css')
+            assert status == 200 and b'.card[data-distro="kubuntu"]' in css and b'url("/assets/kubuntu.png")' in css
             assert get(lan,'/assets/../token.png')[0] == 404
             token = (root/'token').read_text()
             assert re.fullmatch(r'[2-9A-HJ-NP-Z]{8}',token) and settings['token'] == token

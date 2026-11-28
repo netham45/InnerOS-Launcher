@@ -34,6 +34,9 @@ int platform_close(Manager *m, pid_t pid);
 int platform_title(Manager *m, const char *title, const char *id, const char *name, const char *profile);
 int platform_untitle(const char *title);
 int platform_autoload(int request); /* -1=query, 0=disable, 1=enable; returns enabled or -1 */
+#ifdef INNEROS_PS5
+int platform_leave_dashboard_page(char error[IO_ERROR]);
+#endif
 
 int loader_request(const char *blob, const char *config);
 int loader_collect(Ring *ring,unsigned port,const char *log,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR]);
@@ -41,7 +44,7 @@ int step_decision(bool incomplete, pid_t recorded, Processes p); /* 1 launch, 0 
 int session_recipe(Manager *m, json_object *c, json_object *state, bool install, Launch *launch, char error[IO_ERROR]);
 int session_reserve(Manager *m, const char *id, char error[IO_ERROR]);
 void session_release(Manager *m);
-int session_run_reserved(Manager *m, const char *id, bool install, char error[IO_ERROR]);
-int session_start(Manager *m, const char *id, char error[IO_ERROR]);
+int session_run_reserved(Manager *m, const char *id, bool install, bool dashboard, char error[IO_ERROR]);
+int session_start(Manager *m, const char *id, bool dashboard, char error[IO_ERROR]);
 int session_signal(Manager *m, const char *action, char error[IO_ERROR]);
 #endif

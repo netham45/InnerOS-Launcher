@@ -156,7 +156,7 @@ static int create(Manager *m, json_object *form, char id[64], char error[IO_ERRO
         provision_config(cfg,password,stage) || commit_install(m,id,stage,cfg,state)) {
         snprintf(error,IO_ERROR,"Could not create images: %s",strerror(errno)); remove_images(stage); goto end;
     }
-    if (!session_run_reserved(m,id,true,error)) { rc = 0; goto end; }
+    if (!session_run_reserved(m,id,true,false,error)) { rc = 0; goto end; }
     json_object_object_add(state,"state",json_object_new_string("failed"));
     json_object_object_add(state,"error",json_object_new_string(error));
     path_make(path,m->root,"state/%s.json",id); save_json(path,state);
