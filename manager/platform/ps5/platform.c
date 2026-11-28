@@ -127,11 +127,12 @@ int platform_init(Manager *m, bool first)
     logs = m->ring;
     int rc = kernel_set_ucred_authid(-1,UINT64_C(0x4801000000000013));
     if (rc || load_shell_modules()) return -1;
+    int user_rc = ps5_shell.sceUserServiceInitialize(NULL);
+    ps5log("sceUserServiceInitialize rc=0x%x",user_rc);
     bool registered = !platform_title(m,MAIN_TITLE,NULL,"InnerOS Linux");
     if (!first) return 0;
     bool launched = false;
     if (m->cfg.open_browser) {
-        int user_rc = ps5_shell.sceUserServiceInitialize(NULL);
         Ps5LaunchContext context = {0};
         char *argv[] = {NULL};
         if (registered && !user_rc && !ps5_shell.sceUserServiceGetForegroundUser(&context.user_id)) {

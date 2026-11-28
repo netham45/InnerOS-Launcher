@@ -31,7 +31,8 @@ int fs_file_matches(const char *path, const void *data, size_t size) {
  if(fd<0) return 0;
  struct stat st;
  if(fstat(fd,&st) || !S_ISREG(st.st_mode) || (uint64_t)st.st_size!=size) { close(fd); return 0; }
- unsigned char chunk[65536];
+ /* The manager calls this on a session worker, not the payload's main stack. */
+ unsigned char chunk[1024];
  const unsigned char *want=data;
  size_t at=0;
  while(at<size) {
