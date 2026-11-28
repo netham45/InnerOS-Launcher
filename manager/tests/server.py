@@ -117,7 +117,7 @@ if __name__ == '__main__':
             csrf = {'X-InnerOS':'1'}
             status, _, body = get(local,'/api/settings')
             settings = json.loads(body)
-            assert status == 200 and settings['can_rotate_token']
+            assert status == 200 and settings['can_rotate_token'] and settings['swap_gib'] == 0
             assert 'open_browser' not in settings and 'open_browser' not in json.loads(cfg.read_text())
             assert post(local,'/api/settings',{'bind':'0.0.0.0','wait':False},**csrf)[0] == 204
             assert 'open_browser' not in json.loads(cfg.read_text())
@@ -131,6 +131,7 @@ if __name__ == '__main__':
                              b'id="access-code"', b'maxlength="8"', b'Wait for a log viewer', b'id="run-steps"'):
                 assert fragment in html, fragment
             assert b'open_browser' not in html and b'Linux on your PS5' not in html
+            assert html.count(b'name="swap_gib"') == 1 and b'id="settings-swap"' in html
             for name, image in images.items():
                 status, headers, body = get(lan,'/assets/'+name)
                 assert status == 200 and headers['Content-Type'] == 'image/png' and body == image

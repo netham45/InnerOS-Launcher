@@ -96,7 +96,6 @@
                     <div class="fields">
                         <label class="field full">Storage location <select name="location"><option value="internal">Internal storage (/data)</option></select></label>
                         <label class="field">Disk size (GiB) <input name="disk_gib" type="number" min="1" value="64" required></label>
-                        <label class="field">Swap size (GiB) <input name="swap_gib" type="number" min="0" value="0" required><small>Set to 0 to disable swap.</small></label>
                         <div class="field full memory-split">
                             <label for="create-memory">Memory split</label>
                             <input id="create-memory" name="memory_split" type="range" min="1" max="10" value="5">
@@ -128,7 +127,6 @@
                 <div class="fields">
                     <label class="field full">Display name <input name="name" maxlength="96" required></label>
                     <div class="field"><span>Disk size</span><div class="disk-size"><output id="disk-size"></output><button id="grow-open" type="button" aria-expanded="false" aria-controls="grow-form">Grow</button></div></div>
-                    <label class="field">Swap size (GiB) <input name="swap_gib" type="number" min="0" required><small>Set to 0 to disable swap.</small></label>
                     <div class="field full memory-split">
                         <label for="edit-memory">Memory split</label>
                         <input id="edit-memory" name="memory_split" type="range" min="1" max="10" value="5">
@@ -160,6 +158,14 @@
                     <label id="autoload-setting" class="setting-row" hidden><span>Start InnerOS with Payload Manager<small>Applies immediately and also turns on the other entries in Payload Manager’s autoload list.</small></span><input type="checkbox" id="autoload" class="switch"></label>
                 </div>
                 <div class="actions"><button class="primary" type="submit">Save settings</button></div>
+            </form>
+            <form id="settings-swap" class="form-body">
+                <label class="field">Swap size (GiB)
+                    <input name="swap_gib" type="number" min="0" step="1" inputmode="numeric" required disabled>
+                    <small>All installations share this swap space. Set to 0 to disable it. Stop Linux before changing the size.</small>
+                </label>
+                <div class="actions"><button type="submit" disabled>Apply swap size</button></div>
+                <p id="settings-swap-status" class="lead" role="status" hidden></p>
             </form>
             <section class="code-row" aria-labelledby="access-code">
                 <div><h2 id="access-code">Access code</h2><p>Use this code to connect from another device on your network.</p></div>

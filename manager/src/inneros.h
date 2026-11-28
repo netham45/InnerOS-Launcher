@@ -16,12 +16,15 @@
 #define IO_TOKEN 8
 #define IO_SESSION 32
 #define IO_GIB (UINT64_C(1) << 30)
+#define IO_MAX_SWAP_GIB (INT64_MAX / IO_GIB)
+#define IO_SWAP_IMAGE "swap.img"
 #define IO_ERROR 512
 
 typedef struct {
     char bind[16], sockets[PATH_MAX], dns[8][46];
     unsigned port, max_mib, wait_s;
     unsigned dns_count;
+    unsigned swap_gib;
     bool wait, autoload_offered;
 } Settings;
 

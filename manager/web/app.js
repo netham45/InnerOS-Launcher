@@ -4,6 +4,11 @@ const $ = id => document.getElementById(id);
 let next = 0, socket, polling, deepLinkHandled = false;
 let panel = $('installations-panel'), panelOpener, editing, snapshot;
 let noticeTimer;
+const swapForm = $('settings-swap');
+const swapInput = swapForm.elements.swap_gib;
+const swapSubmit = swapForm.querySelector('[type="submit"]');
+const swapProgress = $('settings-swap-status');
+let savedSwap, savingSwap = false, swapBusy = true;
 const knownProfiles = new Map([['bazzite','Bazzite'], ['debian','Debian'], ['fedora','Fedora'], ['kubuntu','Kubuntu'], ['ubuntu','Ubuntu']]);
 async function api(path, body) {
     const opts = body === undefined ? {} : {method: 'POST', headers: {'X-InnerOS':'1','Content-Type':'application/json'}, body: JSON.stringify(body)};
@@ -113,7 +118,7 @@ const fields = (f, names) => Object.fromEntries(names.map(name => {
     const e = f.elements[name];
     return [name, e.type === 'checkbox' ? e.checked : ['number','range'].includes(e.type) ? e.valueAsNumber : e.value];
 }));
-const editNames = ['name','swap_gib','extra_cmdline','ssh_forward'];
+const editNames = ['name','extra_cmdline','ssh_forward'];
 const memoryBudgetMiB = 10752;
 function memoryValues(form) {
     const split = form.elements.memory_split;
@@ -134,7 +139,7 @@ for (const id of ['edit','create']) {
 displayMemory($('create'), 4096);
 function editValues(item) {
     return {
-        name:item.name, swap_gib:item.storage.swap_gib,
+        name:item.name,
         system_ram_gib:item.memory.system_ram_gib, vram_mib:item.memory.vram_mib,
         extra_cmdline:item.boot.extra_cmdline, ssh_forward:item.network.ssh_forward
     };
@@ -223,7 +228,7 @@ async function loadProfiles() {
 $('create').elements.profile.onchange = profileChoice;
 $('create').onsubmit = async ev => {
     ev.preventDefault();
-    const f = ev.target, data = {...fields(f,['id','name','hostname','username','password','profile','location','disk_gib','swap_gib']), ...memoryValues(f)};
+    const f = ev.target, data = {...fields(f,['id','name','hostname','username','password','profile','location','disk_gib']), ...memoryValues(f)};
     data.packages = f.elements.packages.disabled ? [] : [...new Set(f.elements.packages.value.trim().split(/\s+/).filter(Boolean))];
     try {
         await api('installs',data);
@@ -271,7 +276,10 @@ function card(item, status, openDetails) {
     state.textContent = {complete:'Ready', running:'Running', pending:'Not installed', failed:'Failed'}[phase] || phase;
     const warnings = [item.error || item.status?.error];
     const last = item.status?.last_session;
-    if (last?.swap_step) warnings.push(`Swap setup failed at ${last.swap_step} (errno ${last.swap_errno}).`);
+    if (last?.swap_step) {
+        const hint = status.swap_gib ? ' To boot without swap, set Swap size to 0 in Settings.' : '';
+        warnings.push(`Swap setup failed at ${last.swap_step} (errno ${last.swap_errno}).${hint}`);
+    }
     const warning = row.querySelector('.card-warning');
     warning.textContent = warnings.filter(Boolean).join(' ');
     warning.hidden = !warning.textContent;
@@ -316,12 +324,6 @@ function card(item, status, openDetails) {
             if (confirm('Kill the foreground helper? A PS5 restart may be required and data may be lost.')) action('kill');
         }));
     } else {
-        if (last?.swap_step && item.storage.swap_gib) more.append(button('Disable swap', async () => {
-            try {
-                await api(archivePath(item,'edit'),{...editValues(item),swap_gib:0});
-                await refresh(); notice(null, 'Swap disabled.');
-            } catch(e) { requestError(e); }
-        }, status.busy));
         const remove = button('Delete installation', () => {
             if (confirm(`Permanently delete ${item.name} and its disks?`)) action(archivePath(item,'delete'), 'Installation deleted.');
         }, status.busy);
@@ -342,12 +344,20 @@ function statusText(status) {
     const progress = op.total_bytes ? ` (${(op.done_bytes / gib).toFixed(1)}/${op.total_bytes / gib} GiB)` : '…';
     return `${op.label}${name}${stage}${progress}`;
 }
+function updateSwapControls() {
+    swapInput.disabled = swapSubmit.disabled = savingSwap || swapBusy;
+    swapProgress.hidden = !savingSwap && !swapBusy;
+}
 async function refresh() {
     const [ls, status] = await Promise.all([api('installs'), api('status')]);
     const text = statusText(status), banner = $('status'), progress = $('edit-save-status');
     if (banner.textContent !== text) banner.textContent = text;
     progress.hidden = !status.operation || editing?.id !== status.active || panel.id !== 'edit-panel';
     if (!progress.hidden && progress.textContent !== text) progress.textContent = text;
+    swapBusy = status.busy;
+    if (status.swap_gib !== savedSwap) swapInput.value = savedSwap = status.swap_gib;
+    if (swapBusy && swapProgress.textContent !== text) swapProgress.textContent = text;
+    updateSwapControls();
     // Allocation progress doesn't change any card controls.
     const {operation, ...cardStatus} = status;
     const rendered = JSON.stringify([ls,cardStatus]);
@@ -436,6 +446,20 @@ $('settings').onsubmit = async ev => {
         await api('settings', {bind:f.bind.checked ? '0.0.0.0' : '127.0.0.1', wait:f.wait.checked});
         notice(null, 'Settings saved.');
     } catch(e) { requestError(e); }
+};
+swapForm.onsubmit = async ev => {
+    ev.preventDefault();
+    if (swapSubmit.disabled) return;
+    const swap_gib = swapInput.valueAsNumber;
+    savingSwap = true;
+    swapProgress.textContent = 'Updating shared swap…';
+    updateSwapControls();
+    try {
+        await api('settings/swap', {swap_gib});
+        await refresh();
+        notice(null, swap_gib ? 'Shared swap size saved.' : 'Swap disabled.');
+    } catch(e) { requestError(e); }
+    finally { savingSwap = false; updateSwapControls(); }
 };
 async function autoload(enable, previous) {
     try {

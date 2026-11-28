@@ -11,7 +11,9 @@ int provision_config(json_object *install, const char *password, const char *dir
 int provision_result(json_object *install, json_object *state, char error[IO_ERROR]);
 bool ostree_boot(json_object *boot);
 int ostree_recipe(json_object *boot, char *text, size_t size, char cmdline[256]);
-int image_allocate(const char *path, uint64_t len, bool reserve, Manager *progress);
+int image_allocate(const char *path, uint64_t len, Manager *reserve);
+int swap_migrate(Manager *m, const char *settings);
+int swap_resize(Manager *m, const char *settings, unsigned gib, char error[IO_ERROR]);
 uint64_t available(const char *path);
 int remove_images(const char *path);
 int commit_install(Manager *m, const char *id, const char *stage, json_object *cfg, json_object *state);

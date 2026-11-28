@@ -88,7 +88,7 @@ int provision_config(json_object *install, const char *password, const char *dir
     size_t n;
     const char *json = json_object_to_json_string_length(c,JSON_C_TO_STRING_PLAIN|JSON_C_TO_STRING_NOSLASHESCAPE,&n);
     int rc = path_make(path,dir,"config.raw") || frame_write(path,cfg_magic,json,n) ||
-        path_make(path,dir,"result.raw") || image_allocate(path,RAW_RESULT_BYTES,false,NULL) ? -1 : 0;
+        path_make(path,dir,"result.raw") || image_allocate(path,RAW_RESULT_BYTES,NULL) ? -1 : 0;
     json_object_put(c);
     return rc;
 }

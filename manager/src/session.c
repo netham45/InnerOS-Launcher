@@ -30,12 +30,15 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
     }
     json_object *b = field(c,"boot"), *mem = field(c,"memory");
     char disk[PATH_MAX], swap[PATH_MAX], result[PATH_MAX], config[PATH_MAX], raw[PATH_MAX], squash[PATH_MAX];
-    bool has_swap = !install && json_object_get_int64(field(field(c,"storage"),"swap_gib")) > 0;
+    bool has_swap = !install && m->cfg.swap_gib;
     if (path_make(disk,dir,"root.img") || !image(disk,true) ||
-        (has_swap && (path_make(swap,dir,"swap.img") || !image(swap,true))) ||
         (install && (path_make(squash,m->root,"installer/provisioner.squashfs") || !image(squash,false) ||
             path_make(config,dir,"config.raw") || !image(config,false) || path_make(raw,dir,"result.raw") || !image(raw,true)))) {
         snprintf(error,IO_ERROR,"Installation disks are not accessible"); return -1;
+    }
+    if (has_swap && (path_make(swap,m->root,IO_SWAP_IMAGE) || !image(swap,true))) {
+        snprintf(error,IO_ERROR,"Shared swap image is not accessible. Set Swap size to 0 in Settings to boot without swap.");
+        return -1;
     }
     path_make(launch->config,m->root,"run/session.conf");
     path_make(launch->target,m->root,"native/bin/ps5wl-compositor.elf");
@@ -168,7 +171,7 @@ int operation_reserve(Manager *m, const char *id, const char *operation, char er
     if (reserve(m,id,operation,error)) return -1;
     Processes p;
     if (!platform_processes(m,&p) && !p.compositors) return 0;
-    snprintf(error,IO_ERROR,"Cannot modify or export installations while a compositor may still be running");
+    snprintf(error,IO_ERROR,"Wait for the compositor to stop before starting this operation");
     session_release(m);
     return -1;
 }

@@ -208,7 +208,7 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
     json_object *d = field(o, "distro"), *u = field(o, "user"), *st = field(o, "storage"), *mem = field(o, "memory"),
                 *b = field(o, "boot"), *net = field(o, "network"), *dash = field(o, "dashboard");
     if (!allowed(d, "profile release packages", error, "distro") || !allowed(u, "name admin ssh_authorized_keys", error, "user") ||
-        !allowed(st, "location dir disk_gib swap_gib", error, "storage") || !allowed(mem, "system_ram_gib vram_mib", error, "memory") ||
+        !allowed(st, "location dir disk_gib", error, "storage") || !allowed(mem, "system_ram_gib vram_mib", error, "memory") ||
         !allowed(b, "extra_cmdline root_part root_opts", error, "boot") || !allowed(net, "ssh_forward", error, "network") ||
         !allowed(dash, "title_id", error, "dashboard")) return -1;
     const char *profile = string_field(d, "profile");
@@ -228,7 +228,6 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
     s = string_field(st,"dir");
     CHECK("storage.dir", s && !path_make(dir,root,"disks/%s",id) && !strcmp(s,dir));
     CHECK("storage.disk_gib", range(st,"disk_gib",1,INT64_MAX / IO_GIB));
-    CHECK("storage.swap_gib", range(st,"swap_gib",0,INT64_MAX / IO_GIB));
     CHECK("memory", range(mem,"system_ram_gib",1,10) && range(mem,"vram_mib",256,8192) &&
         memory_valid(json_object_get_int64(field(mem,"system_ram_gib")),json_object_get_int64(field(mem,"vram_mib"))));
     CHECK("boot.extra_cmdline", safe_text(string_field(b,"extra_cmdline"),674,true));
@@ -305,6 +304,7 @@ int settings_save(const char *path, const Settings *c)
     json_object_object_add(o,"http",h); json_object_object_add(o,"streamer",s);
     json_object_object_add(o,"logs",l); json_object_object_add(o,"sockets",p); json_object_object_add(o,"dns",d);
     ADD(o,"autoload_offered",boolean,c->autoload_offered);
+    ADD(o,"swap_gib",int,c->swap_gib);
 #undef ADD
     int rc = save_json(path,o);
     json_object_put(o);
@@ -319,7 +319,7 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
                 *d = field(o,"dns"), *a = field(d,"servers");
     const char *bind = string_field(h,"bind"), *sock = string_field(p,"dir");
     char problem[IO_ERROR];
-    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser",problem,"manager") ||
+    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib",problem,"manager") ||
         !allowed(h,"bind port",problem,"http") || !allowed(s,"wait wait_s",problem,"streamer") ||
         !allowed(l,"ring_lines max_mib",problem,"logs") || !allowed(p,"dir",problem,"sockets") ||
         !allowed(d,"servers",problem,"dns")) goto bad;
@@ -333,6 +333,8 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     CHECK("sockets.dir",safe_text(sock,sizeof(((struct sockaddr_un *)0)->sun_path)-20,false) && *sock == '/' && !strstr(sock,"/../"));
     CHECK("autoload_offered",json_object_is_type(field(o,"autoload_offered"),json_type_boolean));
     json_object *legacy;
+    CHECK("swap_gib",!json_object_object_get_ex(o,"swap_gib",&legacy) || range(o,"swap_gib",0,IO_MAX_SWAP_GIB));
+    c->swap_gib = json_object_get_int(field(o,"swap_gib"));
     bool migrate = json_object_object_get_ex(o,"open_browser",&legacy);
     CHECK("open_browser",!migrate || json_object_is_type(legacy,json_type_boolean));
     CHECK("dns.servers",json_object_is_type(a,json_type_array) && json_object_array_length(a) >= 1 && json_object_array_length(a) <= 8);

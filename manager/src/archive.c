@@ -178,7 +178,7 @@ int export_install(Manager *m, Http *r, const char *id, char error[IO_ERROR])
     char path[PATH_MAX], extra[144];
     path_make(path,m->root,"configs/%s.yaml",id);
     json_object *cfg = install_yaml(path,m->root,id,error), *state = NULL, *clean = NULL;
-    Sparse disk = {.fd=-1}, swap = {.fd=-1};
+    Sparse disk = {.fd=-1};
     unsigned char *buf = NULL;
     int rc = 1;
     if (!cfg) goto done;
@@ -187,10 +187,10 @@ int export_install(Manager *m, Http *r, const char *id, char error[IO_ERROR])
     if (!status || strcmp(status,"complete")) { snprintf(error,IO_ERROR,"Only completed installations can be exported"); goto done; }
     json_object *st = field(cfg,"storage");
     const char *dir = string_field(st,"dir");
-    uint64_t disk_size = json_object_get_int64(field(st,"disk_gib"))*IO_GIB, swap_size = json_object_get_int64(field(st,"swap_gib"))*IO_GIB;
+    uint64_t disk_size = json_object_get_int64(field(st,"disk_gib"))*IO_GIB;
     buf = malloc(BLOCK);
-    if (!buf || sparse_open(&disk,dir,"root.img",disk_size,buf) || (swap_size && sparse_open(&swap,dir,"swap.img",swap_size,buf))) {
-        snprintf(error,IO_ERROR,"Could not map installation images: %s",strerror(errno)); goto done;
+    if (!buf || sparse_open(&disk,dir,"root.img",disk_size,buf)) {
+        snprintf(error,IO_ERROR,"Could not map root image: %s",strerror(errno)); goto done;
     }
     clean = json_object_new_object();
     json_object_object_add(clean,"state",json_object_new_string("complete"));
@@ -207,14 +207,13 @@ int export_install(Manager *m, Http *r, const char *id, char error[IO_ERROR])
         const char *s = json_object_to_json_string_ext(clean,JSON_C_TO_STRING_PLAIN|JSON_C_TO_STRING_NOSLASHESCAPE);
         static const unsigned char eof[1024];
         if (!tar_data(g,"config.yaml",c,strlen(c),'0') && !tar_data(g,"state.json",s,strlen(s),'0') &&
-            !tar_sparse(g,"root.img",&disk,buf) && (!swap_size || !tar_sparse(g,"swap.img",&swap,buf)) && !gz(g,eof,sizeof(eof))) rc = 0;
+            !tar_sparse(g,"root.img",&disk,buf) && !gz(g,eof,sizeof(eof))) rc = 0;
     }
     if (gzclose(g) != Z_OK) rc = -1;
     if (rc) log_line(m->ring,"manager","warn","Export stream interrupted");
 done:
     if (disk.fd >= 0) close(disk.fd);
-    if (swap.fd >= 0) close(swap.fd);
-    free(disk.ext); free(swap.ext); free(buf);
+    free(disk.ext); free(buf);
     json_object_put(cfg); json_object_put(state); json_object_put(clean);
     return rc;
 }
@@ -262,10 +261,10 @@ static json_object *read_metadata(struct archive *a, uint64_t size)
     return o;
 }
 
-static int read_image(struct archive *a, const char *stage, const char *name, uint64_t size, bool reserve)
+static int read_image(struct archive *a, const char *stage, const char *name, uint64_t size)
 {
     char path[PATH_MAX]; path_make(path,stage,"%s",name);
-    if (image_allocate(path,size,reserve,NULL)) return -1;
+    if (image_allocate(path,size,NULL)) return -1;
     int fd = open(path,O_WRONLY|O_NOFOLLOW|O_CLOEXEC);
     if (fd < 0) return -1;
     const void *buf;
@@ -275,10 +274,10 @@ static int read_image(struct archive *a, const char *stage, const char *name, ui
     uint64_t prev = 0, remaining = available(stage);
     while ((rc=archive_read_data_block(a,&buf,&n,&off))==ARCHIVE_OK) {
         if (off<0 || (uint64_t)off<prev || (uint64_t)off>size || n>size-(uint64_t)off) { errno=EINVAL; break; }
-        if (!reserve && n > remaining) { errno = ENOSPC; break; }
+        if (n > remaining) { errno = ENOSPC; break; }
         if (lseek(fd,off,SEEK_SET)<0 || fd_write(fd,buf,n)) break;
         prev = (uint64_t)off+n;
-        if (!reserve) remaining -= n;
+        remaining -= n;
     }
     int ok = rc==ARCHIVE_EOF && !fsync(fd) ? 0 : -1;
     if (close(fd) && !ok) ok = -1;
@@ -312,8 +311,8 @@ int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR])
     Upload *u = calloc(1,sizeof(*u));
     struct archive *a = archive_read_new();
     json_object *cfg = NULL, *state = NULL;
-    bool initialized=false, disk=false, swap=false, complete=false;
-    uint64_t disk_size=0, swap_size=0;
+    bool initialized=false, disk=false, complete=false;
+    uint64_t disk_size=0, legacy_swap_size=0;
     const char *why = "Invalid InnerOS archive";
     int rc = -1;
     if (!a || !u) goto end;
@@ -335,13 +334,18 @@ int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR])
             path_make(path,m->root,"disks/%s",id);
             json_object *st = field(cfg,"storage"), *dash = field(cfg,"dashboard");
             if (!json_object_is_type(st,json_type_object) || !json_object_is_type(dash,json_type_object)) goto end;
+            json_object *legacy;
+            if (json_object_object_get_ex(st,"swap_gib",&legacy)) {
+                int64_t gib = json_object_get_int64(legacy);
+                if (!json_object_is_type(legacy,json_type_int) || gib < 0 || (uint64_t)gib > IO_MAX_SWAP_GIB) goto end;
+                legacy_swap_size = gib*IO_GIB;
+                json_object_object_del(st,"swap_gib");
+            }
             json_object_object_add(cfg,"id",json_object_new_string(id));
             json_object_object_add(st,"dir",json_object_new_string(path));
             json_object_object_add(dash,"title_id",NULL);
             if (install_validate(cfg,m->root,id,error)) { why = NULL; goto end; }
             disk_size = json_object_get_int64(field(st,"disk_gib"))*IO_GIB;
-            swap_size = json_object_get_int64(field(st,"swap_gib"))*IO_GIB;
-            if (swap_size>available(stage)) { why = "Not enough free space for the imported swap image"; goto end; }
         } else if (cfg && !state && !strcmp(name,"state.json")) {
             state = read_metadata(a,(uint64_t)size);
             const char *s = string_field(state,"state"), *profile = string_field(field(cfg,"distro"),"profile");
@@ -352,14 +356,14 @@ int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR])
             if (field(state,"os_release")) json_object_object_add(filtered,"os_release",json_object_get(field(state,"os_release")));
             json_object_put(state); state=filtered;
         } else if (state && !disk && !strcmp(name,"root.img") && (uint64_t)size==disk_size) {
-            if (read_image(a,stage,name,disk_size,false)) { why = "Could not write the imported root image (disk may be full)"; goto end; }
+            if (read_image(a,stage,name,disk_size)) { why = "Could not write the imported root image (disk may be full)"; goto end; }
             disk = true;
-        } else if (disk && swap_size && !swap && !strcmp(name,"swap.img") && (uint64_t)size==swap_size) {
-            if (read_image(a,stage,name,swap_size,true)) { why = "Could not allocate the imported swap image"; goto end; }
-            swap = true;
+        } else if (disk && legacy_swap_size && !strcmp(name,IO_SWAP_IMAGE) && (uint64_t)size==legacy_swap_size) {
+            if (archive_read_data_skip(a) != ARCHIVE_OK) goto end;
+            legacy_swap_size = 0;
         } else goto end;
     }
-    if (status!=ARCHIVE_EOF || !disk || (swap_size && !swap)) goto end;
+    if (status!=ARCHIVE_EOF || !disk) goto end;
     /* libarchive stops at the tar terminator. Drain only zero padding while
      * verifying the gzip trailer and full declared request length. */
     const void *rest;

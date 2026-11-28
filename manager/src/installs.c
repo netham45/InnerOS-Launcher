@@ -31,7 +31,7 @@ static int reserve_image(int fd, uint64_t len, Manager *m)
     uint64_t done = 0;
     bool zero_fill = false;
     while (done < len) {
-        uint64_t end = m && len-done > interval ? done+interval : len;
+        uint64_t end = len-done > interval ? done+interval : len;
         if (!zero_fill) {
             int error = posix_fallocate(fd,(off_t)done,(off_t)(end-done));
             if (error < 0) error = errno; /* The PS5 SDK exposes the raw syscall. */
@@ -48,12 +48,12 @@ static int reserve_image(int fd, uint64_t len, Manager *m)
             if (fd_write(fd,zeros,n)) return errno;
             done += n;
         }
-        if (m) storage_progress(m,"allocating swap",done,len);
+        storage_progress(m,"allocating swap",done,len);
     }
     return 0;
 }
 
-int image_allocate(const char *path, uint64_t len, bool reserve, Manager *progress)
+int image_allocate(const char *path, uint64_t len, Manager *reserve)
 {
     if (len > INT64_MAX) { errno = EFBIG; return -1; }
     if (reserve) {
@@ -65,16 +65,162 @@ int image_allocate(const char *path, uint64_t len, bool reserve, Manager *progre
     }
     int fd = open(path,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,0600);
     if (fd < 0) return -1;
-    int err = reserve ? reserve_image(fd,len,progress) : (ftruncate(fd,(off_t)len) ? errno : 0);
+    int err = reserve ? reserve_image(fd,len,reserve) : (ftruncate(fd,(off_t)len) ? errno : 0);
     if (!err && fsync(fd)) err = errno;
     if (close(fd) && !err) err = errno;
     if (err) { unlink(path); errno = err; return -1; }
     return 0;
 }
 
+/* Select a real, standalone legacy image on the first pass; on the second
+ * pass, unlink the legacy names without following any links. */
+static int scan_swaps(DIR *disks, char *largest, off_t *size)
+{
+    rewinddir(disks);
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(disks);
+        if (!e) return errno ? -1 : 0;
+        if (!valid_id(e->d_name)) continue;
+        int fd = openat(dirfd(disks),e->d_name,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) {
+            if (errno == ENOENT || errno == ENOTDIR || errno == ELOOP) continue;
+            return -1;
+        }
+        struct stat st;
+        int rc = largest ? fstatat(fd,IO_SWAP_IMAGE,&st,AT_SYMLINK_NOFOLLOW) : unlinkat(fd,IO_SWAP_IMAGE,0);
+        int err = errno;
+        close(fd);
+        if (rc && err != ENOENT) { errno = err; return -1; }
+        if (!rc && largest && S_ISREG(st.st_mode) && st.st_nlink == 1 &&
+            st.st_size > *size && (uint64_t)st.st_size % IO_GIB == 0) {
+            *size = st.st_size;
+            strcpy(largest,e->d_name);
+        }
+    }
+}
+
+static int migrate_swap_images(Manager *m, const char *settings)
+{
+    char path[PATH_MAX], target[PATH_MAX];
+    path_make(target,m->root,IO_SWAP_IMAGE);
+    struct stat st;
+    bool missing = lstat(target,&st) != 0;
+    if (missing && errno != ENOENT) return -1;
+    path_make(path,m->root,"disks");
+    DIR *disks = opendir(path);
+    if (!disks) return -1;
+    int rc = -1;
+    if (missing) {
+        char largest[64];
+        off_t size = 0;
+        if (scan_swaps(disks,largest,&size)) goto end;
+        if (size) {
+            path_make(path,m->root,"disks/%s/" IO_SWAP_IMAGE,largest);
+            /* Record the size before the rename. If interrupted before the
+             * move, the next startup still finds and adopts the same file. */
+            m->cfg.swap_gib = (uint64_t)size / IO_GIB;
+            if (settings_save(settings,&m->cfg) || rename(path,target) ||
+                sync_parent(target) || sync_parent(path)) goto end;
+        }
+    }
+    rc = scan_swaps(disks,NULL,NULL);
+end:;
+    int err = errno;
+    closedir(disks);
+    errno = err;
+    return rc;
+}
+
+int swap_migrate(Manager *m, const char *settings)
+{
+    if (migrate_swap_images(m,settings)) return -1;
+    char path[PATH_MAX], error[IO_ERROR];
+    path_make(path,m->root,"configs");
+    DIR *configs = opendir(path);
+    if (!configs) return -1;
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(configs);
+        if (!e) break;
+        size_t n = strlen(e->d_name);
+        if (n <= 5 || n >= 69 || strcmp(e->d_name+n-5,".yaml")) continue;
+        char id[64];
+        memcpy(id,e->d_name,n-5); id[n-5] = 0;
+        if (!valid_id(id)) continue;
+        path_make(path,m->root,"configs/%s.yaml",id);
+        json_object *cfg = yaml_parse(path,error), *storage = field(cfg,"storage"), *legacy;
+        int rc = 0;
+        if (json_object_object_get_ex(storage,"swap_gib",&legacy)) {
+            json_object_object_del(storage,"swap_gib");
+            rc = save_json(path,cfg);
+        }
+        int err = errno;
+        json_object_put(cfg);
+        if (rc) { errno = err; break; }
+    }
+    int err = errno;
+    closedir(configs);
+    errno = err;
+    return err ? -1 : 0;
+}
+
+int swap_resize(Manager *m, const char *settings, unsigned gib, char error[IO_ERROR])
+{
+    if (operation_reserve(m,"","Resizing shared swap",error)) return -1;
+    int rc = 0;
+    /* Resize operations own the session reservation; only they write this
+     * field. Other Settings writes remain available during preallocation. */
+    if (gib == m->cfg.swap_gib) goto end;
+    char target[PATH_MAX], stage[PATH_MAX], backup[PATH_MAX];
+    path_make(target,m->root,IO_SWAP_IMAGE);
+    path_make(stage,m->root,IO_SWAP_IMAGE ".new");
+    path_make(backup,m->root,IO_SWAP_IMAGE ".old");
+    bool staged = false, backed = false, installed = false;
+    const char *step;
+    if (gib) {
+        step = "allocate swap image";
+        storage_progress(m,"allocating swap",0,gib*IO_GIB);
+        if (image_allocate(stage,gib*IO_GIB,m)) goto fail;
+        staged = true;
+    } else storage_progress(m,"removing swap",0,0);
+    step = "back up swap image";
+    if (!rename(target,backup)) backed = true;
+    else if (errno != ENOENT) goto fail;
+    if (staged) {
+        step = "install swap image";
+        if (rename(stage,target)) goto fail;
+        staged = false;
+        installed = true;
+    }
+    step = "sync swap directory";
+    if (sync_parent(target)) goto fail;
+    step = "save swap setting";
+    pthread_mutex_lock(&m->lock);
+    Settings cfg = m->cfg;
+    cfg.swap_gib = gib;
+    int saved = settings_save(settings,&cfg);
+    if (!saved) m->cfg.swap_gib = gib;
+    pthread_mutex_unlock(&m->lock);
+    if (saved) goto fail;
+    if (backed) unlink(backup);
+    goto end;
+fail:;
+    int err = errno;
+    if (staged) unlink(stage);
+    if (backed) rename(backup,target);
+    else if (installed) unlink(target);
+    snprintf(error,IO_ERROR,"Could not %s (errno %d): %s",step,err,strerror(err));
+    log_line(m->ring,"manager","error",error);
+    rc = -1;
+end:
+    session_release(m);
+    return rc;
+}
+
 int remove_images(const char *dir)
 {
-    static const char *names[] = {"root.img","swap.img","config.raw","result.raw"};
+    static const char *names[] = {"root.img","config.raw","result.raw"};
     int fd = open(dir,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return errno == ENOENT ? 0 : -1;
     int rc = 0;
@@ -134,7 +280,7 @@ static json_object *new_config(Manager *m, const char *id, json_object *form)
     add(u,"name",form,"username"); ADD(u,"admin",boolean,true); json_object_object_add(u,"ssh_authorized_keys",json_object_new_array());
     char dir[PATH_MAX]; path_make(dir,m->root,"disks/%s",id);
     ADD(s,"location",string,"internal"); ADD(s,"dir",string,dir);
-    add(s,"disk_gib",form,"disk_gib"); add(s,"swap_gib",form,"swap_gib");
+    add(s,"disk_gib",form,"disk_gib");
     add(mem,"system_ram_gib",form,"system_ram_gib"); add(mem,"vram_mib",form,"vram_mib");
     ADD(b,"extra_cmdline",string,""); ADD(b,"root_part",int,0); ADD(b,"root_opts",string,"");
     ADD(n,"ssh_forward",boolean,false); json_object_object_add(tile,"title_id",NULL);
@@ -170,9 +316,7 @@ static int create(Manager *m, json_object *form, char id[64], char error[IO_ERRO
     char stage[PATH_MAX], path[PATH_MAX]; path_make(stage,m->root,"disks/%s.new",id);
     if (mkdir(stage,0700)) { snprintf(error,IO_ERROR,"Could not stage the installation: %s",strerror(errno)); goto end; }
     json_object_object_add(state,"state",json_object_new_string("pending"));
-    uint64_t swap = json_object_get_int64(field(form,"swap_gib"));
-    if (path_make(path,stage,"root.img") || image_allocate(path,(uint64_t)size*IO_GIB,false,NULL) ||
-        (swap && (path_make(path,stage,"swap.img") || image_allocate(path,swap*IO_GIB,true,NULL))) ||
+    if (path_make(path,stage,"root.img") || image_allocate(path,(uint64_t)size*IO_GIB,NULL) ||
         provision_config(cfg,password,stage) || commit_install(m,id,stage,cfg,state)) {
         snprintf(error,IO_ERROR,"Could not create images: %s",strerror(errno)); remove_images(stage); goto end;
     }
@@ -186,82 +330,50 @@ end:
     return rc;
 }
 
-static int save_install_edit(Manager *m, json_object *cfg, uint64_t old_disk, uint64_t old_swap, const char *yaml, char error[IO_ERROR])
+static int grow_image(Manager *m, const char *dir, uint64_t old_disk, uint64_t disk, json_object *cfg,
+        const char *yaml, char error[IO_ERROR])
 {
-    json_object *storage = field(cfg,"storage");
-    const char *dir = string_field(storage,"dir");
-    uint64_t disk = json_object_get_int64(field(storage,"disk_gib")), swap = json_object_get_int64(field(storage,"swap_gib"));
-    if (disk < old_disk) { snprintf(error,IO_ERROR,"Disk shrink is not supported"); return -1; }
-    char root[PATH_MAX], target[PATH_MAX], stage[PATH_MAX], backup[PATH_MAX];
-    path_make(root,dir,"root.img"); path_make(target,dir,"swap.img"); path_make(stage,dir,"swap.img.new"); path_make(backup,dir,"swap.img.old");
+    char root[PATH_MAX]; path_make(root,dir,"root.img");
+    uint64_t extent = (disk-old_disk)*IO_GIB;
+    storage_progress(m,"extending disk",0,extent);
     int fd = -1;
-    bool staged = false, backed = false, installed = false, resized = false;
-    const char *step;
-    if (swap != old_swap && swap) {
-        step = "allocate swap image";
-        storage_progress(m,"allocating swap",0,swap*IO_GIB);
-        if (image_allocate(stage,swap*IO_GIB,true,m)) goto fail;
-        staged = true;
-    }
-    if (disk != old_disk) {
-        uint64_t extent = (disk-old_disk)*IO_GIB;
-        storage_progress(m,"extending disk",0,extent);
-        step = "check root disk capacity";
-        if (extent > available(dir)) { errno = ENOSPC; goto fail; }
-        step = "open root image";
-        fd = open(root,O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
-        if (fd < 0) goto fail;
-        step = "grow root image";
-        if (ftruncate(fd,(off_t)(disk*IO_GIB))) goto fail;
-        resized = true;
-        step = "sync root image";
-        if (fsync(fd)) goto fail;
-        storage_progress(m,"extending disk",extent,extent);
-    }
-    if (swap != old_swap) {
-        if (!swap) storage_progress(m,"removing swap",0,0);
-        if (old_swap) {
-            step = "back up swap image";
-            if (rename(target,backup)) goto fail;
-            backed = true;
-        }
-        if (staged) {
-            step = "install swap image";
-            if (rename(stage,target)) goto fail;
-            staged = false;
-            installed = true;
-        }
-        step = "sync swap directory";
-        if (sync_parent(target)) goto fail;
-    }
+    bool resized = false;
+    const char *step = "check root disk capacity";
+    if (extent > available(dir)) { errno = ENOSPC; goto fail; }
+    step = "open root image";
+    fd = open(root,O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) goto fail;
+    step = "grow root image";
+    if (ftruncate(fd,(off_t)(disk*IO_GIB))) goto fail;
+    resized = true;
+    step = "sync root image";
+    if (fsync(fd)) goto fail;
+    storage_progress(m,"extending disk",extent,extent);
     step = "save installation configuration";
     if (save_json(yaml,cfg)) goto fail;
-    if (fd >= 0) close(fd);
-    if (backed) unlink(backup);
+    close(fd);
     return 0;
 fail:;
     int err = errno;
     if (resized && !ftruncate(fd,(off_t)(old_disk*IO_GIB))) fsync(fd);
     if (fd >= 0) close(fd);
-    if (staged) unlink(stage);
-    if (backed) rename(backup,target);
-    else if (installed) unlink(target);
     snprintf(error,IO_ERROR,"Could not %s (errno %d): %s",step,err,strerror(err));
     return -1;
 }
 
 static int edit(Manager *m, const char *id, json_object *cfg, json_object *form, const char *yaml, char error[IO_ERROR])
 {
-    json_object *storage = field(cfg,"storage"), *disk;
-    uint64_t old_disk = json_object_get_int64(field(storage,"disk_gib")), old_swap = json_object_get_int64(field(storage,"swap_gib"));
+    json_object *disk;
     if (json_object_object_get_ex(form,"disk_gib",&disk)) {
         snprintf(error,IO_ERROR,"Use Grow to change the disk size"); return -1;
     }
-    add(cfg,"name",form,"name"); add(storage,"swap_gib",form,"swap_gib");
+    add(cfg,"name",form,"name");
     add(field(cfg,"memory"),"system_ram_gib",form,"system_ram_gib"); add(field(cfg,"memory"),"vram_mib",form,"vram_mib");
     add(field(cfg,"boot"),"extra_cmdline",form,"extra_cmdline"); add(field(cfg,"network"),"ssh_forward",form,"ssh_forward");
     if (install_validate(cfg,m->root,id,error)) return -1;
-    return save_install_edit(m,cfg,old_disk,old_swap,yaml,error);
+    if (!save_json(yaml,cfg)) return 0;
+    snprintf(error,IO_ERROR,"Could not save installation configuration: %s",strerror(errno));
+    return -1;
 }
 
 static uint64_t grow_limit(json_object *storage)
@@ -282,9 +394,9 @@ static int grow(Manager *m, json_object *cfg, json_object *form, const char *yam
     if ((uint64_t)add_gib > limit) {
         snprintf(error,IO_ERROR,"Not enough free space to grow the disk (maximum %" PRIu64 " GiB)",limit); return -1;
     }
-    uint64_t old_disk = json_object_get_int64(field(storage,"disk_gib")), old_swap = json_object_get_int64(field(storage,"swap_gib"));
-    json_object_object_add(storage,"disk_gib",json_object_new_int64(old_disk+add_gib));
-    return save_install_edit(m,cfg,old_disk,old_swap,yaml,error);
+    uint64_t old_disk = json_object_get_int64(field(storage,"disk_gib")), disk = old_disk+add_gib;
+    json_object_object_add(storage,"disk_gib",json_object_new_int64(disk));
+    return grow_image(m,string_field(storage,"dir"),old_disk,disk,cfg,yaml,error);
 }
 
 static int dashboard(Manager *m, const char *id, json_object *c, const char *yaml, char error[IO_ERROR])

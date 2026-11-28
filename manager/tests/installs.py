@@ -17,6 +17,7 @@ from server import config, request, wait_port
 from sessions import LOCAL, HEAD, LOADER, script
 
 GIB = 1 << 30
+SWAP_API = '/api/settings/swap'
 INSTALLER = '''import hashlib, json, os
 from pathlib import Path
 s = dict(line.split('=',1) for line in Path(os.environ['PS5WL_SESSION_CONFIG']).read_text().splitlines())
@@ -83,18 +84,86 @@ def sparse_hash(path):
     return h.digest()
 
 
-def check_archive(exe, root, port):
+def install_config(root, ident, size):
+    return dict(schema=1,id=ident,name='Sparse demo',distro=dict(profile='debian',release=None,packages=[]),
+                hostname='demo',timezone='Etc/UTC',user=dict(name='inneros',admin=True,ssh_authorized_keys=[]),
+                storage=dict(location='internal',dir=str(root/'disks'/ident),disk_gib=size),
+                memory=dict(system_ram_gib=5,vram_mib=4096),boot=dict(extra_cmdline='',root_part=0,root_opts=''),
+                network=dict(ssh_forward=False),dashboard=dict(title_id=None))
+
+
+def check_migration(exe):
+    with tempfile.TemporaryDirectory(prefix='inos-') as tmp:
+        root = Path(tmp)
+        with socket.socket() as s: s.bind((LOCAL,0)); port=s.getsockname()[1]
+        (root/'manager.yaml').write_text(json.dumps(config(root,port)))
+        (root/'configs').mkdir()
+        shared = root/'swap.img'
+        originals = {}
+        for name, size in [('small',1),('large',2),('alias',3)]:
+            disk = root/'disks'/name; disk.mkdir(parents=True)
+            image = disk/'root.img'; image.write_bytes(name.encode())
+            cfg = install_config(root,name,24)
+            cfg['storage']['swap_gib'] = size
+            (root/'configs'/f'{name}.yaml').write_text(json.dumps(cfg))
+            swap = disk/'swap.img'
+            if name == 'alias':
+                with image.open('r+b') as f: f.truncate(size*GIB)
+                swap.hardlink_to(image)
+            else:
+                with swap.open('wb') as f: f.write(name.encode()); f.truncate(size*GIB)
+            originals[name] = image.stat()
+        largest = (root/'disks/large/swap.img').stat()
+        for attempt in range(2):
+            if attempt:
+                with (root/'disks/small/swap.img').open('wb') as f: f.truncate(3*GIB)
+            proc = subprocess.Popen([exe,'--root',tmp],stderr=subprocess.PIPE)
+            try:
+                wait_port(port,proc)
+                assert json.loads(request(LOCAL,port,'/api/settings')[2])['swap_gib'] == 2
+                assert json.loads((root/'manager.yaml').read_text())['swap_gib'] == 2
+                assert (shared.stat().st_ino,shared.stat().st_size) == (largest.st_ino,2*GIB)
+                with shared.open('rb') as f: assert f.read(5) == b'large'
+                for name, original in originals.items():
+                    disk = root/'disks'/name
+                    assert not (disk/'swap.img').exists()
+                    assert json.loads((root/'configs'/f'{name}.yaml').read_text()) == install_config(root,name,24)
+                    image = disk/'root.img'
+                    assert (image.stat().st_ino,image.stat().st_size) == (original.st_ino,original.st_size)
+                    with image.open('rb') as f: assert f.read(len(name)) == name.encode()
+                assert request(LOCAL,port,'/api/upgrade','POST',{},**HEAD)[0]==202
+                assert proc.wait(timeout=2)==0
+            finally:
+                if proc.poll() is None: proc.kill(); proc.wait()
+
+
+def enable_swap(root, port):
+    swap = root/'swap.img'
+    stage = root/'swap.img.new'
+    for value in (-1, 1.5, True, 1 << 33):
+        assert request(LOCAL,port,SWAP_API,'POST',{'swap_gib':value},**HEAD)[0]==400
+    stage.touch()
+    code, _, body = request(LOCAL,port,SWAP_API,'POST',{'swap_gib':1},**HEAD)
+    assert code == 409 and f'allocate swap image (errno {errno.EEXIST})' in json.loads(body)['error']
+    assert f'Could not allocate swap image (errno {errno.EEXIST})' in (root/'logs/manager.log').read_text()
+    assert not swap.exists() and json.loads(request(LOCAL,port,'/api/settings')[2])['swap_gib'] == 0
+    stage.unlink()
+    assert request(LOCAL,port,SWAP_API,'POST',{'swap_gib':1},**HEAD)[0]==204
+    assert swap.stat().st_size == GIB and swap.stat().st_blocks * 512 >= GIB
+    assert json.loads((root/'manager.yaml').read_text())['swap_gib'] == 1
+    inode = swap.stat().st_ino
+    assert request(LOCAL,port,SWAP_API,'POST',{'swap_gib':1},**HEAD)[0]==204
+    assert swap.stat().st_ino == inode
+
+
+def check_archive(root, port):
     folder = root/'disks/sparse'; folder.mkdir()
     rf = folder/'root.img'; rand = random.Random(5)
     with rf.open('wb') as f:
         f.truncate(8*GIB)
         for off in (0, 2*GIB, 3*GIB, 8*GIB-4096):
             f.seek(off); f.write(rand.randbytes(4096))
-    c = dict(schema=1,id='sparse',name='Sparse demo',distro=dict(profile='debian',release=None,packages=[]),
-             hostname='demo',timezone='Etc/UTC',user=dict(name='inneros',admin=True,ssh_authorized_keys=[]),
-             storage=dict(location='internal',dir=str(folder),disk_gib=8,swap_gib=0),
-             memory=dict(system_ram_gib=5,vram_mib=4096),boot=dict(extra_cmdline='',root_part=0,root_opts=''),
-             network=dict(ssh_forward=False),dashboard=dict(title_id=None))
+    c = install_config(root,'sparse',8)
     (root/'configs/sparse.yaml').write_text(json.dumps(c)); (root/'state/sparse.json').write_text('{"state":"complete"}')
     status, h, payload = request(LOCAL,port,'/api/installs/sparse/export')
     assert status==200 and h['Content-Type']=='application/gzip' and abs(len(payload)-rf.stat().st_blocks*512)<2048, (status,len(payload))
@@ -113,7 +182,7 @@ def check_archive(exe, root, port):
     assert code==201 and o['id']!='sparse', (code,o)
     imported=root/'disks'/o['id']/'root.img'
     assert imported.stat().st_size == rf.stat().st_size and sparse_hash(rf)==sparse_hash(imported)
-    edit=dict(name='Grown',swap_gib=0,system_ram_gib=6,vram_mib=4608,extra_cmdline='test=1',ssh_forward=True)
+    edit=dict(name='Grown',system_ram_gib=6,vram_mib=4608,extra_cmdline='test=1',ssh_forward=True)
     api = '/api/installs/'+o['id']
     yaml = root/'configs'/f"{o['id']}.yaml"
     before = json.loads(yaml.read_text())
@@ -141,28 +210,36 @@ def check_archive(exe, root, port):
     assert edited['name'] == 'Grown'
     assert edited['storage']['disk_gib'] == 9 and edited['memory'] == dict(system_ram_gib=6,vram_mib=4608)
     assert edited['boot']['extra_cmdline'] == 'test=1' and edited['network']['ssh_forward'] is True
-    swap = imported.with_name('swap.img')
-    stage = swap.with_name('swap.img.new')
-    stage.touch()
-    with_swap = dict(edit,swap_gib=1)
-    code, _, body = request(LOCAL,port,api+'/edit','POST',with_swap,**HEAD)
-    assert code == 409 and f'allocate swap image (errno {errno.EEXIST})' in json.loads(body)['error']
-    assert f"Install {o['id']} edit: Could not allocate swap image (errno {errno.EEXIST})" in (root/'logs/manager.log').read_text()
-    assert not swap.exists() and json.loads(yaml.read_text()) == edited
-    stage.unlink()
-    assert request(LOCAL,port,api+'/edit','POST',with_swap,**HEAD)[0]==204
-    assert swap.stat().st_size == GIB and swap.stat().st_blocks * 512 >= GIB
-    assert json.loads(yaml.read_text())['storage']['swap_gib'] == 1
-    assert request(LOCAL,port,api+'/edit','POST',edit,**HEAD)[0]==204
-    assert not list(swap.parent.glob('swap.img*')) and json.loads(yaml.read_text()) == edited
-    assert imported.stat().st_size == 9*GIB
+    assert not (imported.parent/'swap.img').exists()
+    shared = root/'swap.img'
+    shared_inode = shared.stat().st_ino
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        legacy = Path(tmp)
+        c['storage']['swap_gib'] = 2
+        (legacy/'config.yaml').write_text(json.dumps(c))
+        (legacy/'state.json').write_text('{"state":"complete"}')
+        (legacy/'root.img').hardlink_to(rf)
+        with (legacy/'swap.img').open('wb') as f: f.write(b'stale swap'); f.truncate(2*GIB)
+        old_tar = subprocess.check_output(['tar','--sparse','--format=pax','-czf','-','-C',tmp,
+                                           'config.yaml','state.json','root.img','swap.img'])
+    code, old = upload(old_tar)
+    assert code == 201, old
+    old_disk = root/'disks'/old['id']
+    old_config = json.loads((root/'configs'/f"{old['id']}.yaml").read_text())
+    assert sparse_hash(old_disk/'root.img') == sparse_hash(rf)
+    assert not (old_disk/'swap.img').exists() and 'swap_gib' not in old_config['storage']
+    assert shared.stat().st_ino == shared_inode and json.loads((root/'manager.yaml').read_text())['swap_gib'] == 1
     assert request(LOCAL,port,api+'/delete','POST',{},**HEAD)[0]==204 and not imported.exists()
+    assert shared.stat().st_ino == shared_inode
+    assert request(LOCAL,port,SWAP_API,'POST',{'swap_gib':0},**HEAD)[0]==204
+    assert not list(root.glob('swap.img*')) and json.loads((root/'manager.yaml').read_text())['swap_gib'] == 0
 
 
 def main(exe, helper, images):
     for pwd, salt in [('Hello world!', 'saltstring'),('a'*129,'0123456789ABCDEF'),('other','./')]:
         host = subprocess.check_output(['openssl','passwd','-6','-salt',salt,pwd],text=True).strip()
         assert subprocess.check_output([helper,'hash',pwd,salt],text=True).strip()==host
+    check_migration(exe)
     with tempfile.TemporaryDirectory(prefix='inos-') as tmp:
         root = Path(tmp)
         with socket.socket() as s: s.bind((LOCAL,0)); port=s.getsockname()[1]
@@ -171,11 +248,12 @@ def main(exe, helper, images):
         proc = subprocess.Popen([exe,'--root',tmp],stderr=subprocess.PIPE)
         try:
             wait_port(port,proc)
+            enable_swap(root,port)
             (root/'core/lkl-core-ps5.blob').write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
             (root/'installer/provisioner.squashfs').write_bytes(b'fixture')
             (root/'installer/profiles.json').write_text('{"profiles":{"debian":{"minimum_disk_gib":24}}}')
             form = dict(id='new',name='New',hostname='new',username='inneros',password='SecretPassword',profile='debian',
-                        location='internal',disk_gib=24,swap_gib=1,system_ram_gib=5,vram_mib=4096,packages=['htop','curl'])
+                        location='internal',disk_gib=24,system_ram_gib=5,vram_mib=4096,packages=['htop','curl'])
             assert request(LOCAL,port,'/api/installs','POST',dict(form,disk_gib=23),**HEAD)[0]==409
             assert request(LOCAL,port,'/api/installs','POST',form,**HEAD)[0]==202
             state=root/'state/new.json'; stop=time.monotonic()+3
@@ -183,7 +261,7 @@ def main(exe, helper, images):
             assert json.loads(state.read_text())['state']=='complete', state.read_text()
             d=root/'disks/new'
             assert (d/'root.img').stat().st_size==24*GIB and (d/'root.img').stat().st_blocks==0
-            assert (d/'swap.img').stat().st_size==GIB and (d/'swap.img').stat().st_blocks*512>=GIB
+            assert not (d/'swap.img').exists()
             data=verify_config(d/'config.raw',images); assert b'SecretPassword' not in (root/'configs/new.yaml').read_bytes()
             assert (d/'result.raw').stat().st_size==1049088
             c=json.loads((root/'configs/new.yaml').read_text()); c['distro']['profile']='bazzite'
@@ -200,7 +278,7 @@ def main(exe, helper, images):
             assert x.splitlines()[2].endswith('.ostree.cfs|erofs|/cfsroot-lower|ro') and '0x100|0|/root||/newroot/sysroot|' in x
             raw_file(d/'result.raw','INNEROS-RESULT-RAW',dict(bz,config_sha256='0'*64))
             subprocess.run([helper,'result',str(test),'failed'],check=True)
-            check_archive(exe,root,port)
+            check_archive(root,port)
             assert request(LOCAL,port,'/api/upgrade','POST',{},**HEAD)[0]==202
             assert proc.wait(timeout=2)==0
         finally:

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "session.h"
+#include "installs.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -107,6 +107,8 @@ int main(int argc, char **argv)
     if (fd < 0) return startup_failed(startup,"Bind manager",NULL);
     startup_note(startup,"Loading access token",NULL);
     if (token_load(&m)) return startup_failed(startup,"Load access token",NULL);
+    startup_note(startup,"Migrating legacy swap",NULL);
+    if (swap_migrate(&m,settings)) return startup_failed(startup,"Migrate legacy swap",NULL);
     startup_note(startup,"Preparing sockets and log ring",NULL);
     if (mkdirs(m.cfg.sockets,0700) || !(m.ring = ring_create(root,m.cfg.max_mib)))
         return startup_failed(startup,"Initialize sockets or log ring",NULL);

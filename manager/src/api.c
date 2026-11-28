@@ -42,6 +42,7 @@ static void settings(Manager *m, Http *r, const char *action)
         char error[IO_ERROR];
         json_object *o = yaml_parse(path,error);
         if (o) {
+            json_object_object_add(o,"swap_gib",json_object_new_int(m->cfg.swap_gib));
             json_object_object_add(o,"can_rotate_token",json_object_new_boolean(r->local));
             json_object_object_add(o,"token",json_object_new_string(m->token));
             int autoload = platform_autoload(-1);
@@ -80,6 +81,17 @@ static void settings(Manager *m, Http *r, const char *action)
         snprintf(body,sizeof(body),"{\"token\":\"%s\"}",token);
         http_send(r,200,"application/json",body,strlen(body),NULL); return;
     }
+    if (!strcmp(action,"swap")) {
+        json_object *o = http_json(r), *v = field(o,"swap_gib");
+        int64_t gib = json_object_get_int64(v);
+        bool valid = json_object_is_type(v,json_type_int) && gib >= 0 && (uint64_t)gib <= IO_MAX_SWAP_GIB;
+        json_object_put(o);
+        if (!valid) { api_error(r,400,"Enter a non-negative whole number of GiB for swap"); return; }
+        char error[IO_ERROR];
+        if (swap_resize(m,path,(unsigned)gib,error)) api_error(r,409,error);
+        else http_send(r,204,"application/json",NULL,0,NULL);
+        return;
+    }
     json_object *o = http_json(r);
     if (!o) { api_error(r,400,"Expected settings object"); return; }
     const char *bind = string_field(o,"bind");
@@ -110,6 +122,7 @@ void api_dispatch(Manager *m, Http *r)
     if ((get || post) && !strcmp(p,"/api/settings")) { settings(m,r,get ? "GET" : "save"); return; }
     if (post && !strcmp(p,"/api/settings/token")) { settings(m,r,"rotate"); return; }
     if (post && !strcmp(p,"/api/settings/autoload")) { settings(m,r,"autoload"); return; }
+    if (post && !strcmp(p,"/api/settings/swap")) { settings(m,r,"swap"); return; }
     char error[IO_ERROR];
     if (post && !strncmp(p,"/api/run/",9)) {
         json_object *args = r->local && r->remaining ? http_json(r) : NULL;
@@ -129,6 +142,7 @@ void api_dispatch(Manager *m, Http *r)
         pthread_mutex_lock(&m->lock);
         json_object *o = json_object_new_object();
         json_object_object_add(o,"busy",json_object_new_boolean(m->busy));
+        json_object_object_add(o,"swap_gib",json_object_new_int(m->cfg.swap_gib));
         json_object_object_add(o,"restart_required",json_object_new_boolean(m->poisoned));
         json_object_object_add(o,"active",json_object_new_string(m->active));
         json_object_object_add(o,"pid",json_object_new_int(m->compositor));

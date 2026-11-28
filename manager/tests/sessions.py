@@ -87,34 +87,41 @@ with socket.socket() as logs:
 def end_to_end(exe, root):
     with socket.socket() as s:
         s.bind((LOCAL, 0)); port = s.getsockname()[1]
-    (root/'manager.yaml').write_text(json.dumps(config(root,port)))
+    (root/'manager.yaml').write_text(json.dumps(dict(config(root,port),swap_gib=1)))
+    with (root/'swap.img').open('wb') as f: f.truncate(1 << 30)
     script(root/'bin/loader.elf',LOADER)
     script(root/'native/bin/ps5wl-compositor.elf',COMPOSITOR)
     proc = subprocess.Popen([exe,'--root',str(root)],stderr=subprocess.PIPE)
     try:
         wait_port(port,proc)
-        ident = 'demo'; dirpath = root/'disks'/ident
-        dirpath.mkdir(); (dirpath/'root.img').write_bytes(b'host-image')
-        (root/'configs/demo.yaml').write_text(json.dumps(dict(schema=1,id=ident,name='Demo',
-          distro=dict(profile='debian',release=None,packages=[]),hostname='demo',timezone='Etc/UTC',
-          user=dict(name='inneros',admin=True,ssh_authorized_keys=[]),
-          storage=dict(location='internal',dir=str(dirpath),disk_gib=24,swap_gib=0),
-          memory=dict(system_ram_gib=5,vram_mib=4096),boot=dict(extra_cmdline='',root_part=0,root_opts=''),
-          network=dict(ssh_forward=True),dashboard=dict(title_id='INOS10000'))))
-        (root/'state/demo.json').write_text('{"state":"complete"}')
+        for ident in ('demo','other'):
+            dirpath = root/'disks'/ident
+            dirpath.mkdir(); (dirpath/'root.img').write_bytes(b'host-image')
+            (root/f'configs/{ident}.yaml').write_text(json.dumps(dict(schema=1,id=ident,name=ident,
+              distro=dict(profile='debian',release=None,packages=[]),hostname='demo',timezone='Etc/UTC',
+              user=dict(name='inneros',admin=True,ssh_authorized_keys=[]),
+              storage=dict(location='internal',dir=str(dirpath),disk_gib=24),
+              memory=dict(system_ram_gib=5,vram_mib=4096),boot=dict(extra_cmdline='',root_part=0,root_opts=''),
+              network=dict(ssh_forward=True),dashboard=dict(title_id='INOS10000'))))
+            (root/f'state/{ident}.json').write_text('{"state":"complete"}')
         (root/'core/lkl-core-ps5.blob').write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
         post = lambda p, body={}: request(LOCAL,port,'/api/'+p,'POST',body,**HEAD)[0]
         status = lambda: json.loads(request(LOCAL,port,'/api/status')[2])
         first_pid = None
-        for i, op, reason, message in [(1,'shutdown','shutdown','Last session shut down'),
-                                       (2,'force','forced','Last session was force-stopped')]:
+        for i, ident, op, reason, message in [(1,'demo','shutdown','shutdown','Last session shut down'),
+                                              (2,'other','force','forced','Last session was force-stopped'),
+                                              (3,'demo','shutdown','shutdown','Last session shut down')]:
             ready = root/'run/ready'; ready.unlink(missing_ok=True)
             frontend = root/'run/frontend-loading'; frontend.unlink(missing_ok=True)
-            assert post('run/demo', {'dashboard': i == 2}) == 202
+            assert post('run/'+ident, {'dashboard': i == 2}) == 202
             assert post('run/demo') == 409 and post('upgrade') == 409
+            assert post('settings/swap', {'swap_gib':0 if i < 3 else 1}) == 409
             stop = time.monotonic()+3
             while not frontend.exists() and time.monotonic()<stop: time.sleep(.02)
             assert frontend.exists() and status()['phase'] == 'frontend', status()
+            recipe = (root/'run/session.conf').read_text()
+            assert f'disk.0={root}/disks/{ident}/root.img:grow\n' in recipe
+            assert (f'disk.1={root}/swap.img:swap\n' in recipe) == (i < 3)
             ready.touch()
             while status()['phase'] != 'ready' and time.monotonic()<stop: time.sleep(.02)
             assert status()['phase'] == 'ready', status()
@@ -122,11 +129,12 @@ def end_to_end(exe, root):
             while status()['busy'] and time.monotonic()<stop: time.sleep(.04)
             assert not status()['busy'], status()
             assert status()['message'] == message and status()['phase'] == 'idle'
-            assert json.loads((root/'state/demo.json').read_text())['last_session']['reason'] == reason
+            assert json.loads((root/f'state/{ident}.json').read_text())['last_session']['reason'] == reason
             record = json.loads((root/'run/boot.json').read_text())
             assert record['step'] == i and not record['incomplete']
             if i == 1: first_pid = record['loader_pid']
             assert first_pid == record['loader_pid']
+            if i == 2: assert post('settings/swap', {'swap_gib':0}) == 204
         assert post('upgrade') == 202 and proc.wait(timeout=2) == 0
     finally:
         if proc.poll() is None:
