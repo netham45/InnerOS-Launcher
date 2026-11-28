@@ -261,9 +261,9 @@ function card(item, status, openDetails) {
     row.setAttribute('aria-labelledby', title.id);
     row.querySelector('.card-title p').textContent = item.error ? 'Invalid configuration' : profileName(item.distro.profile);
     if (knownProfiles.has(item.distro?.profile)) {
-        const icon = row.querySelector('.tile-mark img'), fallback = icon.previousElementSibling;
-        icon.onload = () => { icon.hidden = false; fallback.setAttribute('hidden',''); };
-        icon.src = `/assets/${item.distro.profile}.png`;
+        const art = row.querySelector('.card-art'), logo = art.querySelector('img');
+        logo.onload = () => { logo.hidden = false; art.querySelector('svg').setAttribute('hidden',''); };
+        logo.src = `/assets/${item.distro.profile}.png`;
     }
     state.dataset.state = phase;
     state.textContent = {complete:'Ready', running:'Running', pending:'Not installed', failed:'Failed'}[phase] || phase;

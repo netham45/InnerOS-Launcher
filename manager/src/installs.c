@@ -17,6 +17,22 @@ uint64_t available(const char *path)
     return (uint64_t)s.f_bavail * s.f_frsize;
 }
 
+static int reserve_image(int fd, uint64_t len)
+{
+    int error = posix_fallocate(fd,0,(off_t)len);
+    if (error < 0) error = errno; /* The PS5 SDK exposes the raw syscall. */
+    if (error != ENOSYS && error != EOPNOTSUPP) return error;
+
+    /* A sparse swap image can run out of host space during guest writeback. */
+    static unsigned char zeros[256 * 1024];
+    while (len) {
+        size_t n = len > sizeof(zeros) ? sizeof(zeros) : (size_t)len;
+        if (fd_write(fd,zeros,n)) return errno;
+        len -= n;
+    }
+    return 0;
+}
+
 int image_allocate(const char *path, uint64_t len, bool reserve)
 {
     if (len > INT64_MAX) { errno = EFBIG; return -1; }
@@ -29,7 +45,7 @@ int image_allocate(const char *path, uint64_t len, bool reserve)
     }
     int fd = open(path,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,0600);
     if (fd < 0) return -1;
-    int err = reserve ? posix_fallocate(fd,0,(off_t)len) : (ftruncate(fd,(off_t)len) ? errno : 0);
+    int err = reserve ? reserve_image(fd,len) : (ftruncate(fd,(off_t)len) ? errno : 0);
     if (!err && fsync(fd)) err = errno;
     if (close(fd) && !err) err = errno;
     if (err) { unlink(path); errno = err; return -1; }
@@ -159,25 +175,42 @@ static int save_install_edit(json_object *cfg, uint64_t old_disk, uint64_t old_s
     char root[PATH_MAX], target[PATH_MAX], stage[PATH_MAX], backup[PATH_MAX];
     path_make(root,dir,"root.img"); path_make(target,dir,"swap.img"); path_make(stage,dir,"swap.img.new"); path_make(backup,dir,"swap.img.old");
     int fd = -1;
-    bool made = false, backed = false, resized = false;
+    bool staged = false, backed = false, installed = false, resized = false;
+    const char *step;
     if (swap != old_swap && swap) {
+        step = "allocate swap image";
         if (image_allocate(stage,swap*IO_GIB,true)) goto fail;
-        made = true;
+        staged = true;
     }
     if (disk != old_disk) {
+        step = "check root disk capacity";
         if ((disk-old_disk)*IO_GIB > available(dir)) { errno = ENOSPC; goto fail; }
+        step = "open root image";
         fd = open(root,O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
-        if (fd < 0 || ftruncate(fd,(off_t)(disk*IO_GIB))) goto fail;
+        if (fd < 0) goto fail;
+        step = "grow root image";
+        if (ftruncate(fd,(off_t)(disk*IO_GIB))) goto fail;
         resized = true;
+        step = "sync root image";
         if (fsync(fd)) goto fail;
     }
-    if (swap != old_swap && old_swap) {
-        if (link(target,backup)) goto fail;
-        backed = true;
-        if (unlink(target)) goto fail;
+    if (swap != old_swap) {
+        if (old_swap) {
+            step = "back up swap image";
+            if (rename(target,backup)) goto fail;
+            backed = true;
+        }
+        if (staged) {
+            step = "install swap image";
+            if (rename(stage,target)) goto fail;
+            staged = false;
+            installed = true;
+        }
+        step = "sync swap directory";
+        if (sync_parent(target)) goto fail;
     }
-    if (made && rename(stage,target)) goto fail;
-    if (sync_parent(root) || save_json(yaml,cfg)) goto fail;
+    step = "save installation configuration";
+    if (save_json(yaml,cfg)) goto fail;
     if (fd >= 0) close(fd);
     if (backed) unlink(backup);
     return 0;
@@ -185,9 +218,11 @@ fail:;
     int err = errno;
     if (resized && !ftruncate(fd,(off_t)(old_disk*IO_GIB))) fsync(fd);
     if (fd >= 0) close(fd);
-    if (made && unlink(stage) && errno == ENOENT) unlink(target);
+    if (staged) unlink(stage);
     if (backed) rename(backup,target);
-    snprintf(error,IO_ERROR,"Could not update images: %s",strerror(err)); return -1;
+    else if (installed) unlink(target);
+    snprintf(error,IO_ERROR,"Could not %s (errno %d): %s",step,err,strerror(err));
+    return -1;
 }
 
 static int edit(Manager *m, const char *id, json_object *cfg, json_object *form, const char *yaml, char error[IO_ERROR])
@@ -320,7 +355,8 @@ bool install_api(Manager *m, Http *r)
         char yaml[PATH_MAX], path[PATH_MAX]; path_make(yaml,m->root,"configs/%s.yaml",id);
         json_object *c = install_yaml(yaml,m->root,id,error);
         int rc = -1;
-        if (c && (!strcmp(p,"edit") || !strcmp(p,"grow"))) {
+        bool change = !strcmp(p,"edit") || !strcmp(p,"grow");
+        if (c && change) {
             json_object *form = http_json(r);
             rc = !strcmp(p,"grow") ? grow(c,form,yaml,error) : edit(m,id,c,form,yaml,error);
             json_object_put(form);
@@ -334,8 +370,14 @@ bool install_api(Manager *m, Http *r)
             else rc = 0;
         }
         json_object_put(c);
-        if (rc) api_error(r,409,error);
-        else http_send(r,204,"application/json",NULL,0,NULL);
+        if (rc) {
+            if (change) {
+                char message[IO_ERROR];
+                snprintf(message,sizeof(message),"Install %s %s: %.400s",id,p,error);
+                log_line(m->ring,"manager","error",message);
+            }
+            api_error(r,409,error);
+        } else http_send(r,204,"application/json",NULL,0,NULL);
     }
     session_release(m);
     return true;

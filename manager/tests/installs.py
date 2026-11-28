@@ -115,6 +115,11 @@ def check_archive(exe, root, port):
     assert imported.stat().st_size == rf.stat().st_size and sparse_hash(rf)==sparse_hash(imported)
     edit=dict(name='Grown',swap_gib=0,system_ram_gib=6,vram_mib=4608,extra_cmdline='test=1',ssh_forward=True)
     api = '/api/installs/'+o['id']
+    yaml = root/'configs'/f"{o['id']}.yaml"
+    before = json.loads(yaml.read_text())
+    rename = dict(edit,name='Renamed',system_ram_gib=5,vram_mib=4096,extra_cmdline='',ssh_forward=False)
+    assert request(LOCAL,port,api+'/edit','POST',rename,**HEAD)[0]==204
+    assert json.loads(yaml.read_text()) == dict(before,name='Renamed')
     assert request(LOCAL,port,api+'/edit','POST',dict(edit,vram_mib=4610),**HEAD)[0]==409
     assert request(LOCAL,port,api+'/edit','POST',dict(edit,disk_gib=7),**HEAD)[0]==409
     code, _, body = request(LOCAL,port,api+'/grow')
@@ -126,8 +131,25 @@ def check_archive(exe, root, port):
     assert request(LOCAL,port,api+'/grow','POST',{'add_gib':1},**HEAD)[0]==204
     assert request(LOCAL,port,api+'/edit','POST',edit,**HEAD)[0]==204
     assert imported.stat().st_size==9*GIB
-    grown = json.loads((root/'configs'/f"{o['id']}.yaml").read_text())
-    assert grown['storage']['disk_gib'] == 9 and grown['memory'] == dict(system_ram_gib=6,vram_mib=4608)
+    edited = json.loads(yaml.read_text())
+    assert edited['name'] == 'Grown'
+    assert edited['storage']['disk_gib'] == 9 and edited['memory'] == dict(system_ram_gib=6,vram_mib=4608)
+    assert edited['boot']['extra_cmdline'] == 'test=1' and edited['network']['ssh_forward'] is True
+    swap = imported.with_name('swap.img')
+    stage = swap.with_name('swap.img.new')
+    stage.touch()
+    with_swap = dict(edit,swap_gib=1)
+    code, _, body = request(LOCAL,port,api+'/edit','POST',with_swap,**HEAD)
+    assert code == 409 and f'allocate swap image (errno {errno.EEXIST})' in json.loads(body)['error']
+    assert f"Install {o['id']} edit: Could not allocate swap image (errno {errno.EEXIST})" in (root/'logs/manager.log').read_text()
+    assert not swap.exists() and json.loads(yaml.read_text()) == edited
+    stage.unlink()
+    assert request(LOCAL,port,api+'/edit','POST',with_swap,**HEAD)[0]==204
+    assert swap.stat().st_size == GIB and swap.stat().st_blocks * 512 >= GIB
+    assert json.loads(yaml.read_text())['storage']['swap_gib'] == 1
+    assert request(LOCAL,port,api+'/edit','POST',edit,**HEAD)[0]==204
+    assert not list(swap.parent.glob('swap.img*')) and json.loads(yaml.read_text()) == edited
+    assert imported.stat().st_size == 9*GIB
     assert request(LOCAL,port,api+'/delete','POST',{},**HEAD)[0]==204 and not imported.exists()
 
 

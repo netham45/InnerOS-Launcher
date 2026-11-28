@@ -13,4 +13,4 @@
 
 To regenerate a tile, rasterize its SVG at 1536 px wide (for Ubuntu, set an explicit aspect-preserving size from its viewBox first), trim transparent outer pixels, and resize with Lanczos to fit a 384×384 box without stretching. Centre it on a 512×512 RGB canvas: white for Debian, Kubuntu and Fedora, `#e95420` for Ubuntu, and `#161d2a` for Bazzite. Resize the original InnerOS PNG directly to 512×512. Packaging includes the prepared PNGs without requiring image tools, and continues to generate the terminal fallback for unrecognized profiles.
 
-The web UI reads the same PNGs from the installed `assets/` directory. For a standalone host checkout, copy `assets/tiles/ps5/*.png` to `assets/` under the manager’s `--root` to render the artwork.
+Installation cards use the same PNGs as faded background art, with a terminal illustration for unknown profiles. For a standalone host checkout, copy `assets/tiles/ps5/*.png` to `assets/` under the manager’s `--root` to render the artwork.
