@@ -74,7 +74,7 @@ PS5_CPP = -DINNEROS_PS5 -D_FILE_OFFSET_BITS=64 -I$(PS5_DEPS)/include -Ipackage \
           -Imanager/src -Imanager/bundle -I$(PS5_PLATFORM) -I$(PS5_VENDOR) '-DMBEDTLS_CONFIG_FILE="mbed-config.h"'
 PS5_FLAGS := -std=gnu11 -O2 -pthread -ffunction-sections -fdata-sections
 PS5_LINK := -Wl,--gc-sections -lkernel_sys
-PS5_MANAGER_SPRX := -lSceRandom -lSceAppInstUtil -lSceSystemService -lSceUserService
+PS5_MANAGER_SPRX := -lSceAppInstUtil -lSceSystemService -lSceUserService
 PS5_CLOSE_SPRX := -lSceSystemService -lSceUserService
 PS5_MANAGER_LIBS = $(addprefix $(PS5_DEPS)/lib/,libyaml.a libjson-c.a libarchive.a libz.a libinneros-hash.a)
 HBLDR := $(addprefix $(PS5_VENDOR)/,hbldr.c fs.c elfldr.c pt.c)

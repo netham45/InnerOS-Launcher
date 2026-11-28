@@ -102,9 +102,14 @@ int main(void)
             ps5_notify(error); goto end;
         }
     }
-    if (ps5_elfldr(IO_ROOT "/bin/inneros-manager.elf") || wait_port(true,15000)) {
-        ps5_notify("InnerOS manager did not start"); goto end;
+    const char *manager = IO_ROOT "/bin/inneros-manager.elf";
+    int start_rc = ps5_elfldr(manager);
+    startup_step("elfldr request",manager,start_rc,start_rc ? errno : 0);
+    if (!start_rc) {
+        start_rc = wait_port(true,15000);
+        startup_step("manager listen",NULL,start_rc,start_rc ? errno : 0);
     }
+    if (start_rc) { ps5_notify("InnerOS manager did not start"); goto end; }
     rc=0;
 end:
     close(lock);

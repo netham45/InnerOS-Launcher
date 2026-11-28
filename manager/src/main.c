@@ -6,6 +6,10 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef INNEROS_PS5
+#include <ps5/klog.h>
+#include <sys/syscall.h>
+#endif
 
 int main(int argc, char **argv)
 {
@@ -16,6 +20,8 @@ int main(int argc, char **argv)
     else if (argc != 1) { fprintf(stderr,"usage: %s [--root /path]\n",argv[0]); return 2; }
 #else
     (void)argc; (void)argv;
+    syscall(SYS_thr_set_name,-1,"inneros-manager");
+    klog_puts("InnerOS manager: main entered");
 #endif
     if (*root != '/' || strlen(root) > 256 || strpbrk(root,"\r\n:|")) return 2;
     strcpy(m.root,root);

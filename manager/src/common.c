@@ -213,9 +213,14 @@ fail:;
 int random_bytes(void *data, size_t size)
 {
 #ifdef INNEROS_PS5
-    extern int sceRandomGetRandomNumber(void *, size_t);
-    if (!sceRandomGetRandomNumber(data,size)) return 0;
-    errno = EIO; return -1;
+    /* Obtain entropy from the kernel without loading a separate SPRX at startup. */
+    int fd = open("/dev/urandom", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    int rc = fd_read(fd, data, size);
+    int saved = errno;
+    close(fd);
+    errno = saved;
+    return rc;
 #else
     return getentropy(data,size);
 #endif
