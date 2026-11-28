@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -60,6 +61,8 @@ static int wait_port(bool running, unsigned timeout_ms)
 
 int main(void)
 {
+    /* Match the existing PS5 installer: leave a process-list receipt before logging. */
+    syscall(SYS_thr_set_name,-1,"inneros-bundle.elf");
     klog_puts("InnerOS bundle: main entered");
     bool signal_failed = signal(SIGPIPE,SIG_IGN) == SIG_ERR;
     int signal_error = signal_failed ? errno : 0;
