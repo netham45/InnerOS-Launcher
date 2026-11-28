@@ -225,8 +225,9 @@ int loop_bind_probe(unsigned port)
 int random_bytes(void *data, size_t size)
 {
 #ifdef INNEROS_PS5
-    /* Obtain entropy from the kernel without loading a separate SPRX at startup. */
-    int fd = open("/dev/urandom", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    /* FreeBSD's urandom is a devfs alias; O_NOFOLLOW rejects it with EMLINK.
+     * Use the real entropy device and fail closed if it is not seeded yet. */
+    int fd = open("/dev/random", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return -1;
     int rc = fd_read(fd, data, size);
     int saved = errno;
