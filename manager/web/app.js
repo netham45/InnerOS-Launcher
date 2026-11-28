@@ -90,9 +90,7 @@ async function launch(id, name, opener) {
             if (phase === 'ready') {
                 $('run-status').textContent = 'Frontend ready. You can close this page.';
                 $('run-actions').hidden = false;
-                // Give a visible page one paint before asking the browser to close it.
-                if (!document.hidden) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-                if (panel.id === 'run-panel') window.close();
+                setTimeout(() => window.close(), 1000);
                 return;
             }
             await new Promise(resolve => setTimeout(resolve, 350));
