@@ -22,7 +22,7 @@ typedef struct {
     size_t size;
     bool ssh;
 } Launch;
-int operation_reserve(Manager *m, const char *id, char error[IO_ERROR]);
+int operation_reserve(Manager *m, const char *id, const char *operation, char error[IO_ERROR]);
 
 int platform_init(Manager *m, bool first);
 int platform_boot_id(char id[32]);

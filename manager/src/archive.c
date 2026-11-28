@@ -265,7 +265,7 @@ static json_object *read_metadata(struct archive *a, uint64_t size)
 static int read_image(struct archive *a, const char *stage, const char *name, uint64_t size, bool reserve)
 {
     char path[PATH_MAX]; path_make(path,stage,"%s",name);
-    if (image_allocate(path,size,reserve)) return -1;
+    if (image_allocate(path,size,reserve,NULL)) return -1;
     int fd = open(path,O_WRONLY|O_NOFOLLOW|O_CLOEXEC);
     if (fd < 0) return -1;
     const void *buf;

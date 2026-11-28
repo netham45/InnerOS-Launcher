@@ -147,23 +147,25 @@ static int loader_step(Manager *m, char error[IO_ERROR])
     return 0;
 }
 
-static int reserve(Manager *m, const char *id, char error[IO_ERROR], bool run)
+static int reserve(Manager *m, const char *id, const char *operation, char error[IO_ERROR])
 {
+    bool run = !operation;
     pthread_mutex_lock(&m->lock);
     const char *problem = m->upgrade_pending ? "Manager upgrade is pending" :
         m->busy || m->exiting ? "Manager is busy" : run && m->poisoned ? "Restart the PS5 before another Run" : NULL;
     if (!problem) {
         m->busy = true; snprintf(m->active,sizeof(m->active),"%s",id);
+        m->operation = operation;
         if (run) { m->message[0] = 0; m->phase = RUN_LINUX; }
     }
     pthread_mutex_unlock(&m->lock);
     if (problem) snprintf(error,IO_ERROR,"%s",problem);
     return problem ? -1 : 0;
 }
-int session_reserve(Manager *m, const char *id, char error[IO_ERROR]) { return reserve(m,id,error,true); }
-int operation_reserve(Manager *m, const char *id, char error[IO_ERROR])
+int session_reserve(Manager *m, const char *id, char error[IO_ERROR]) { return reserve(m,id,NULL,error); }
+int operation_reserve(Manager *m, const char *id, const char *operation, char error[IO_ERROR])
 {
-    if (reserve(m,id,error,false)) return -1;
+    if (reserve(m,id,operation,error)) return -1;
     Processes p;
     if (!platform_processes(m,&p) && !p.compositors) return 0;
     snprintf(error,IO_ERROR,"Cannot modify or export installations while a compositor may still be running");
@@ -174,6 +176,7 @@ void session_release(Manager *m)
 {
     pthread_mutex_lock(&m->lock);
     m->busy = false; m->compositor = 0; m->active[0] = 0; m->phase = RUN_IDLE;
+    m->operation = NULL; m->storage_step = NULL; m->storage_done = m->storage_total = 0;
     if (m->upgrade_pending) m->exiting = true;
     pthread_cond_broadcast(&m->changed);
     pthread_mutex_unlock(&m->lock);

@@ -45,6 +45,8 @@ typedef struct Manager {
     bool exiting, upgrade_pending, busy, poisoned;
     RunPhase phase;
     char active[64], message[IO_ERROR];
+    const char *operation, *storage_step;
+    uint64_t storage_done, storage_total;
     pid_t compositor;
 } Manager;
 

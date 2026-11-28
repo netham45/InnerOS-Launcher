@@ -150,16 +150,22 @@ function edit(item, opener) {
     $('disk-size').value = `${item.storage.disk_gib} GiB`;
     $('edit-name').textContent = item.name;
     closeGrow();
+    $('edit-save-status').hidden = true;
     showPanel('edit-panel', opener);
 }
 $('edit').onsubmit = async ev => {
     ev.preventDefault();
+    const item = editing, form = ev.target, submit = form.querySelector('[type="submit"]');
+    if (submit.disabled) return;
+    const label = submit.textContent;
+    submit.disabled = true; submit.textContent = 'Saving…';
     try {
-        await api(archivePath(editing,'edit'),{...fields(ev.target,editNames), ...memoryValues(ev.target)});
+        await api(archivePath(item,'edit'),{...fields(form,editNames), ...memoryValues(form)});
         await refresh();
-        if (panel.id === 'edit-panel') showPanel('installations-panel');
+        if (editing === item && panel.id === 'edit-panel') showPanel('installations-panel');
         notice(null, 'Installation saved.');
     } catch(e) { requestError(e); }
+    finally { submit.textContent = label; submit.disabled = false; }
 };
 function closeGrow() {
     $('grow-form').hidden = true;
@@ -326,14 +332,27 @@ function card(item, status, openDetails) {
     return row;
 }
 
+function statusText(status) {
+    if (!status.busy) return status.message || (status.restart_required ? 'PS5 restart required' : 'Ready');
+    const op = status.operation;
+    if (!op) return status.active ? `Running ${status.active}` : 'Busy';
+    const name = status.active ? ` ${status.active}` : '';
+    const stage = op.step ? ` — ${op.step}` : '';
+    const gib = 1024 ** 3;
+    const progress = op.total_bytes ? ` (${(op.done_bytes / gib).toFixed(1)}/${op.total_bytes / gib} GiB)` : '…';
+    return `${op.label}${name}${stage}${progress}`;
+}
 async function refresh() {
     const [ls, status] = await Promise.all([api('installs'), api('status')]);
-    // Avoid replacing a focused action on every poll.
-    const rendered = JSON.stringify([ls,status]);
+    const text = statusText(status), banner = $('status'), progress = $('edit-save-status');
+    if (banner.textContent !== text) banner.textContent = text;
+    progress.hidden = !status.operation || editing?.id !== status.active || panel.id !== 'edit-panel';
+    if (!progress.hidden && progress.textContent !== text) progress.textContent = text;
+    // Allocation progress doesn't change any card controls.
+    const {operation, ...cardStatus} = status;
+    const rendered = JSON.stringify([ls,cardStatus]);
     if (rendered === snapshot) return ls;
     snapshot = rendered;
-    $('status').textContent = status.message || (status.busy ? (status.active ? `Running ${status.active}` : 'Busy') :
-        status.restart_required ? 'PS5 restart required' : 'Ready');
     $('status').parentElement.dataset.state = status.busy || status.restart_required ? 'active' : 'ready';
     const view = $('installs'), focused = document.activeElement;
     const current = focused.closest('[data-install]');

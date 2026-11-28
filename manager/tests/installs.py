@@ -117,6 +117,12 @@ def check_archive(exe, root, port):
     api = '/api/installs/'+o['id']
     yaml = root/'configs'/f"{o['id']}.yaml"
     before = json.loads(yaml.read_text())
+    boot = (root/'run/boot.json').read_bytes()
+    assert request(LOCAL,port,'/api/installs')[0] == 200
+    assert request(LOCAL,port,api+'/grow')[0] == 200
+    status = json.loads(request(LOCAL,port,'/api/status')[2])
+    assert not status['busy'] and status['phase'] == 'idle' and 'operation' not in status
+    assert (root/'run/boot.json').read_bytes() == boot
     rename = dict(edit,name='Renamed',system_ram_gib=5,vram_mib=4096,extra_cmdline='',ssh_forward=False)
     assert request(LOCAL,port,api+'/edit','POST',rename,**HEAD)[0]==204
     assert json.loads(yaml.read_text()) == dict(before,name='Renamed')

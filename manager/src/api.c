@@ -135,6 +135,16 @@ void api_dispatch(Manager *m, Http *r)
         static const char *const phases[] = {"idle","linux","frontend","ready"};
         json_object_object_add(o,"phase",json_object_new_string(phases[m->phase]));
         json_object_object_add(o,"message",json_object_new_string(m->message));
+        if (m->operation) {
+            json_object *op = json_object_new_object();
+            json_object_object_add(op,"label",json_object_new_string(m->operation));
+            if (m->storage_step) {
+                json_object_object_add(op,"step",json_object_new_string(m->storage_step));
+                json_object_object_add(op,"done_bytes",json_object_new_int64(m->storage_done));
+                json_object_object_add(op,"total_bytes",json_object_new_int64(m->storage_total));
+            }
+            json_object_object_add(o,"operation",op);
+        }
         pthread_mutex_unlock(&m->lock);
         api_json(r,200,o); return;
     }

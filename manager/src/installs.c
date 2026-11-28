@@ -17,23 +17,43 @@ uint64_t available(const char *path)
     return (uint64_t)s.f_bavail * s.f_frsize;
 }
 
-static int reserve_image(int fd, uint64_t len)
+static void storage_progress(Manager *m, const char *step, uint64_t done, uint64_t total)
 {
-    int error = posix_fallocate(fd,0,(off_t)len);
-    if (error < 0) error = errno; /* The PS5 SDK exposes the raw syscall. */
-    if (error != ENOSYS && error != EOPNOTSUPP) return error;
+    pthread_mutex_lock(&m->lock);
+    m->storage_step = step; m->storage_done = done; m->storage_total = total;
+    pthread_mutex_unlock(&m->lock);
+}
 
-    /* A sparse swap image can run out of host space during guest writeback. */
+static int reserve_image(int fd, uint64_t len, Manager *m)
+{
     static unsigned char zeros[256 * 1024];
-    while (len) {
-        size_t n = len > sizeof(zeros) ? sizeof(zeros) : (size_t)len;
-        if (fd_write(fd,zeros,n)) return errno;
-        len -= n;
+    const uint64_t interval = UINT64_C(64) * 1024 * 1024;
+    uint64_t done = 0;
+    bool zero_fill = false;
+    while (done < len) {
+        uint64_t end = m && len-done > interval ? done+interval : len;
+        if (!zero_fill) {
+            int error = posix_fallocate(fd,(off_t)done,(off_t)(end-done));
+            if (error < 0) error = errno; /* The PS5 SDK exposes the raw syscall. */
+            if (!error) done = end;
+            else if (error != ENOSYS && error != EOPNOTSUPP) return error;
+            else {
+                zero_fill = true;
+                if (done && lseek(fd,(off_t)done,SEEK_SET) < 0) return errno;
+            }
+        }
+        /* A sparse swap image can run out of host space during guest writeback. */
+        while (done < end) {
+            size_t n = end-done > sizeof(zeros) ? sizeof(zeros) : (size_t)(end-done);
+            if (fd_write(fd,zeros,n)) return errno;
+            done += n;
+        }
+        if (m) storage_progress(m,"allocating swap",done,len);
     }
     return 0;
 }
 
-int image_allocate(const char *path, uint64_t len, bool reserve)
+int image_allocate(const char *path, uint64_t len, bool reserve, Manager *progress)
 {
     if (len > INT64_MAX) { errno = EFBIG; return -1; }
     if (reserve) {
@@ -45,7 +65,7 @@ int image_allocate(const char *path, uint64_t len, bool reserve)
     }
     int fd = open(path,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,0600);
     if (fd < 0) return -1;
-    int err = reserve ? reserve_image(fd,len) : (ftruncate(fd,(off_t)len) ? errno : 0);
+    int err = reserve ? reserve_image(fd,len,progress) : (ftruncate(fd,(off_t)len) ? errno : 0);
     if (!err && fsync(fd)) err = errno;
     if (close(fd) && !err) err = errno;
     if (err) { unlink(path); errno = err; return -1; }
@@ -151,8 +171,8 @@ static int create(Manager *m, json_object *form, char id[64], char error[IO_ERRO
     if (mkdir(stage,0700)) { snprintf(error,IO_ERROR,"Could not stage the installation: %s",strerror(errno)); goto end; }
     json_object_object_add(state,"state",json_object_new_string("pending"));
     uint64_t swap = json_object_get_int64(field(form,"swap_gib"));
-    if (path_make(path,stage,"root.img") || image_allocate(path,(uint64_t)size*IO_GIB,false) ||
-        (swap && (path_make(path,stage,"swap.img") || image_allocate(path,swap*IO_GIB,true))) ||
+    if (path_make(path,stage,"root.img") || image_allocate(path,(uint64_t)size*IO_GIB,false,NULL) ||
+        (swap && (path_make(path,stage,"swap.img") || image_allocate(path,swap*IO_GIB,true,NULL))) ||
         provision_config(cfg,password,stage) || commit_install(m,id,stage,cfg,state)) {
         snprintf(error,IO_ERROR,"Could not create images: %s",strerror(errno)); remove_images(stage); goto end;
     }
@@ -166,7 +186,7 @@ end:
     return rc;
 }
 
-static int save_install_edit(json_object *cfg, uint64_t old_disk, uint64_t old_swap, const char *yaml, char error[IO_ERROR])
+static int save_install_edit(Manager *m, json_object *cfg, uint64_t old_disk, uint64_t old_swap, const char *yaml, char error[IO_ERROR])
 {
     json_object *storage = field(cfg,"storage");
     const char *dir = string_field(storage,"dir");
@@ -179,12 +199,15 @@ static int save_install_edit(json_object *cfg, uint64_t old_disk, uint64_t old_s
     const char *step;
     if (swap != old_swap && swap) {
         step = "allocate swap image";
-        if (image_allocate(stage,swap*IO_GIB,true)) goto fail;
+        storage_progress(m,"allocating swap",0,swap*IO_GIB);
+        if (image_allocate(stage,swap*IO_GIB,true,m)) goto fail;
         staged = true;
     }
     if (disk != old_disk) {
+        uint64_t extent = (disk-old_disk)*IO_GIB;
+        storage_progress(m,"extending disk",0,extent);
         step = "check root disk capacity";
-        if ((disk-old_disk)*IO_GIB > available(dir)) { errno = ENOSPC; goto fail; }
+        if (extent > available(dir)) { errno = ENOSPC; goto fail; }
         step = "open root image";
         fd = open(root,O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
         if (fd < 0) goto fail;
@@ -193,8 +216,10 @@ static int save_install_edit(json_object *cfg, uint64_t old_disk, uint64_t old_s
         resized = true;
         step = "sync root image";
         if (fsync(fd)) goto fail;
+        storage_progress(m,"extending disk",extent,extent);
     }
     if (swap != old_swap) {
+        if (!swap) storage_progress(m,"removing swap",0,0);
         if (old_swap) {
             step = "back up swap image";
             if (rename(target,backup)) goto fail;
@@ -236,7 +261,7 @@ static int edit(Manager *m, const char *id, json_object *cfg, json_object *form,
     add(field(cfg,"memory"),"system_ram_gib",form,"system_ram_gib"); add(field(cfg,"memory"),"vram_mib",form,"vram_mib");
     add(field(cfg,"boot"),"extra_cmdline",form,"extra_cmdline"); add(field(cfg,"network"),"ssh_forward",form,"ssh_forward");
     if (install_validate(cfg,m->root,id,error)) return -1;
-    return save_install_edit(cfg,old_disk,old_swap,yaml,error);
+    return save_install_edit(m,cfg,old_disk,old_swap,yaml,error);
 }
 
 static uint64_t grow_limit(json_object *storage)
@@ -246,7 +271,7 @@ static uint64_t grow_limit(json_object *storage)
     return free_gib < remaining ? free_gib : remaining;
 }
 
-static int grow(json_object *cfg, json_object *form, const char *yaml, char error[IO_ERROR])
+static int grow(Manager *m, json_object *cfg, json_object *form, const char *yaml, char error[IO_ERROR])
 {
     json_object *amount = field(form,"add_gib"), *storage = field(cfg,"storage");
     int64_t add_gib = json_object_get_int64(amount);
@@ -259,7 +284,7 @@ static int grow(json_object *cfg, json_object *form, const char *yaml, char erro
     }
     uint64_t old_disk = json_object_get_int64(field(storage,"disk_gib")), old_swap = json_object_get_int64(field(storage,"swap_gib"));
     json_object_object_add(storage,"disk_gib",json_object_new_int64(old_disk+add_gib));
-    return save_install_edit(cfg,old_disk,old_swap,yaml,error);
+    return save_install_edit(m,cfg,old_disk,old_swap,yaml,error);
 }
 
 static int dashboard(Manager *m, const char *id, json_object *c, const char *yaml, char error[IO_ERROR])
@@ -344,7 +369,10 @@ bool install_api(Manager *m, Http *r)
         if (!(get && !strcmp(p,"export")) && !(post && (!strcmp(p,"edit") || !strcmp(p,"grow") ||
             !strcmp(p,"delete") || !strcmp(p,"dashboard")))) return false;
     }
-    if (operation_reserve(m,id,error)) { api_error(r,409,error); return true; }
+    const char *operation = importing ? "Importing" : get ? "Exporting" :
+        !strcmp(p,"edit") ? "Saving" : !strcmp(p,"grow") ? "Growing" :
+        !strcmp(p,"dashboard") ? "Updating dashboard tile for" : "Deleting";
+    if (operation_reserve(m,id,operation,error)) { api_error(r,409,error); return true; }
     if (importing) {
         if (!r->remaining) api_error(r,411,"Missing archive body");
         else if (import_install(m,r,id,error)) api_error(r,400,error);
@@ -358,7 +386,7 @@ bool install_api(Manager *m, Http *r)
         bool change = !strcmp(p,"edit") || !strcmp(p,"grow");
         if (c && change) {
             json_object *form = http_json(r);
-            rc = !strcmp(p,"grow") ? grow(c,form,yaml,error) : edit(m,id,c,form,yaml,error);
+            rc = !strcmp(p,"grow") ? grow(m,c,form,yaml,error) : edit(m,id,c,form,yaml,error);
             json_object_put(form);
         } else if (c && !strcmp(p,"dashboard")) rc = dashboard(m,id,c,yaml,error);
         else if (c) {
