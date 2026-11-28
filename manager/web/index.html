@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>InnerOS Linux</title><link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
+<body>
+<header><h1>InnerOS Linux</h1><p id="status" role="status"></p><p id="error" role="alert"></p></header>
+<main>
+<form id="login" hidden><label>Console access token <input name="token" required autocomplete="off" spellcheck="false"></label> <button>Sign in</button></form>
+<div id="manager" hidden>
+<section id="autoload-offer" hidden><h2>Start InnerOS with Payload Manager?</h2><p>Enabling autoload also activates other items in Payload Manager's autoload list.</p><button id="autoload-yes">Enable</button><button id="autoload-no">Not now</button></section>
+<section><h2>Installations</h2><div id="installs"></div>
+<details id="new-panel"><summary>Create installation</summary>
+<form id="create">
+<label>Profile <select name="profile" required></select></label>
+<label>Installation ID <input name="id" pattern="[a-z0-9][a-z0-9\-]{0,62}" maxlength="63" required></label>
+<label>Display name <input name="name" maxlength="96" required></label>
+<label>Hostname <input name="hostname" value="inneros" maxlength="63" required></label>
+<label>Username <input name="username" value="inneros" maxlength="31" required></label>
+<label>Password <input type="password" name="password" required autocomplete="new-password" maxlength="256"></label>
+<label>Additional packages (space separated) <input name="packages"></label>
+<label>Storage <select name="location"><option value="internal">Internal (/data)</option></select></label>
+<label>Disk (GiB) <input name="disk_gib" type="number" min="1" value="64" required></label>
+<label>Swap (GiB) <input name="swap_gib" type="number" min="0" value="0" required></label>
+<label>System RAM (GiB) <input name="system_ram_gib" type="range" min="1" max="10" value="5"><output>5</output></label>
+<label>VRAM (MiB) <input name="vram_mib" type="range" min="256" max="8192" step="2" value="4096"><output>4096</output></label>
+<button>Create and start installer</button></form>
+</details>
+<form id="import"><label>Import archive <input name="archive" type="file" accept=".gz,.tgz" required></label><button>Import</button></form>
+<form id="edit" hidden>
+<h3>Edit installation</h3>
+<label>Display name <input name="name" maxlength="96" required></label>
+<label>Disk (GiB, can only grow) <input name="disk_gib" type="number" required></label>
+<label>Swap (GiB, 0 to disable) <input name="swap_gib" type="number" min="0" required></label>
+<label>System RAM (GiB) <input name="system_ram_gib" type="range" min="1" max="10" value="5"><output>5</output></label>
+<label>VRAM (MiB) <input name="vram_mib" type="range" min="256" max="8192" step="2" value="4096"><output>4096</output></label>
+<label>Additional kernel command line <input name="extra_cmdline" maxlength="674"></label>
+<label><input name="ssh_forward" type="checkbox"> Forward TCP 2222 to guest SSH</label>
+<button>Save changes</button><button id="edit-cancel" type="button">Cancel</button>
+</form></section>
+<section><h2>Settings</h2><form id="settings">
+<label>Network access <select name="bind"><option value="127.0.0.1">This PS5 only</option><option value="0.0.0.0">Local network</option></select></label>
+<small>Network changes take effect after restarting the manager.</small>
+<label><input name="wait" type="checkbox"> Wait for a LAN log viewer before Run</label>
+<label><input name="open_browser" type="checkbox"> Open the launcher on first start</label>
+<button>Save</button></form>
+<label id="autoload-setting" hidden><input type="checkbox" id="autoload"> Start InnerOS with Payload Manager</label>
+<p>Access token: <code id="token"></code> <button id="rotate">Regenerate</button></p></section>
+<section><h2>Logs</h2><pre id="logs" tabindex="0"></pre></section>
+</div>
+</main>
+</body></html>

@@ -1,0 +1,22 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef INNEROS_INSTALLS_H
+#define INNEROS_INSTALLS_H
+#include "session.h"
+
+#define RAW_LIMIT 1048576
+#define RAW_RESULT_BYTES 1049088
+int sha512crypt(const char *password, const char *salt, char out[128]);
+int password_hash(const char *password, char out[128]);
+int provision_config(json_object *install, const char *password, const char *dir);
+int provision_result(json_object *install, json_object *state, char error[IO_ERROR]);
+bool ostree_boot(json_object *boot);
+int ostree_recipe(json_object *boot, char *text, size_t size, char cmdline[256]);
+int image_allocate(const char *path, uint64_t len, bool reserve);
+uint64_t available(const char *path);
+int remove_images(const char *path);
+int commit_install(Manager *m, const char *id, const char *stage, json_object *cfg, json_object *state);
+json_object *install_profiles(Manager *m);
+bool install_api(Manager *m, Http *r);
+int export_install(Manager *m, Http *r, const char *id, char error[IO_ERROR]);
+int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR]);
+#endif

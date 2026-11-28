@@ -1,0 +1,101 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef INNEROS_H
+#define INNEROS_H
+#include <json-c/json.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/types.h>
+
+#define IO_ROOT "/data/inneros"
+#define IO_PORT 9640
+#define IO_RING 1000
+#define IO_VIEWERS 8
+#define IO_TOKEN 64
+#define IO_GIB (UINT64_C(1) << 30)
+#define IO_ERROR 512
+
+typedef struct {
+    char bind[16], sockets[PATH_MAX], dns[8][46];
+    unsigned port, max_mib, wait_s;
+    unsigned dns_count;
+    bool wait, autoload_offered, open_browser;
+} Settings;
+
+typedef struct {
+    uint64_t seq, ms;
+    char source[24], level[12], text[1025];
+} LogLine;
+
+typedef struct Ring Ring;
+typedef struct Manager {
+    char root[PATH_MAX], token[IO_TOKEN + 1];
+    Settings cfg;
+    Ring *ring;
+    pthread_mutex_t lock;
+    pthread_cond_t changed;
+    unsigned clients, lan_viewers, viewers;
+    bool exiting, upgrade_pending, busy, poisoned;
+    char active[64], message[IO_ERROR];
+    pid_t compositor;
+} Manager;
+
+int path_make(char *out, const char *root, const char *fmt, ...) __attribute__((format(printf,3,4)));
+int mkdirs(const char *path, mode_t mode);
+int fd_write(int fd, const void *p, size_t n);
+int fd_read(int fd, void *p, size_t n);
+int atomic_write(const char *path, const void *data, size_t n, mode_t mode);
+int sync_parent(const char *path);
+uint64_t mono_ms(void);
+uint64_t epoch_ms(void);
+char *read_small(const char *path, size_t limit, size_t *n);
+json_object *strict_json(const char *s, size_t n);
+json_object *json_file(const char *path);
+json_object *field(json_object *o, const char *key);
+const char *string_field(json_object *o, const char *key);
+int save_json(const char *path, json_object *o);
+bool valid_id(const char *s);
+int loop_connect(unsigned port, int timeout_ms);
+int random_bytes(void *data, size_t size);
+void clear_bytes(void *data, size_t size);
+int token_load(Manager *m);
+int token_rotate(Manager *m);
+bool token_equal(const char *a, const char *b);
+
+int settings_load(const char *path, Settings *cfg, char error[IO_ERROR]);
+int settings_save(const char *path, const Settings *cfg);
+json_object *install_yaml(const char *path, const char *root, const char *id, char error[IO_ERROR]);
+json_object *yaml_parse(const char *path, char error[IO_ERROR]);
+int install_validate(json_object *o, const char *root, const char *id, char error[IO_ERROR]);
+bool memory_valid(int64_t ram, int64_t vram);
+
+Ring *ring_create(const char *root, unsigned max_mib);
+void ring_destroy(Ring *r);
+void log_line(Ring *r, const char *source, const char *level, const char *text);
+int ring_next(Ring *r, uint64_t *seq, LogLine *line); /* 2=gap, 1=line, 0=wait */
+typedef struct { char step[9]; int error; } SwapFailure;
+bool swap_failure(const char *line, SwapFailure *swap);
+void log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap);
+void log_serve(Manager *m);
+
+int http_listen(const char *bind_ip, unsigned port);
+int http_serve(Manager *m, int fd);
+void ws_serve(Manager *m, int fd, bool lan, const char *key, uint64_t seq);
+
+typedef struct Http {
+    int fd;
+    bool local;
+    char method[8], target[2048];
+    const char *host, *origin, *cookie, *csrf, *ws_key, *ws_version, *ws_upgrade, *connection;
+    uint64_t remaining;
+} Http;
+ssize_t http_read(Http *r, void *buf, size_t n);
+json_object *http_json(Http *r);
+int http_send(Http *r, unsigned status, const char *type, const void *body, size_t len, const char *extra);
+int http_head(Http *r, unsigned status, const char *type, uint64_t length, const char *extra);
+void api_json(Http *r, unsigned status, json_object *o);
+void api_error(Http *r, unsigned status, const char *error);
+void api_dispatch(Manager *m, Http *r);
+#endif

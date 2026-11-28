@@ -1,0 +1,139 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "installs.h"
+#include <dirent.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+static json_object *list(Manager *m)
+{
+    char path[PATH_MAX];
+    path_make(path,m->root,"configs");
+    DIR *dir = opendir(path);
+    json_object *a = json_object_new_array();
+    if (!dir) return a;
+    for (struct dirent *e; (e = readdir(dir));) {
+        size_t n = strlen(e->d_name);
+        if (n <= 5 || n >= 69 || strcmp(e->d_name+n-5,".yaml")) continue;
+        char id[64], error[IO_ERROR];
+        memcpy(id,e->d_name,n-5); id[n-5] = 0;
+        if (!valid_id(id)) continue;
+        path_make(path,m->root,"configs/%s.yaml",id);
+        json_object *o = install_yaml(path,m->root,id,error);
+        if (!o) {
+            o = json_object_new_object();
+            json_object_object_add(o,"id",json_object_new_string(id));
+            json_object_object_add(o,"error",json_object_new_string(error));
+        }
+        path_make(path,m->root,"state/%s.json",id);
+        json_object_object_add(o,"status",json_file(path));
+        json_object_array_add(a,o);
+    }
+    closedir(dir);
+    return a;
+}
+
+static void settings(Manager *m, Http *r, const char *action)
+{
+    char path[PATH_MAX];
+    path_make(path,m->root,"manager.yaml");
+    if (!strcmp(action,"GET")) {
+        pthread_mutex_lock(&m->lock);
+        char error[IO_ERROR];
+        json_object *o = yaml_parse(path,error);
+        if (o) {
+            json_object_object_add(o,"token",json_object_new_string(m->token));
+            int autoload = platform_autoload(-1);
+            json_object_object_add(o,"autoload_available",json_object_new_boolean(autoload>=0));
+            json_object_object_add(o,"autoload",json_object_new_boolean(autoload>0));
+        }
+        pthread_mutex_unlock(&m->lock);
+        if (!o) api_error(r,500,error);
+        else api_json(r,200,o);
+        return;
+    }
+    if (!strcmp(action,"autoload")) {
+        json_object *o = http_json(r);
+        json_object *enable = field(o,"enable");
+        if (!json_object_is_type(enable,json_type_boolean)) {
+            json_object_put(o); api_error(r,400,"Expected autoload choice"); return;
+        }
+        pthread_mutex_lock(&m->lock);
+        Settings cfg = m->cfg;
+        cfg.autoload_offered = true;
+        int rc = platform_autoload(json_object_get_boolean(enable)) < 0 || settings_save(path,&cfg);
+        if (!rc) m->cfg.autoload_offered = true;
+        pthread_mutex_unlock(&m->lock);
+        json_object_put(o);
+        if (rc) api_error(r,409,"Could not update Payload Manager autoload");
+        else http_send(r,204,"application/json",NULL,0,NULL);
+        return;
+    }
+    if (!strcmp(action,"rotate")) {
+        pthread_mutex_lock(&m->lock);
+        int rc = token_rotate(m);
+        char token[IO_TOKEN+1]; strcpy(token,m->token);
+        pthread_mutex_unlock(&m->lock);
+        if (rc) { api_error(r,500,"Could not replace token"); return; }
+        char body[100], cookie[160];
+        snprintf(body,sizeof(body),"{\"token\":\"%s\"}",token);
+        snprintf(cookie,sizeof(cookie),"Set-Cookie: inneros=%s; Path=/; HttpOnly; SameSite=Strict\r\n",token);
+        http_send(r,200,"application/json",body,strlen(body),cookie); return;
+    }
+    json_object *o = http_json(r);
+    if (!o) { api_error(r,400,"Expected settings object"); return; }
+    const char *bind = string_field(o,"bind");
+    json_object *wait = field(o,"wait"), *browser = field(o,"open_browser");
+    if (!bind || (strcmp(bind,"127.0.0.1") && strcmp(bind,"0.0.0.0")) ||
+        !json_object_is_type(wait,json_type_boolean) || !json_object_is_type(browser,json_type_boolean)) {
+        api_error(r,400,"Invalid settings"); json_object_put(o); return;
+    }
+    pthread_mutex_lock(&m->lock);
+    Settings cfg = m->cfg;
+    strcpy(cfg.bind,bind);
+    cfg.wait = json_object_get_boolean(wait); cfg.open_browser = json_object_get_boolean(browser);
+    int rc = settings_save(path,&cfg);
+    if (!rc) {
+        strcpy(m->cfg.bind,cfg.bind);
+        m->cfg.wait = cfg.wait;
+        m->cfg.open_browser = cfg.open_browser;
+    }
+    pthread_mutex_unlock(&m->lock);
+    json_object_put(o);
+    if (rc) api_error(r,500,"Could not save settings");
+    else http_send(r,204,"application/json",NULL,0,NULL);
+}
+
+void api_dispatch(Manager *m, Http *r)
+{
+    const char *p = r->target;
+    bool get = !strcmp(r->method,"GET"), post = !strcmp(r->method,"POST");
+    if (get && !strcmp(p,"/api/installs")) { api_json(r,200,list(m)); return; }
+    if ((get || post) && !strcmp(p,"/api/settings")) { settings(m,r,get ? "GET" : "save"); return; }
+    if (post && !strcmp(p,"/api/settings/token")) { settings(m,r,"rotate"); return; }
+    if (post && !strcmp(p,"/api/settings/autoload")) { settings(m,r,"autoload"); return; }
+    char error[IO_ERROR];
+    if (post && !strncmp(p,"/api/run/",9)) {
+        if (session_start(m,p+9,error)) api_error(r,409,error);
+        else http_send(r,202,"application/json","{}",2,NULL);
+        return;
+    }
+    if (post && (!strcmp(p,"/api/shutdown") || !strcmp(p,"/api/force") || !strcmp(p,"/api/kill"))) {
+        if (session_signal(m,p+5,error)) api_error(r,409,error);
+        else http_send(r,202,"application/json","{}",2,NULL);
+        return;
+    }
+    if (get && !strcmp(p,"/api/status")) {
+        pthread_mutex_lock(&m->lock);
+        json_object *o = json_object_new_object();
+        json_object_object_add(o,"busy",json_object_new_boolean(m->busy));
+        json_object_object_add(o,"restart_required",json_object_new_boolean(m->poisoned));
+        json_object_object_add(o,"active",json_object_new_string(m->active));
+        json_object_object_add(o,"pid",json_object_new_int(m->compositor));
+        json_object_object_add(o,"message",json_object_new_string(m->message));
+        pthread_mutex_unlock(&m->lock);
+        api_json(r,200,o); return;
+    }
+    if (install_api(m,r)) return;
+    api_error(r,404,"No such API endpoint");
+}

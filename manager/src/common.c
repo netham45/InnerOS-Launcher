@@ -1,0 +1,251 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "inneros.h"
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+int path_make(char *out, const char *root, const char *fmt, ...)
+{
+    size_t n = strlen(root);
+    if (n >= PATH_MAX - 1) { errno = ENAMETOOLONG; return -1; }
+    memcpy(out, root, n);
+    out[n++] = '/';
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vsnprintf(out + n, PATH_MAX - n, fmt, ap);
+    va_end(ap);
+    if (r < 0 || (size_t)r >= PATH_MAX - n) { errno = ENAMETOOLONG; return -1; }
+    return 0;
+}
+
+int mkdirs(const char *path, mode_t mode)
+{
+    char b[PATH_MAX];
+    if (strlen(path) >= sizeof(b)) { errno = ENAMETOOLONG; return -1; }
+    strcpy(b, path);
+    for (char *p = b + 1;; ++p) {
+        if (*p && *p != '/') continue;
+        char c = *p;
+        *p = 0;
+        if (mkdir(b, mode)) {
+            if (errno != EEXIST) return -1;
+            struct stat st;
+            if (lstat(b, &st)) return -1;
+            if (!S_ISDIR(st.st_mode)) { errno = ENOTDIR; return -1; }
+        }
+        if (!c) return 0;
+        *p = c;
+    }
+}
+
+int fd_write(int fd, const void *p, size_t n)
+{
+    const char *b = p;
+    while (n) {
+        ssize_t k = write(fd, b, n);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) { if (!k) errno = EIO; return -1; }
+        b += k; n -= (size_t)k;
+    }
+    return 0;
+}
+
+int fd_read(int fd, void *p, size_t n)
+{
+    char *b = p;
+    while (n) {
+        ssize_t k = read(fd, b, n);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) { if (!k) errno = EIO; return -1; }
+        b += k; n -= (size_t)k;
+    }
+    return 0;
+}
+
+int sync_parent(const char *path)
+{
+    char b[PATH_MAX];
+    if (strlen(path) >= sizeof(b)) { errno = ENAMETOOLONG; return -1; }
+    strcpy(b, path);
+    char *end = strrchr(b, '/');
+    if (end) end[end == b] = 0;
+    int fd = open(end ? b : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    int rc = fsync(fd), saved = errno;
+    close(fd); errno = saved;
+    return rc;
+}
+
+int atomic_write(const char *path, const void *data, size_t n, mode_t mode)
+{
+    char tmp[PATH_MAX];
+    if (snprintf(tmp, sizeof(tmp), "%s.new.XXXXXX", path) >= (int)sizeof(tmp)) {
+        errno = ENAMETOOLONG; return -1;
+    }
+    int fd = mkstemp(tmp);
+    if (fd < 0) return -1;
+    int rc = fchmod(fd, mode) || fd_write(fd, data, n) || fsync(fd) ? -1 : 0;
+    int saved = errno;
+    if (close(fd) && !rc) { rc = -1; saved = errno; }
+    if (!rc && rename(tmp, path)) { rc = -1; saved = errno; }
+    if (!rc && sync_parent(path)) { rc = -1; saved = errno; }
+    if (rc) unlink(tmp);
+    errno = saved;
+    return rc;
+}
+
+static uint64_t ms(clockid_t clock)
+{
+    struct timespec t;
+    clock_gettime(clock, &t);
+    return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+}
+uint64_t mono_ms(void) { return ms(CLOCK_MONOTONIC); }
+uint64_t epoch_ms(void) { return ms(CLOCK_REALTIME); }
+
+char *read_small(const char *path, size_t limit, size_t *n)
+{
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return NULL;
+    struct stat st;
+    if (fstat(fd, &st)) { close(fd); return NULL; }
+    if (!S_ISREG(st.st_mode) || st.st_size < 0 || (uint64_t)st.st_size > limit) {
+        close(fd); errno = EINVAL; return NULL;
+    }
+    size_t size = (size_t)st.st_size;
+    char *b = malloc(size + 1);
+    if (b && fd_read(fd, b, size)) { free(b); b = NULL; }
+    close(fd);
+    if (b) { b[size] = 0; if (n) *n = size; }
+    return b;
+}
+
+json_object *strict_json(const char *s, size_t n)
+{
+    if (n > INT_MAX || memchr(s, 0, n)) return NULL;
+    json_tokener *t = json_tokener_new_ex(32);
+    if (!t) return NULL;
+    json_tokener_set_flags(t, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
+    json_object *o = json_tokener_parse_ex(t, s, (int)n);
+    if (json_tokener_get_error(t) != json_tokener_success ||
+        !json_object_is_type(o, json_type_object)) { json_object_put(o); o = NULL; }
+    json_tokener_free(t);
+    return o;
+}
+
+json_object *json_file(const char *path)
+{
+    size_t n;
+    char *s = read_small(path, 1048576, &n);
+    if (!s) return NULL;
+    json_object *o = strict_json(s, n);
+    free(s);
+    return o;
+}
+json_object *field(json_object *o, const char *key)
+{
+    json_object *v = NULL;
+    json_object_object_get_ex(o, key, &v);
+    return v;
+}
+const char *string_field(json_object *o, const char *key)
+{
+    json_object *v = field(o, key);
+    if (!json_object_is_type(v, json_type_string)) return NULL;
+    const char *s = json_object_get_string(v);
+    return strlen(s) == (size_t)json_object_get_string_len(v) ? s : NULL;
+}
+int save_json(const char *path, json_object *o)
+{
+    const char *s = json_object_to_json_string_ext(o, JSON_C_TO_STRING_PRETTY | JSON_C_TO_STRING_NOSLASHESCAPE);
+    return atomic_write(path, s, strlen(s), 0600);
+}
+
+bool valid_id(const char *s)
+{
+    return s && *s && strlen(s) < 64 && *s != '-' &&
+        strspn(s, "abcdefghijklmnopqrstuvwxyz0123456789-") == strlen(s);
+}
+
+int loop_connect(unsigned port, int timeout_ms)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0) goto fail;
+    if (connect(fd, (struct sockaddr *)&a, sizeof(a))) {
+        if (errno != EINPROGRESS) goto fail;
+        struct pollfd p = {fd, POLLOUT, 0};
+        int n = poll(&p, 1, timeout_ms), err = 0;
+        socklen_t size = sizeof(err);
+        if (n <= 0) { if (!n) errno = ETIMEDOUT; goto fail; }
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &size)) goto fail;
+        if (err) { errno = err; goto fail; }
+    }
+    if (fcntl(fd, F_SETFL, 0) < 0) goto fail;
+    return fd;
+fail:;
+    int saved = errno;
+    close(fd); errno = saved;
+    return -1;
+}
+
+int random_bytes(void *data, size_t size)
+{
+#ifdef INNEROS_PS5
+    extern int sceRandomGetRandomNumber(void *, size_t);
+    if (!sceRandomGetRandomNumber(data,size)) return 0;
+    errno = EIO; return -1;
+#else
+    return getentropy(data,size);
+#endif
+}
+
+void clear_bytes(void *data, size_t size)
+{
+    volatile unsigned char *p = data;
+    while (size--) *p++ = 0;
+}
+
+bool token_equal(const char *a, const char *b)
+{
+    if (!a || !b || strlen(a) != IO_TOKEN || strlen(b) != IO_TOKEN) return false;
+    unsigned diff = 0;
+    for (size_t i = 0; i < IO_TOKEN; ++i) diff |= (unsigned char)a[i] ^ (unsigned char)b[i];
+    return diff == 0;
+}
+int token_rotate(Manager *m)
+{
+    const char *hex = "0123456789abcdef";
+    unsigned char rnd[IO_TOKEN / 2];
+    char token[IO_TOKEN + 1], path[PATH_MAX];
+    if (random_bytes(rnd,sizeof(rnd)) || path_make(path,m->root,"token")) return -1;
+    for (size_t i = 0; i < sizeof(rnd); ++i) {
+        token[2*i] = hex[rnd[i] >> 4]; token[2*i+1] = hex[rnd[i] & 15];
+    }
+    token[IO_TOKEN] = 0;
+    if (atomic_write(path, token, IO_TOKEN, 0600)) return -1;
+    memcpy(m->token, token, sizeof(token));
+    return 0;
+}
+int token_load(Manager *m)
+{
+    char path[PATH_MAX]; size_t n;
+    if (path_make(path, m->root, "token")) return -1;
+    char *s = read_small(path, IO_TOKEN, &n);
+    if (!s) return errno == ENOENT ? token_rotate(m) : -1;
+    bool ok = n == IO_TOKEN && strspn(s, "0123456789abcdef") == n;
+    if (ok) memcpy(m->token, s, IO_TOKEN + 1);
+    free(s);
+    if (!ok) errno = EINVAL;
+    return ok ? 0 : -1;
+}

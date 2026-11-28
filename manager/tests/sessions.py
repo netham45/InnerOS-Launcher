@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from server import config, request, wait_port
+
+LOCAL = '127.0.0.1'
+HEAD = {'X-InnerOS':'1'}
+MARKER = b'PHASE3_ACK test a=0000000000000000 b=0000000000000001\n'
+
+
+def recorded(kernel, rel, status):
+    path = kernel/'artifacts/ps5'/rel/'ack-markers.log'
+    if path.is_file():
+        return [line.split(b' ', 1)[1] for line in path.read_bytes().splitlines(keepends=True)
+                if b' PHASE3_' in line]
+    return [MARKER, b'PHASE3_ACK ring off=0000000000000000 len=0001 ff\n',
+            f'PHASE3_RESULT status={status} pid=94 generation=0000000000000001\n'.encode()]
+
+
+def replay(helper, root, name, lines, terminal):
+    path = root/f'{name}.log'
+    with socket.socket() as server:
+        server.bind((LOCAL, 0)); server.listen(1); server.settimeout(2)
+        p = subprocess.Popen([helper,'ack',str(server.getsockname()[1]),str(path)],stdout=subprocess.PIPE)
+        with server.accept()[0] as conn:
+            conn.settimeout(1)
+            for line in lines:
+                conn.sendall(line)
+                if line.startswith(b'PHASE3_ACK '):
+                    assert conn.recv(1) == b'K'
+                    with path.open('rb') as log:
+                        log.seek(max(0, path.stat().st_size - len(line) - 40))
+                        assert log.read().endswith(line)  # line durable before ACK
+            out, _ = p.communicate(timeout=2)
+        assert out.decode().strip() == terminal and p.returncode == (name == 'silence'), out
+
+
+def script(path, body):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('#!/usr/bin/python3\n'+body)
+    path.chmod(0o755)
+
+
+LOADER = '''import os, socket
+from pathlib import Path
+root = Path(__file__).parent.parent
+(root/'loader.pid').write_text(str(os.getpid()))
+with socket.socket() as server:
+    server.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+    server.bind(('127.0.0.1',9634)); server.listen(1)
+    while True:
+        with server.accept()[0] as conn:
+            conn.sendall(b'PHASE3_ACK prepared a=0000000000000000 b=0000000000000000\\n')
+            assert conn.recv(1) == b'K'
+            conn.sendall(f'PHASE3_RESULT status=0 pid={os.getpid()} last=terminal\\n'.encode())
+'''
+COMPOSITOR = '''import json, os, signal
+from pathlib import Path
+s = dict(line.split('=',1) for line in Path(os.environ['PS5WL_SESSION_CONFIG']).read_text().splitlines())
+assert s['root.fstype']=='ext4' and s['ram.donate_mib']=='5120'
+assert s['sock.dir']==os.environ['PS5WL_RUNTIME_DIR'] and os.environ['PS5WL_SSH_FORWARD']=='1'
+def stop(sig, frame):
+    Path(s['result.path']).write_text(json.dumps({'last_session':dict(clean=True,halt_errno=0,reason=signal.Signals(sig).name)}))
+    raise SystemExit(0)
+for sig in [signal.SIGTERM,signal.SIGUSR1]: signal.signal(sig,stop)
+Path(s['result.path']).with_name('ready').touch()
+while True: signal.pause()
+'''
+
+
+def end_to_end(exe, root):
+    with socket.socket() as s:
+        s.bind((LOCAL, 0)); port = s.getsockname()[1]
+    (root/'manager.yaml').write_text(json.dumps(config(root,port)))
+    script(root/'bin/loader.elf',LOADER)
+    script(root/'native/bin/ps5wl-compositor.elf',COMPOSITOR)
+    proc = subprocess.Popen([exe,'--root',str(root)],stderr=subprocess.PIPE)
+    try:
+        wait_port(port,proc)
+        ident = 'demo'; dirpath = root/'disks'/ident
+        dirpath.mkdir(); (dirpath/'root.img').write_bytes(b'host-image')
+        (root/'configs/demo.yaml').write_text(json.dumps(dict(schema=1,id=ident,name='Demo',
+          distro=dict(profile='debian',release=None,packages=[]),hostname='demo',timezone='Etc/UTC',
+          user=dict(name='inneros',admin=True,ssh_authorized_keys=[]),
+          storage=dict(location='internal',dir=str(dirpath),disk_gib=24,swap_gib=0),
+          memory=dict(system_ram_gib=5,vram_mib=4096),boot=dict(extra_cmdline='',root_part=0,root_opts=''),
+          network=dict(ssh_forward=True),dashboard=dict(title_id=None))))
+        (root/'state/demo.json').write_text('{"state":"complete"}')
+        (root/'core/lkl-core-ps5.blob').write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
+        post = lambda p: request(LOCAL,port,'/api/'+p,'POST',{},**HEAD)[0]
+        status = lambda: json.loads(request(LOCAL,port,'/api/status')[2])
+        first_pid = None
+        for i, op, sig in [(1,'shutdown','SIGTERM'),(2,'force','SIGUSR1')]:
+            ready = root/'run/ready'; ready.unlink(missing_ok=True)
+            assert post('run/demo') == 202
+            assert post('run/demo') == 409 and post('upgrade') == 409
+            stop = time.monotonic()+2
+            while not (ready.exists() and status()['pid'] > 0) and time.monotonic()<stop:
+                time.sleep(.02)
+            assert ready.exists(), status()
+            assert post(op) == 202
+            while status()['busy'] and time.monotonic()<stop: time.sleep(.04)
+            assert not status()['busy'], status()
+            assert json.loads((root/'state/demo.json').read_text())['last_session']['reason'] == sig
+            record = json.loads((root/'run/boot.json').read_text())
+            assert record['step'] == i and not record['incomplete']
+            if i == 1: first_pid = record['loader_pid']
+            assert first_pid == record['loader_pid']
+        assert post('upgrade') == 202 and proc.wait(timeout=2) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill(); proc.wait()
+        pidfile = root/'loader.pid'
+        if pidfile.exists(): os.kill(int(pidfile.read_text()),signal.SIGTERM)
+
+
+if __name__ == '__main__':
+    exe, helper, kernel = sys.argv[1:]
+    kernel = Path(kernel)
+    subprocess.run([helper],check=True)
+    with tempfile.TemporaryDirectory(prefix='inos-') as tmp:
+        root = Path(tmp)
+        blob = root/'test.blob'; requestfile = root/'session.cfg'
+        blob.write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
+        subprocess.run([helper,'request',str(blob),str(requestfile)],check=True)
+        if (kernel/'ps5/loader_session.py').is_file():
+            sys.path.insert(0,str(kernel/'ps5')); from loader_session import parse
+            decoded = parse(requestfile.read_text())
+            assert decoded['digest'] == bytes(range(32)).hex() and decoded['stage'] == '2' and decoded['prepare'] == '1'
+        else:
+            assert requestfile.read_text() == 'mode=core stage=2 prepare=1 digest='+bytes(range(32)).hex()+'\n'
+        a = recorded(kernel,'20261119T155112321106Z-loader-loop3',0)
+        replay(helper,root,'success',a,'0 94')
+        b = recorded(kernel,'20261120T032136031011Z-loader-core3-c1',52)
+        replay(helper,root,'nonzero',b,'52 95' if b[-1].split(b' pid=')[1].startswith(b'95 ') else '52 94')
+        replay(helper,root,'silence',a[:1],'Loader silence timeout')
+        end_to_end(exe,root)

@@ -1,0 +1,56 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "inneros.h"
+#include "console.h"
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+int ps5_elfldr(const char *path)
+{
+    char uri[PATH_MAX+24];
+    if (*path != '/' || strpbrk(path,"\r\n?#") ||
+        snprintf(uri,sizeof(uri),"file://%s?pipe=0\n",path) >= (int)sizeof(uri)) { errno=EINVAL; return -1; }
+    int fd = loop_connect(9021,500);
+    if (fd < 0) return -1;
+    struct timeval timeout = {.tv_sec=2};
+    setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
+    int rc = fd_write(fd,uri,strlen(uri));
+    if (!rc) shutdown(fd,SHUT_WR);
+    close(fd);
+    return rc;
+}
+
+void ps5_notify(const char *text)
+{
+    /* Request shape from Payload Manager v0.5.2 include/notification.h. */
+    struct { char header[45], message[3075]; } n = {0};
+    extern int sceKernelSendNotificationRequest(int, void *, size_t, int);
+    snprintf(n.message,sizeof(n.message),"%s",text);
+    sceKernelSendNotificationRequest(0,&n,sizeof(n),0);
+}
+
+int ps5_process_walk(int (*visit)(const struct kinfo_proc *, void *), void *context)
+{
+    int mib[] = {CTL_KERN,KERN_PROC,KERN_PROC_PROC,0};
+    size_t size = 0;
+    if (sysctl(mib,4,NULL,&size,NULL,0)) return -1;
+    if (!size || size > 16*1024*1024) { errno=EIO; return -1; }
+    unsigned char *p = malloc(size);
+    if (!p) return -1;
+    int rc = sysctl(mib,4,p,&size,NULL,0);
+    if (rc) goto end;
+    for (size_t at=0;at<size;) {
+        if (size-at < sizeof(struct kinfo_proc)) { errno=EIO; rc=-1; break; }
+        const struct kinfo_proc *k = (const void *)(p+at);
+        if (k->ki_structsize < (int)sizeof(*k) || (size_t)k->ki_structsize > size-at) { errno=EIO; rc=-1; break; }
+        if ((rc = visit(k,context))) break;
+        at += (size_t)k->ki_structsize;
+    }
+end:
+    free(p);
+    return rc;
+}

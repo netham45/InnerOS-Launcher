@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import http.server
+import json
+import os
+from pathlib import Path
+import socket
+import ssl
+import subprocess
+import tempfile
+import threading
+import urllib.error
+from unittest.mock import patch
+
+from build import ASSETS, ROOT, ReleaseRedirect, download
+
+
+def configure(root):
+    pins = root/'pins.json'
+    release = root/'releases'
+    records = {key: {'repo': f'example/{key}', 'tag': 'v0.0.1'} for key in ASSETS}
+    pins.write_text(json.dumps(records))
+    expected = []
+    for key,(manifest,assets) in ASSETS.items():
+        repo, tag = records[key]['repo'], records[key]['tag']
+        src = release / repo / tag
+        src.mkdir(parents=True)
+        files=[]
+        for name,dest in assets.items():
+            data = (repo + '/' + name).encode()
+            (src/name).write_bytes(data)
+            files.append(dict(name=name,size=len(data)))
+            expected.append(dict(name=name,path=dest,size=len(data),repo=repo,tag=tag,commit='a'*40))
+        files.append(dict(name='SHA256SUMS',size=123))  # informational, never embedded or fetched
+        (src/manifest).write_text(json.dumps(dict(repo=repo,commit='a'*40,files=files,build_inputs={})))
+    return pins,release,expected
+
+
+def run_fixtures(root):
+    pins,releases,expected=configure(root)
+    out=root/'output'
+    cmd=['bash','package/build.sh','--dry-run','--pins',str(pins),'--fixture-dir',str(releases),'--out',str(out)]
+    subprocess.run(cmd,cwd=ROOT,check=True,timeout=3)
+    assert json.loads((out/'bundle-contents.json').read_text())=={'resources':expected}
+    src=(out/'resources.c').read_text()
+    assert src.count('.incbin')==len(expected) and 'SHA256SUMS' not in src
+    assert not (out/'inneros-launcher.elf').exists()
+    first = expected[0]
+    (releases/first['repo']/first['tag']/first['name']).write_bytes(b'wrong size')
+    p=subprocess.run(cmd,cwd=ROOT,capture_output=True,text=True,timeout=3)
+    assert p.returncode==1 and 'wrong asset size' in p.stderr
+
+
+def reject_non_github(root):
+    for url in ['http://github.com/o/r', 'https://example.org/o/r', 'https://github.com@example.org/o/r',
+                'https://github.com:444/o/r', 'https://github.com.example.org/o/r']:
+        try: download(url,root/'asset',40,True)
+        except ValueError as error: assert 'Refused non-GitHub HTTPS URL' in str(error)
+        else: raise AssertionError(url)
+    try: ReleaseRedirect().redirect_request(None,None,302,'',{},'https://example.org/injected')
+    except ValueError: pass
+    else: raise AssertionError('Non-GitHub redirect accepted')
+
+
+def reject_tls(root):
+    key, cert = root/'key.pem', root/'cert.pem'
+    subprocess.run(['openssl','req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1','-noenc',
+                    '-subj','/CN=github.com','-keyout',str(key),'-out',str(cert),'-days','1'],
+                   check=True,capture_output=True,timeout=3)
+    server = http.server.ThreadingHTTPServer(('127.0.0.1',0),http.server.BaseHTTPRequestHandler)
+    context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.load_cert_chain(cert,key)
+    server.socket=context.wrap_socket(server.socket,server_side=True)
+    thread=threading.Thread(target=server.serve_forever,daemon=True); thread.start()
+    resolve=socket.getaddrinfo
+    def local(addr,port,*args,**kwargs):
+        assert (addr,port)==('github.com',443)
+        return resolve(*server.server_address,*args,**kwargs)
+    try:
+        with patch('socket.getaddrinfo',local),patch.dict(os.environ,{'no_proxy':'*','NO_PROXY':'*'}):
+            try: download('https://github.com/o/r/releases/download/v1/asset',root/'asset',40,True)
+            except urllib.error.URLError as error: assert isinstance(error.reason,ssl.SSLCertVerificationError)
+            else: raise AssertionError('Accepted self-signed TLS chain')
+    finally:
+        server.shutdown(); server.server_close(); thread.join(1)
+    assert not (root/'asset').exists()
+
+
+with tempfile.TemporaryDirectory(prefix='inos-package-') as tmp:
+    root=Path(tmp)
+    run_fixtures(root)
+    reject_non_github(root)
+    reject_tls(root)

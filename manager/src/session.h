@@ -1,0 +1,47 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef INNEROS_SESSION_H
+#define INNEROS_SESSION_H
+#include "inneros.h"
+
+#define LOADER_PORT 9634
+#define SESSION_LOG_PORT 9530
+
+typedef struct {
+    pid_t loader, compositor;
+    unsigned loaders, compositors;
+} Processes;
+
+typedef struct {
+    pid_t pid;
+    int status;
+} AckResult;
+
+typedef struct {
+    char config[PATH_MAX], runtime[PATH_MAX], target[PATH_MAX];
+    char recipe[8192];
+    size_t size;
+    bool ssh;
+} Launch;
+int operation_reserve(Manager *m, const char *id, char error[IO_ERROR]);
+
+int platform_init(Manager *m, bool first);
+int platform_boot_id(char id[32]);
+int platform_processes(Manager *m, Processes *p);
+int platform_load(const char *path);
+pid_t platform_compositor(const Launch *launch);
+int platform_alive(pid_t pid);
+int platform_close(Manager *m, pid_t pid);
+int platform_title(Manager *m, const char *title, const char *id, const char *name);
+int platform_untitle(const char *title);
+int platform_autoload(int request); /* -1=query, 0=disable, 1=enable; returns enabled or -1 */
+
+int loader_request(const char *blob, const char *config);
+int loader_collect(Ring *ring,unsigned port,const char *log,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR]);
+int step_decision(bool incomplete, pid_t recorded, Processes p); /* 1 launch, 0 reuse, -1 refuse */
+int session_recipe(Manager *m, json_object *c, json_object *state, bool install, Launch *launch, char error[IO_ERROR]);
+int session_reserve(Manager *m, const char *id, char error[IO_ERROR]);
+void session_release(Manager *m);
+int session_run_reserved(Manager *m, const char *id, bool install, char error[IO_ERROR]);
+int session_start(Manager *m, const char *id, char error[IO_ERROR]);
+int session_signal(Manager *m, const char *action, char error[IO_ERROR]);
+#endif

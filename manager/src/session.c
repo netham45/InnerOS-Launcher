@@ -1,0 +1,304 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "installs.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+static bool image(const char *path, bool writeable)
+{
+    int fd = open(path,(writeable ? O_RDWR : O_RDONLY) | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st;
+    bool ok = !fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_size > 0;
+    close(fd);
+    return ok;
+}
+
+int session_recipe(Manager *m, json_object *c, json_object *state, bool install, Launch *launch, char error[IO_ERROR])
+{
+    const char *dir = string_field(field(c,"storage"),"dir");
+    const char *profile = string_field(field(c,"distro"),"profile");
+    const char *status = string_field(state,"state");
+    if (!status || strcmp(status,install ? "pending" : "complete")) {
+        snprintf(error,IO_ERROR,"Installation is not ready for this operation"); return -1;
+    }
+    json_object *b = field(c,"boot"), *mem = field(c,"memory");
+    char disk[PATH_MAX], swap[PATH_MAX], result[PATH_MAX], config[PATH_MAX], raw[PATH_MAX], squash[PATH_MAX];
+    bool has_swap = !install && json_object_get_int64(field(field(c,"storage"),"swap_gib")) > 0;
+    if (path_make(disk,dir,"root.img") || !image(disk,true) ||
+        (has_swap && (path_make(swap,dir,"swap.img") || !image(swap,true))) ||
+        (install && (path_make(squash,m->root,"installer/provisioner.squashfs") || !image(squash,false) ||
+            path_make(config,dir,"config.raw") || !image(config,false) || path_make(raw,dir,"result.raw") || !image(raw,true)))) {
+        snprintf(error,IO_ERROR,"Installation disks are not accessible"); return -1;
+    }
+    path_make(launch->config,m->root,"run/session.conf");
+    path_make(launch->target,m->root,"native/bin/ps5wl-compositor.elf");
+    path_make(result,m->root,"run/last_session.json");
+    strcpy(launch->runtime,m->cfg.sockets);
+    launch->ssh = !install && json_object_get_boolean(field(field(c,"network"),"ssh_forward"));
+    if (!image(launch->target,false)) { snprintf(error,IO_ERROR,"Compositor is missing"); return -1; }
+    int ram = json_object_get_int(field(mem,"system_ram_gib"))*1024, vram = json_object_get_int(field(mem,"vram_mib"));
+    char *text = launch->recipe;
+    size_t capacity = sizeof(launch->recipe);
+    int n = snprintf(text,capacity,
+        "root.disk=0\ngpu.region_mib=%d\nram.donate_mib=%d\nram.boot_slack_mib=192\nram.adaptive=1\nvram.mib=%d\nsock.dir=%s\nresult.path=%s\n",
+        vram > 4096 ? vram : 4096,ram,vram,launch->runtime,result);
+#define ROOM (n >= 0 && (size_t)n < capacity)
+    if (ROOM && install) n += snprintf(text+n,capacity-(size_t)n,
+        "disk.0=%s:ro\ndisk.1=%s:ro\ndisk.2=%s\ndisk.3=%s\nroot.part=0\nroot.fstype=squashfs\n"
+        "cmdline.extra=inneros.config_raw=/dev/vdb inneros.result_raw=/dev/vdd\n",squash,config,disk,raw);
+    else if (ROOM) {
+        bool bz = !strcmp(profile,"bazzite");
+        const char *extra = string_field(b,"extra_cmdline");
+        char ostree[256] = "";
+        n += snprintf(text+n,capacity-(size_t)n,"disk.0=%s:grow\nroot.part=%d\nroot.fstype=ext4\nroot.opts=%s\n",
+            disk,bz ? 0 : json_object_get_int(field(b,"root_part")),bz ? "" : string_field(b,"root_opts"));
+        if (ROOM && has_swap) n += snprintf(text+n,capacity-(size_t)n,"disk.1=%s:swap\n",swap);
+        if (ROOM && bz) {
+            int k = ostree_recipe(field(state,"boot"),text+n,capacity-(size_t)n,ostree);
+            if (k < 0 || strstr(extra,"ostree=") || strlen(ostree)+strlen(extra)+1 > 674) {
+                snprintf(error,IO_ERROR,"Bazzite deployment metadata or command line is invalid"); return -1;
+            }
+            n += k;
+        }
+        if (ROOM) n += snprintf(text+n,capacity-(size_t)n,"cmdline.extra=%s%s%s\n",ostree,*ostree && *extra ? " " : "",extra);
+    }
+    if (!ROOM) { snprintf(error,IO_ERROR,"Session recipe is too large"); return -1; }
+#undef ROOM
+    launch->size = (size_t)n;
+    return 0;
+}
+
+int step_decision(bool incomplete, pid_t recorded, Processes p)
+{
+    if (incomplete || p.compositors || p.loaders > 1 || (p.loaders && (recorded <= 0 || p.loader != recorded))) return -1;
+    if (!p.loaders && recorded) return -1;
+    return p.loaders ? 0 : 1;
+}
+
+typedef struct { char id[32]; pid_t pid; unsigned step; bool incomplete; } Boot;
+static int boot_read(const char *path, Boot *b)
+{
+    memset(b,0,sizeof(*b));
+    if (platform_boot_id(b->id)) return -1;
+    if (access(path,F_OK)) return errno == ENOENT ? 0 : -1;
+    json_object *o = json_file(path);
+    const char *id = string_field(o,"boot_id");
+    int rc = -1;
+    if (id && strcmp(id,b->id)) rc = 0;
+    else if (id && json_object_is_type(field(o,"loader_pid"),json_type_int) &&
+        json_object_is_type(field(o,"step"),json_type_int) && json_object_is_type(field(o,"incomplete"),json_type_boolean)) {
+        int64_t pid = json_object_get_int64(field(o,"loader_pid")), step = json_object_get_int64(field(o,"step"));
+        if (pid >= 0 && pid <= INT_MAX && step >= 1 && step < UINT_MAX) {
+            b->pid = (pid_t)pid; b->step = (unsigned)step;
+            b->incomplete = json_object_get_boolean(field(o,"incomplete")); rc = 0;
+        }
+    }
+    json_object_put(o);
+    return rc;
+}
+static int boot_write(const char *path, const Boot *b)
+{
+    json_object *o = json_object_new_object();
+    json_object_object_add(o,"boot_id",json_object_new_string(b->id));
+    json_object_object_add(o,"loader_pid",json_object_new_int(b->pid));
+    json_object_object_add(o,"step",json_object_new_int64(b->step));
+    json_object_object_add(o,"incomplete",json_object_new_boolean(b->incomplete));
+    int rc = save_json(path,o);
+    json_object_put(o);
+    return rc;
+}
+
+static int loader_step(Manager *m, char error[IO_ERROR])
+{
+    char path[PATH_MAX], blob[PATH_MAX], request[PATH_MAX], elf[PATH_MAX], log[PATH_MAX];
+    path_make(path,m->root,"run/boot.json");
+    path_make(blob,m->root,"core/lkl-core-ps5.blob");
+    path_make(request,m->root,"core/session.cfg");
+    path_make(elf,m->root,"bin/loader.elf");
+    Boot b;
+    Processes p;
+    if (boot_read(path,&b) || platform_processes(m,&p)) {
+        snprintf(error,IO_ERROR,"Cannot determine per-boot process state"); return -1;
+    }
+    int decision = step_decision(b.incomplete,b.pid,p);
+    if (decision < 0) { snprintf(error,IO_ERROR,"Loader state is ambiguous or the compositor is still running"); return -1; }
+    if (loader_request(blob,request) || (decision && !image(elf,false))) {
+        snprintf(error,IO_ERROR,"Core or loader asset missing or invalid: %s",strerror(errno)); return -1;
+    }
+    b.incomplete = true; ++b.step;
+    if (boot_write(path,&b)) { snprintf(error,IO_ERROR,"Could not persist the loader step"); return -1; }
+    if (decision && platform_load(elf)) { snprintf(error,IO_ERROR,"Could not start the loader"); return -1; }
+    path_make(log,m->root,"logs/loader-%s-%u.log",b.id,b.step);
+    AckResult ack;
+    if (loader_collect(m->ring,LOADER_PORT,log,120000,120000,&ack,error)) return -1;
+    if (ack.status) { snprintf(error,IO_ERROR,"Loader step %u returned status %d",b.step,ack.status); return -1; }
+    if (platform_processes(m,&p) || p.loaders != 1 || p.loader != ack.pid || (b.pid && b.pid != ack.pid) || p.compositors) {
+        snprintf(error,IO_ERROR,"Loader identity changed during the step"); return -1;
+    }
+    b.pid = ack.pid; b.incomplete = false;
+    if (boot_write(path,&b)) { snprintf(error,IO_ERROR,"Could not commit the loader result"); return -1; }
+    return 0;
+}
+
+static int reserve(Manager *m, const char *id, char error[IO_ERROR], bool run)
+{
+    pthread_mutex_lock(&m->lock);
+    const char *problem = m->upgrade_pending ? "Manager upgrade is pending" :
+        m->busy || m->exiting ? "Manager is busy" : run && m->poisoned ? "Restart the PS5 before another Run" : NULL;
+    if (!problem) { m->busy = true; snprintf(m->active,sizeof(m->active),"%s",id); if (run) m->message[0] = 0; }
+    pthread_mutex_unlock(&m->lock);
+    if (problem) snprintf(error,IO_ERROR,"%s",problem);
+    return problem ? -1 : 0;
+}
+int session_reserve(Manager *m, const char *id, char error[IO_ERROR]) { return reserve(m,id,error,true); }
+int operation_reserve(Manager *m, const char *id, char error[IO_ERROR])
+{
+    if (reserve(m,id,error,false)) return -1;
+    Processes p;
+    if (!platform_processes(m,&p) && !p.compositors) return 0;
+    snprintf(error,IO_ERROR,"Cannot modify or export installations while a compositor may still be running");
+    session_release(m);
+    return -1;
+}
+void session_release(Manager *m)
+{
+    pthread_mutex_lock(&m->lock);
+    m->busy = false; m->compositor = 0; m->active[0] = 0;
+    if (m->upgrade_pending) m->exiting = true;
+    pthread_cond_broadcast(&m->changed);
+    pthread_mutex_unlock(&m->lock);
+}
+
+static void report(Manager *m, const char *error, bool restart)
+{
+    pthread_mutex_lock(&m->lock);
+    m->poisoned |= restart;
+    snprintf(m->message,sizeof(m->message),"%.450s%s",error,restart ? "; restart the PS5" : "");
+    pthread_mutex_unlock(&m->lock);
+    log_line(m->ring,"manager",restart ? "error" : "info",error);
+}
+
+typedef struct { Manager *m; bool install; char id[64]; json_object *config, *state; Launch launch; } Run;
+
+static void *run(void *arg)
+{
+    Run *r = arg;
+    Manager *m = r->m;
+    char error[IO_ERROR], path[PATH_MAX], result[PATH_MAX];
+    bool restart = false;
+    pthread_mutex_lock(&m->lock);
+    if (m->cfg.wait && m->cfg.wait_s && !m->lan_viewers) {
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME,&deadline); deadline.tv_sec += m->cfg.wait_s;
+        while (!m->lan_viewers && !m->exiting && !pthread_cond_timedwait(&m->changed,&m->lock,&deadline)) {}
+    }
+    pthread_mutex_unlock(&m->lock);
+    path_make(path,m->root,"state/%s.json",r->id);
+    path_make(result,m->root,"run/last_session.json");
+    if (unlink(result) && errno != ENOENT) { report(m,"Could not clear the prior session result",false); goto end; }
+    if (loader_step(m,error)) { report(m,error,true); goto end; }
+    if (atomic_write(r->launch.config,r->launch.recipe,r->launch.size,0600)) {
+        report(m,"Could not write session.conf",false); goto end;
+    }
+    pid_t pid = platform_compositor(&r->launch);
+    if (pid <= 0) { report(m,"Compositor launch failed (close other foreground apps)",true); goto end; }
+    pthread_mutex_lock(&m->lock);
+    m->compositor = pid;
+    pthread_mutex_unlock(&m->lock);
+    SwapFailure swap = {0};
+    log_follow(m,SESSION_LOG_PORT,pid,&swap);
+    json_object *reply = json_file(result), *last = field(reply,"last_session");
+    if (!json_object_is_type(last,json_type_object)) {
+        report(m,"Compositor did not write a session result",true); json_object_put(reply); goto end;
+    }
+    const char *reason = string_field(last,"reason");
+    const char *boot_error = string_field(last,"boot_error");
+    int boot_errno = json_object_get_int(field(last,"boot_errno"));
+    if (!r->install && (boot_errno == 92 || (!boot_errno && reason && !strcmp(reason,"startup_error")))) {
+        swap_failure(boot_error,&swap);
+        if (*swap.step) {
+            json_object_object_add(last,"swap_step",json_object_new_string(swap.step));
+            json_object_object_add(last,"swap_errno",json_object_new_int(swap.error));
+        }
+    }
+    json_object_object_add(r->state,"last_session",json_object_get(last));
+    if (!r->install && save_json(path,r->state)) log_line(m->ring,"manager","error","Could not save the session result");
+    if (r->install) provision_result(r->config,r->state,error);
+    restart = json_object_get_int(field(last,"halt_errno")) != 0;
+    if (r->install) {
+        const char *failure = string_field(r->state,"error");
+        report(m,failure ? failure : "Installation complete",restart);
+    } else if (*swap.step && field(last,"swap_step")) {
+        snprintf(error,sizeof(error),"Swap setup failed at %s (errno %d)",swap.step,swap.error);
+        report(m,error,restart);
+    } else report(m,boot_error && *boot_error ? boot_error : reason ? reason : "Session ended",restart);
+    json_object_put(reply);
+end:
+    if (r->install) {
+        const char *status = string_field(r->state,"state");
+        if (status && !strcmp(status,"pending")) {
+            pthread_mutex_lock(&m->lock);
+            json_object_object_add(r->state,"error",json_object_new_string(m->message));
+            pthread_mutex_unlock(&m->lock);
+            json_object_object_add(r->state,"state",json_object_new_string("failed"));
+        }
+        if (save_json(path,r->state)) log_line(m->ring,"manager","error","Could not save installation state");
+    }
+    json_object_put(r->config); json_object_put(r->state); free(r);
+    session_release(m);
+    return NULL;
+}
+
+int session_run_reserved(Manager *m, const char *id, bool install, char error[IO_ERROR])
+{
+    char path[PATH_MAX];
+    Run *r = calloc(1,sizeof(*r));
+    if (!r) { snprintf(error,IO_ERROR,"Could not allocate session state"); return -1; }
+    strcpy(r->id,id); r->m = m; r->install = install;
+    path_make(path,m->root,"configs/%s.yaml",id);
+    r->config = install_yaml(path,m->root,id,error);
+    if (!r->config) goto fail;
+    path_make(path,m->root,"state/%s.json",id);
+    r->state = json_file(path);
+    if (!r->state) {
+        if (!access(path,F_OK)) { snprintf(error,IO_ERROR,"Invalid installation state"); goto fail; }
+        r->state = json_object_new_object();
+    }
+    pthread_mutex_lock(&m->lock);
+    int rc = session_recipe(m,r->config,r->state,install,&r->launch,error);
+    pthread_mutex_unlock(&m->lock);
+    if (rc) goto fail;
+    pthread_t thread;
+    if (!pthread_create(&thread,NULL,run,r)) { pthread_detach(thread); return 0; }
+    snprintf(error,IO_ERROR,"Could not start the session worker");
+fail:
+    json_object_put(r->state); json_object_put(r->config); free(r);
+    return -1;
+}
+
+int session_start(Manager *m, const char *id, char error[IO_ERROR])
+{
+    if (!valid_id(id)) { snprintf(error,IO_ERROR,"Invalid installation ID"); return -1; }
+    if (session_reserve(m,id,error)) return -1;
+    if (!session_run_reserved(m,id,false,error)) return 0;
+    session_release(m);
+    return -1;
+}
+
+int session_signal(Manager *m, const char *action, char error[IO_ERROR])
+{
+    int sig = !strcmp(action,"shutdown") ? SIGTERM : !strcmp(action,"force") ? SIGUSR1 : 0;
+    pthread_mutex_lock(&m->lock);
+    pid_t pid = m->compositor;
+    int rc = pid > 0 && platform_alive(pid) ? (sig ? kill(pid,sig) : platform_close(m,pid)) : -1;
+    pthread_mutex_unlock(&m->lock);
+    if (rc) snprintf(error,IO_ERROR,"The running compositor did not accept the request");
+    return rc;
+}

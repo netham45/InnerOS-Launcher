@@ -1,0 +1,86 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "session.h"
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+int platform_init(Manager *m, bool first)
+{
+    (void)m; (void)first;
+    return signal(SIGCHLD,SIG_IGN) == SIG_ERR ? -1 : 0;
+}
+
+int platform_boot_id(char id[32])
+{
+    FILE *f = fopen("/proc/stat","r");
+    if (!f) return -1;
+    unsigned long long boot = 0;
+    char b[512];
+    while (fgets(b,sizeof(b),f)) if (sscanf(b,"btime %llu",&boot) == 1) break;
+    fclose(f);
+    if (!boot) { errno = EIO; return -1; }
+    snprintf(id,32,"%llu",boot);
+    return 0;
+}
+
+int platform_processes(Manager *m, Processes *p)
+{
+    *p = (Processes){0};
+    char loader[PATH_MAX], compositor[PATH_MAX];
+    path_make(loader,m->root,"bin/loader.elf");
+    path_make(compositor,m->root,"native/bin/ps5wl-compositor.elf");
+    DIR *proc = opendir("/proc");
+    if (!proc) return -1;
+    for (struct dirent *d; (d = readdir(proc));) {
+        if (*d->d_name < '1' || *d->d_name > '9' || strspn(d->d_name,"0123456789") != strlen(d->d_name)) continue;
+        char name[128];
+        if (snprintf(name,sizeof(name),"/proc/%s/cmdline",d->d_name) >= (int)sizeof(name)) continue;
+        int fd = open(name,O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        char b[2*PATH_MAX];
+        ssize_t len = read(fd,b,sizeof(b)-1);
+        close(fd);
+        if (len <= 0) continue;
+        b[len] = 0;
+        const char *second = b+strlen(b)+1;
+        bool l = !strcmp(b,loader) || (second < b+len && !strcmp(second,loader));
+        bool c = !strcmp(b,compositor) || (second < b+len && !strcmp(second,compositor));
+        if (l) { p->loader = (pid_t)atoi(d->d_name); ++p->loaders; }
+        if (c) { p->compositor = (pid_t)atoi(d->d_name); ++p->compositors; }
+    }
+    closedir(proc);
+    return 0;
+}
+
+int platform_load(const char *path)
+{
+    pid_t p = fork();
+    if (!p) { execl(path,path,(char *)NULL); _exit(127); }
+    return p < 0 ? -1 : 0;
+}
+pid_t platform_compositor(const Launch *l)
+{
+    char config[PATH_MAX+32], runtime[PATH_MAX+32];
+    snprintf(config,sizeof(config),"PS5WL_SESSION_CONFIG=%s",l->config);
+    snprintf(runtime,sizeof(runtime),"PS5WL_RUNTIME_DIR=%s",l->runtime);
+    char *argv[] = {(char *)l->target,NULL};
+    char *env[] = {config,runtime,l->ssh ? "PS5WL_SSH_FORWARD=1" : "PS5WL_SSH_FORWARD=0",
+        "PS5WL_LOG_WAIT_MS=500","PATH=/usr/bin:/bin",NULL};
+    pid_t p = fork();
+    if (!p) { execve(l->target,argv,env); _exit(127); }
+    return p;
+}
+int platform_alive(pid_t pid) { return pid > 0 && (!kill(pid,0) || errno == EPERM); }
+int platform_close(Manager *m, pid_t pid) { (void)m; return kill(pid,SIGKILL); }
+
+int platform_title(Manager *m, const char *title, const char *id, const char *name)
+{
+    (void)m; (void)title; (void)id; (void)name;
+    errno = ENOTSUP; return -1;
+}
+int platform_untitle(const char *title) { (void)title; errno = ENOTSUP; return -1; }
+int platform_autoload(int request) { (void)request; errno = ENOTSUP; return -1; }

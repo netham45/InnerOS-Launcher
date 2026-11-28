@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+CC ?= cc
+BUILD ?= build
+CFLAGS ?= -O2 -g
+CFLAGS += -std=c11 -Wall -Wextra -Werror -pthread
+CPPFLAGS += -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Imanager/src
+HOST_DEPS ?=
+ifneq ($(HOST_DEPS),)
+CPPFLAGS += -I$(HOST_DEPS)/usr/include
+LDFLAGS += -L$(HOST_DEPS)/usr/lib/x86_64-linux-gnu
+endif
+HOST_LIBS := -lyaml -ljson-c -lcrypto -larchive -lz -pthread
+COMMON := $(wildcard manager/src/*.c)
+HOST := manager/platform/host/platform.c
+HEADERS := $(wildcard manager/src/*.h)
+ASSETS := manager/web/assets.S manager/web/index.html manager/web/app.js manager/web/app.css
+PS5WL ?= $(HOME)/ps5_wayland
+KERNEL ?= $(HOME)/lkl-kernel
+STORM := $(KERNEL)/artifacts/ps5-loader-review/r4s4r20-evidence/9530-continuous-retry.log
+.PHONY: all test-b7
+all: $(BUILD)/host/inneros-manager
+$(BUILD)/host/inneros-manager: $(COMMON) $(HOST) $(HEADERS) $(ASSETS)
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(COMMON) $(HOST) manager/web/assets.S $(HOST_LIBS) -o $@
+
+.PHONY: test-b8
+test-b8: all $(BUILD)/host/session-test
+	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/sessions.py $(BUILD)/host/inneros-manager $(BUILD)/host/session-test "$(KERNEL)"
+
+$(BUILD)/host/session-test: manager/tests/session_host.c $(filter-out manager/src/main.c,$(COMMON)) $(HOST) $(HEADERS) $(ASSETS)
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
+
+.PHONY: test-b11
+IMAGES ?= $(HOME)/inneros/InnerOS-Images
+test-b11: all $(BUILD)/host/install-test
+	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/installs.py $(BUILD)/host/inneros-manager $(BUILD)/host/install-test "$(IMAGES)"
+
+$(BUILD)/host/install-test: manager/tests/install_host.c $(filter-out manager/src/main.c,$(COMMON)) $(HOST) $(HEADERS) $(ASSETS)
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
+
+test-b7: all $(BUILD)/host/ws-test
+	python3 manager/tests/server.py $(BUILD)/host/inneros-manager
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; timeout 4 $(BUILD)/host/ws-test "$$tmp"
+	@if test -f "$(PS5WL)/common/ps5log/ps5log.c" && test -f "$(STORM)"; then \
+	    $(MAKE) $(BUILD)/host/log-test && \
+	    (tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; timeout 4 $(BUILD)/host/log-test "$$tmp" "$(STORM)"); \
+	else printf '%s\n' 'Recorded storm and upstream ps5log integration test not run (set KERNEL and PS5WL)'; fi
+
+$(BUILD)/host/ps5log.o: $(PS5WL)/common/ps5log/ps5log.c
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(filter-out -Werror,$(CFLAGS)) -c $< -o $@
+
+$(BUILD)/host/log-test: manager/tests/log_host.c manager/src/log.c manager/src/common.c $(BUILD)/host/ps5log.o
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -I$(PS5WL)/common/ps5log $^ $(HOST_LIBS) -o $@
+
+$(BUILD)/host/ws-test: manager/tests/ws_host.c $(filter-out manager/src/main.c,$(COMMON)) $(HOST) $(HEADERS) $(ASSETS)
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
+
+.PHONY: test-b12 ps5-manager ps5-bundle
+test-b12: $(BUILD)/host/bundle-test
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; $(BUILD)/host/bundle-test "$$tmp"
+
+$(BUILD)/host/bundle-test: manager/tests/bundle_host.c manager/bundle/extract.c manager/src/common.c manager/bundle/bundle.h $(HEADERS)
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -Imanager/bundle $(filter %.c,$^) $(HOST_LIBS) -o $@
+
+PS5_CC = $(PS5_PAYLOAD_SDK)/bin/prospero-clang
+PS5_DEPS ?= $(abspath $(BUILD)/ps5-deps)
+PS5_PLATFORM := manager/platform/ps5
+PS5_VENDOR := $(PS5_PLATFORM)/vendor
+PS5_CPP = -DINNEROS_PS5 -D_FILE_OFFSET_BITS=64 -I$(PS5_DEPS)/include -Ipackage \
+          -Imanager/src -Imanager/bundle -I$(PS5_PLATFORM) -I$(PS5_VENDOR) '-DMBEDTLS_CONFIG_FILE="mbed-config.h"'
+PS5_FLAGS := -std=gnu11 -O2 -pthread -ffunction-sections -fdata-sections
+PS5_LINK := -Wl,--gc-sections -lkernel_sys -lSceRandom -lSceAppInstUtil -lSceSystemService -lSceUserService
+PS5_LIBS = -L$(PS5_DEPS)/lib -lyaml -ljson-c -larchive -lz -linneros-hash
+HBLDR := $(addprefix $(PS5_VENDOR)/,hbldr.c fs.c elfldr.c pt.c)
+CONSOLE := $(PS5_PLATFORM)/console.c manager/src/common.c
+PS5_MAIN := $(PS5_PLATFORM)/platform.c $(PS5_PLATFORM)/autoload.c $(PS5_PLATFORM)/console.c
+PS5_HEADERS := $(wildcard $(PS5_PLATFORM)/*.h $(PS5_VENDOR)/*.h)
+BUNDLE_TABLE ?= $(BUILD)/ps5/resources.c
+
+ps5-manager: $(BUILD)/ps5/inneros-manager.elf $(BUILD)/ps5/close.elf
+$(BUILD)/ps5/inneros-manager.elf: $(COMMON) $(HEADERS) $(ASSETS) $(PS5_MAIN) $(PS5_HEADERS) $(HBLDR)
+	mkdir -p $(@D)
+	$(PS5_CC) $(PS5_CPP) $(PS5_FLAGS) $(filter %.c %.S,$^) $(PS5_LIBS) $(PS5_LINK) -o $@
+
+$(BUILD)/ps5/close.elf: $(PS5_PLATFORM)/close.c $(CONSOLE) $(PS5_VENDOR)/ps5log.c $(PS5_HEADERS) $(HEADERS)
+	mkdir -p $(@D)
+	$(PS5_CC) $(PS5_CPP) $(PS5_FLAGS) $(filter %.c,$^) $(PS5_LIBS) $(PS5_LINK) -o $@
+
+ps5-bundle: $(BUILD)/ps5/inneros-launcher.elf
+$(BUILD)/ps5/inneros-launcher.elf: $(BUNDLE_TABLE) manager/bundle/main.c manager/bundle/extract.c $(CONSOLE) $(HEADERS) $(PS5_HEADERS) package/link.ld manager/bundle/bundle.h
+	mkdir -p $(@D)
+	$(PS5_CC) $(PS5_CPP) $(PS5_FLAGS) $(filter %.c %.S,$^) $(PS5_LIBS) $(PS5_LINK) -Wl,-T,package/link.ld -o $@
+
+.PHONY: test-b10 ps5-probe
+test-b10: $(BUILD)/host/storage-probe
+	python3 probes/test.py $<
+
+$(BUILD)/host/storage-probe: probes/storage.c $(PS5_VENDOR)/ps5log.c $(PS5_VENDOR)/ps5log.h
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(filter-out -Werror,$(CFLAGS)) -I$(PS5_VENDOR) $(filter %.c,$^) -o $@
+
+ps5-probe: $(BUILD)/ps5/storage-probe.elf
+$(BUILD)/ps5/storage-probe.elf: probes/storage.c $(PS5_VENDOR)/ps5log.c $(PS5_VENDOR)/ps5log.h
+	mkdir -p $(@D)
+	$(PS5_CC) -D_FILE_OFFSET_BITS=64 $(PS5_FLAGS) -I$(PS5_VENDOR) $(filter %.c,$^) -lkernel_sys -o $@

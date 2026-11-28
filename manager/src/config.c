@@ -1,0 +1,352 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "inneros.h"
+#include <arpa/inet.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <yaml.h>
+
+static bool digits(const char *s)
+{
+    return *s && strspn(s, "0123456789") == strlen(s);
+}
+
+typedef struct {
+    yaml_parser_t p;
+    const char *path;
+    char *error;
+} Yaml;
+
+static void yaml_error(Yaml *y, size_t line, const char *msg)
+{
+    if (!*y->error) snprintf(y->error, IO_ERROR, "%s:%zu: %s", y->path, line + 1, msg);
+}
+
+static int next(Yaml *y, yaml_event_t *e)
+{
+    if (yaml_parser_parse(&y->p, e)) return 0;
+    yaml_error(y, y->p.problem_mark.line, y->p.problem ? y->p.problem : "invalid YAML");
+    return -1;
+}
+
+static int parse_node(Yaml *y, yaml_event_t *e, unsigned depth, json_object **out)
+{
+    size_t line = e->start_mark.line;
+    json_object *o = NULL;
+    int rc = -1;
+    if (depth > 16) goto end;
+    if (e->type == YAML_SCALAR_EVENT && !e->data.scalar.anchor && !e->data.scalar.tag) {
+        const char *s = (const char *)e->data.scalar.value;
+        if (strlen(s) != e->data.scalar.length) goto end;
+        if (e->data.scalar.style != YAML_PLAIN_SCALAR_STYLE) o = json_object_new_string(s);
+        else if (!strcmp(s, "null")) {}
+        else if (!strcmp(s, "true") || !strcmp(s, "false")) o = json_object_new_boolean(*s == 't');
+        else if (digits(s)) {
+            errno = 0;
+            intmax_t n = strtoimax(s, NULL, 10);
+            if (errno || (*s == '0' && s[1])) goto end;
+            o = json_object_new_int64(n);
+        } else o = json_object_new_string(s);
+        rc = 0;
+    } else if ((e->type == YAML_MAPPING_START_EVENT && !e->data.mapping_start.anchor && !e->data.mapping_start.tag) ||
+               (e->type == YAML_SEQUENCE_START_EVENT && !e->data.sequence_start.anchor && !e->data.sequence_start.tag)) {
+        bool map = e->type == YAML_MAPPING_START_EVENT;
+        o = map ? json_object_new_object() : json_object_new_array();
+        for (;;) {
+            yaml_event_t item;
+            if (next(y, &item)) break;
+            if (item.type == (map ? YAML_MAPPING_END_EVENT : YAML_SEQUENCE_END_EVENT)) {
+                yaml_event_delete(&item); rc = 0; break;
+            }
+            json_object *v = NULL;
+            if (map) {
+                char key[80];
+                const char *name = (const char *)item.data.scalar.value;
+                json_object *old;
+                if (item.type != YAML_SCALAR_EVENT || item.data.scalar.anchor || item.data.scalar.tag ||
+                    !item.data.scalar.length || item.data.scalar.length >= sizeof(key) ||
+                    strlen(name) != item.data.scalar.length || !strcmp(name, "<<") ||
+                    json_object_object_get_ex(o, name, &old)) {
+                    yaml_error(y, item.start_mark.line, "invalid or duplicate key");
+                    yaml_event_delete(&item); break;
+                }
+                strcpy(key, name);
+                yaml_event_delete(&item);
+                if (next(y, &item) || parse_node(y, &item, depth + 1, &v)) break;
+                json_object_object_add(o, key, v);
+            } else {
+                if (parse_node(y, &item, depth + 1, &v)) break;
+                json_object_array_add(o, v);
+            }
+        }
+    }
+end:
+    yaml_event_delete(e);
+    if (rc) { json_object_put(o); yaml_error(y, line, "invalid YAML node (tags, anchors and aliases are not supported)"); }
+    else *out = o;
+    return rc;
+}
+
+static int expect(Yaml *y, yaml_event_type_t type)
+{
+    yaml_event_t e;
+    if (next(y, &e)) return -1;
+    int rc = e.type == type ? 0 : -1;
+    if (rc) yaml_error(y, e.start_mark.line, "expected one YAML document");
+    yaml_event_delete(&e);
+    return rc;
+}
+
+json_object *yaml_parse(const char *path, char error[IO_ERROR])
+{
+    size_t n;
+    *error = 0;
+    char *s = read_small(path, 1048576, &n);
+    if (!s) { snprintf(error, IO_ERROR, "%s:1: %s", path, strerror(errno)); return NULL; }
+    Yaml y = {.path = path, .error = error};
+    json_object *o = NULL;
+    if (!yaml_parser_initialize(&y.p)) { free(s); return NULL; }
+    yaml_parser_set_input_string(&y.p, (unsigned char *)s, n);
+    yaml_event_t e;
+    if (expect(&y, YAML_STREAM_START_EVENT) || expect(&y, YAML_DOCUMENT_START_EVENT) || next(&y, &e) ||
+        parse_node(&y, &e, 0, &o) || expect(&y, YAML_DOCUMENT_END_EVENT) || expect(&y, YAML_STREAM_END_EVENT) ||
+        !json_object_is_type(o, json_type_object)) {
+        yaml_error(&y, 0, "expected a mapping"); json_object_put(o); o = NULL;
+    }
+    yaml_parser_delete(&y.p);
+    free(s);
+    return o;
+}
+
+/* JSON is a YAML flow document. Keeping one writer also prevents scalar or
+ * key injection when a UI value is written back to configuration. */
+static bool allowed(json_object *o, const char *keys, char *err, const char *section)
+{
+    if (!json_object_is_type(o, json_type_object)) { snprintf(err, IO_ERROR, "%s: expected mapping", section); return false; }
+    json_object_object_foreach(o, key, value) {
+        (void)value;
+        size_t n = strlen(key);
+        const char *p = keys;
+        while (*p) {
+            size_t k = strcspn(p, " ");
+            if (k == n && !memcmp(p, key, n)) break;
+            p += k + (p[k] == ' ');
+        }
+        if (!*p) { snprintf(err, IO_ERROR, "%s.%s: unknown key", section, key); return false; }
+    }
+    return true;
+}
+
+static bool range(json_object *o, const char *k, int64_t lo, int64_t hi)
+{
+    json_object *v = field(o, k);
+    int64_t n = json_object_get_int64(v);
+    return json_object_is_type(v, json_type_int) && n >= lo && n <= hi;
+}
+
+static bool safe_text(const char *s, size_t max, bool empty)
+{
+    if (!s || (!empty && !*s) || strlen(s) > max) return false;
+    for (; *s; ++s) if ((unsigned char)*s < 32 || *s == 127) return false;
+    return true;
+}
+
+static bool pattern(const char *s, const char *chars, size_t max)
+{
+    return s && *s && strspn(s, chars) == strlen(s) && strlen(s) <= max;
+}
+
+static bool seq(json_object *o, const char *k, size_t max, bool packages)
+{
+    json_object *a = field(o, k);
+    if (!json_object_is_type(a, json_type_array) || json_object_array_length(a) > max) return false;
+    for (size_t i = 0; i < json_object_array_length(a); ++i) {
+        json_object *v = json_object_array_get_idx(a, i);
+        if (!json_object_is_type(v, json_type_string)) return false;
+        const char *s = json_object_get_string(v);
+        if (strlen(s) != (size_t)json_object_get_string_len(v) || !safe_text(s, packages ? 256 : 16384, false)) return false;
+        if (packages && (!strchr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@", *s) ||
+            !pattern(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.+:_@=~-", 256))) return false;
+        for (size_t j = 0; j < i; ++j) if (json_object_equal(v, json_object_array_get_idx(a, j))) return false;
+    }
+    return true;
+}
+
+static bool is_null_or_string(json_object *o, const char *k, const char **s)
+{
+    json_object *v;
+    if (!json_object_object_get_ex(o, k, &v)) return false;
+    *s = string_field(o, k);
+    return !v || *s;
+}
+
+bool memory_valid(int64_t ram, int64_t vram)
+{
+    return ram >= 1 && ram <= 10 && vram >= 256 && vram <= 8192 && vram % 2 == 0 && ram * 1024 + vram <= 10752;
+}
+
+int install_validate(json_object *o, const char *root, const char *id, char error[IO_ERROR])
+{
+    const char *k = "schema", *s;
+    const char *letters = "abcdefghijklmnopqrstuvwxyz0123456789-";
+#define CHECK(key, cond) do { k = key; if (!(cond)) goto bad; } while (0)
+    if (!allowed(o, "schema id name distro hostname timezone user storage memory boot network dashboard", error, "installation")) return -1;
+    CHECK("schema", range(o, "schema", 1, 1));
+    CHECK("id", valid_id(string_field(o, "id")) && !strcmp(string_field(o, "id"), id));
+    CHECK("name", safe_text(string_field(o, "name"), 96, false));
+    s = string_field(o, "hostname");
+    CHECK("hostname", pattern(s, letters, 63) && *s != '-' && s[strlen(s)-1] != '-');
+    s = string_field(o, "timezone");
+    CHECK("timezone", pattern(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+/-", 128) && *s != '/');
+    json_object *d = field(o, "distro"), *u = field(o, "user"), *st = field(o, "storage"), *mem = field(o, "memory"),
+                *b = field(o, "boot"), *net = field(o, "network"), *dash = field(o, "dashboard");
+    if (!allowed(d, "profile release packages", error, "distro") || !allowed(u, "name admin ssh_authorized_keys", error, "user") ||
+        !allowed(st, "location dir disk_gib swap_gib", error, "storage") || !allowed(mem, "system_ram_gib vram_mib", error, "memory") ||
+        !allowed(b, "extra_cmdline root_part root_opts", error, "boot") || !allowed(net, "ssh_forward", error, "network") ||
+        !allowed(dash, "title_id", error, "dashboard")) return -1;
+    const char *profile = string_field(d, "profile");
+    CHECK("distro.profile", profile && (!strcmp(profile,"debian") || !strcmp(profile,"ubuntu") || !strcmp(profile,"kubuntu") || !strcmp(profile,"fedora") || !strcmp(profile,"bazzite")));
+    bool bz = !strcmp(profile, "bazzite");
+    CHECK("distro.release", is_null_or_string(d,"release",&s) && (!s || (!bz && pattern(s,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-",64) && strspn(s,"._-") == 0)));
+    CHECK("distro.packages", seq(d,"packages",256,true) && (!bz || !json_object_array_length(field(d,"packages"))));
+    s = string_field(u, "name");
+    CHECK("user.name", pattern(s,"abcdefghijklmnopqrstuvwxyz0123456789_-",31) && ((*s >= 'a' && *s <= 'z') || *s == '_'));
+    static const char *reserved[] = {"root","daemon","bin","sys","sync","nobody","systemd-network","sshd"};
+    for (size_t i = 0; i < sizeof(reserved)/sizeof(*reserved); ++i) CHECK("user.name", strcmp(s,reserved[i]));
+    CHECK("user.admin", json_object_is_type(field(u,"admin"),json_type_boolean));
+    CHECK("user.ssh_authorized_keys", seq(u,"ssh_authorized_keys",64,false));
+    s = string_field(st,"location");
+    CHECK("storage.location", s && !strcmp(s,"internal"));
+    char dir[PATH_MAX];
+    s = string_field(st,"dir");
+    CHECK("storage.dir", s && !path_make(dir,root,"disks/%s",id) && !strcmp(s,dir));
+    CHECK("storage.disk_gib", range(st,"disk_gib",1,INT64_MAX / IO_GIB));
+    CHECK("storage.swap_gib", range(st,"swap_gib",0,INT64_MAX / IO_GIB));
+    CHECK("memory", range(mem,"system_ram_gib",1,10) && range(mem,"vram_mib",256,8192) &&
+        memory_valid(json_object_get_int64(field(mem,"system_ram_gib")),json_object_get_int64(field(mem,"vram_mib"))));
+    CHECK("boot.extra_cmdline", safe_text(string_field(b,"extra_cmdline"),674,true));
+    CHECK("boot.root_part", range(b,"root_part",0,255));
+    CHECK("boot.root_opts", safe_text(string_field(b,"root_opts"),255,true));
+    CHECK("network.ssh_forward", json_object_is_type(field(net,"ssh_forward"),json_type_boolean));
+    CHECK("dashboard.title_id", is_null_or_string(dash,"title_id",&s) && (!s || (strlen(s)==9 && !strncmp(s,"INOS1",5) && digits(s+5))));
+#undef CHECK
+    return 0;
+bad:
+    snprintf(error, IO_ERROR, "%s: invalid or missing value", k);
+    return -1;
+}
+
+static void with_location(const char *path, const char *problem, char error[IO_ERROR])
+{
+    /* Validation uses dotted schema paths. Resolve the path in the source
+     * document so duplicate leaf names in unrelated sections are distinct. */
+    size_t n, line = 1;
+    const char *key = problem;
+    if (!strncmp(key,"installation.",13)) key += 13;
+    else if (!strncmp(key,"manager.",8)) key += 8;
+    char *s = read_small(path, 1048576, &n);
+    yaml_parser_t parser;
+    if (s && yaml_parser_initialize(&parser)) {
+        yaml_parser_set_input_string(&parser,(unsigned char *)s,n);
+        yaml_document_t doc;
+        if (yaml_parser_load(&parser,&doc)) {
+            yaml_node_t *node = yaml_document_get_root_node(&doc);
+            while (node && node->type == YAML_MAPPING_NODE) {
+                size_t len = strcspn(key,".:"), found = 0;
+                for (yaml_node_pair_t *p = node->data.mapping.pairs.start; p < node->data.mapping.pairs.top; ++p) {
+                    yaml_node_t *k = yaml_document_get_node(&doc,p->key);
+                    if (k && k->type == YAML_SCALAR_NODE && k->data.scalar.length == len &&
+                        !memcmp(k->data.scalar.value,key,len)) {
+                        line = k->start_mark.line+1;
+                        found = (size_t)p->value;
+                        break;
+                    }
+                }
+                if (!found || key[len] != '.') break;
+                node = yaml_document_get_node(&doc,(int)found);
+                key += len+1;
+            }
+            yaml_document_delete(&doc);
+        }
+        yaml_parser_delete(&parser);
+    }
+    free(s);
+    snprintf(error, IO_ERROR, "%.240s:%zu: %.230s", path,line,problem);
+}
+
+json_object *install_yaml(const char *path, const char *root, const char *id, char error[IO_ERROR])
+{
+    json_object *o = yaml_parse(path, error);
+    char problem[IO_ERROR];
+    if (o && install_validate(o, root, id, problem)) {
+        with_location(path, problem, error); json_object_put(o); return NULL;
+    }
+    return o;
+}
+
+int settings_save(const char *path, const Settings *c)
+{
+    json_object *o = json_object_new_object(), *h = json_object_new_object(), *s = json_object_new_object(),
+        *l = json_object_new_object(), *p = json_object_new_object(), *d = json_object_new_object(), *a = json_object_new_array();
+#define ADD(obj, key, type, val) json_object_object_add(obj,key,json_object_new_##type(val))
+    ADD(h,"bind",string,c->bind); ADD(h,"port",int,c->port);
+    ADD(s,"wait",boolean,c->wait); ADD(s,"wait_s",int,c->wait_s);
+    ADD(l,"ring_lines",int,IO_RING); ADD(l,"max_mib",int,c->max_mib);
+    ADD(p,"dir",string,c->sockets);
+    for (unsigned i = 0; i < c->dns_count; ++i) json_object_array_add(a,json_object_new_string(c->dns[i]));
+    json_object_object_add(d,"servers",a);
+    json_object_object_add(o,"http",h); json_object_object_add(o,"streamer",s);
+    json_object_object_add(o,"logs",l); json_object_object_add(o,"sockets",p); json_object_object_add(o,"dns",d);
+    ADD(o,"autoload_offered",boolean,c->autoload_offered); ADD(o,"open_browser",boolean,c->open_browser);
+#undef ADD
+    int rc = save_json(path,o);
+    json_object_put(o);
+    return rc;
+}
+
+int settings_load(const char *path, Settings *c, char error[IO_ERROR])
+{
+    json_object *o = yaml_parse(path,error);
+    if (!o) return -1;
+    json_object *h = field(o,"http"), *s = field(o,"streamer"), *l = field(o,"logs"), *p = field(o,"sockets"),
+                *d = field(o,"dns"), *a = field(d,"servers");
+    const char *bind = string_field(h,"bind"), *sock = string_field(p,"dir");
+    char problem[IO_ERROR];
+    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser",problem,"manager") ||
+        !allowed(h,"bind port",problem,"http") || !allowed(s,"wait wait_s",problem,"streamer") ||
+        !allowed(l,"ring_lines max_mib",problem,"logs") || !allowed(p,"dir",problem,"sockets") ||
+        !allowed(d,"servers",problem,"dns")) goto bad;
+#define CHECK(key, cond) do { if (!(cond)) { snprintf(problem,IO_ERROR,"%s: invalid or missing value",key); goto bad; } } while (0)
+    CHECK("http.bind",bind && (!strcmp(bind,"127.0.0.1") || !strcmp(bind,"0.0.0.0")));
+    CHECK("http.port",range(h,"port",1,65535));
+    CHECK("streamer.wait",json_object_is_type(field(s,"wait"),json_type_boolean));
+    CHECK("streamer.wait_s",range(s,"wait_s",0,120));
+    CHECK("logs.ring_lines",range(l,"ring_lines",IO_RING,IO_RING));
+    CHECK("logs.max_mib",range(l,"max_mib",1,1024));
+    CHECK("sockets.dir",safe_text(sock,sizeof(((struct sockaddr_un *)0)->sun_path)-20,false) && *sock == '/' && !strstr(sock,"/../"));
+    CHECK("autoload_offered",json_object_is_type(field(o,"autoload_offered"),json_type_boolean));
+    CHECK("open_browser",json_object_is_type(field(o,"open_browser"),json_type_boolean));
+    CHECK("dns.servers",json_object_is_type(a,json_type_array) && json_object_array_length(a) >= 1 && json_object_array_length(a) <= 8);
+    c->dns_count = json_object_array_length(a);
+    for (unsigned i = 0; i < c->dns_count; ++i) {
+        json_object *v = json_object_array_get_idx(a,i);
+        const char *addr = json_object_is_type(v,json_type_string) ? json_object_get_string(v) : NULL;
+        unsigned char ip[16];
+        CHECK("dns.servers",addr && (inet_pton(AF_INET,addr,ip) == 1 || inet_pton(AF_INET6,addr,ip) == 1));
+        strcpy(c->dns[i],addr);
+    }
+#undef CHECK
+    strcpy(c->bind,bind); strcpy(c->sockets,sock);
+    c->port = json_object_get_int(field(h,"port")); c->max_mib = json_object_get_int(field(l,"max_mib"));
+    c->wait_s = json_object_get_int(field(s,"wait_s")); c->wait = json_object_get_boolean(field(s,"wait"));
+    c->autoload_offered = json_object_get_boolean(field(o,"autoload_offered")); c->open_browser = json_object_get_boolean(field(o,"open_browser"));
+    json_object_put(o);
+    return 0;
+bad:
+    with_location(path,problem,error);
+    json_object_put(o);
+    return -1;
+}

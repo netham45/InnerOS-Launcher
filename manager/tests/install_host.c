@@ -1,0 +1,28 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "installs.h"
+#include <assert.h>
+#include <string.h>
+
+int main(int argc, char **argv)
+{
+    assert(memory_valid(5,4096) && memory_valid(6,4608) && memory_valid(10,512));
+    assert(!memory_valid(6,4610) && !memory_valid(11,0) && !memory_valid(0,4096) && !memory_valid(5,4095));
+    assert(argc == 4);
+    if (!strcmp(argv[1],"hash")) {
+        char out[128]; assert(!sha512crypt(argv[2],argv[3],out)); puts(out); return 0;
+    }
+    assert(!strcmp(argv[1],"result"));
+    char error[IO_ERROR];
+    json_object *c = json_file(argv[2]), *s = json_object_new_object();
+    assert(c);
+    int rc = provision_result(c,s,error);
+    const char *state = string_field(s,"state");
+    assert(state && !strcmp(state,argv[3]));
+    if (!rc && ostree_boot(field(s,"boot"))) {
+        char recipe[2048], args[256];
+        assert(ostree_recipe(field(s,"boot"),recipe,sizeof(recipe),args) > 0);
+        puts(args); fputs(recipe,stdout);
+    }
+    json_object_put(c); json_object_put(s);
+    return 0;
+}

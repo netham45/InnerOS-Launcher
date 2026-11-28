@@ -1,0 +1,42 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef PS5WL_PS5LOG_H
+#define PS5WL_PS5LOG_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+/*
+ * One server per process; lifetime ends at process exit. port == 0 requests
+ * an ephemeral OS-selected port. Listens on INADDR_ANY, retains 256 lines of
+ * up to 1024 bytes and serves up to 16 clients. Slow clients overtaken by ring
+ * wrap disconnect; logging never waits on network clients. Returns 0, or -1
+ * with errno.
+ */
+int ps5log_init(const char *name, uint16_t port);
+/* Diagnostic installers may wait for a TCP subscriber before dangerous
+ * startup steps. Returns 0 once a client is accepted, or -1/ETIMEDOUT. */
+int ps5log_wait_client(unsigned timeout_ms);
+/*
+ * Thread safe, mirrors to stderr. Formats up to 4095 message bytes; every
+ * physical line gets a monotonic-ms/name prefix. Oversized lines split across
+ * ring entries. Before-init calls retain backlog under the default "ps5wl".
+ */
+void ps5log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/* Keep the process alive for ms, allowing late clients to pull its backlog. */
+void ps5log_flush_wait(int ms);
+/* Fatal-path best effort: no locks, allocation or formatting; connected sockets
+ * are nonblocking. May be called from a signal handler. Mirrors to stderr. */
+void ps5log_emergency_write(const char *message, size_t length);
+
+/* Sinks that see every emitted line (called with the logger lock held: they must not block) and every fatal-path write (signal handler: async-signal-safe
+ * only).  The persistent flight recorder (flight.h) installs them; NULL = none. */
+void ps5log_set_sinks(void (*line_sink)(const char *line, size_t length), void (*fatal_sink)(const char *message, size_t length));
+
+/* Make descriptor 2 an in-process, non-blocking pipe that a detached thread drains and discards, counting what it saw: nothing in this
+ * process can block on, or pour into, whatever descriptor 2 was (on the console nothing reads it; Mesa/RADV and the stderr mirror of
+ * ps5log() write there).  A writer that finds the pipe full loses its bytes instead of waiting.  `was` (may be NULL) receives one word
+ * describing the old descriptor 2 ("char rdev=0x..", "socket", "fifo", "file", "closed", ...).  0, or -1 with errno (fd 2 unchanged). */
+int ps5log_drain_stderr(char *was, size_t was_size);
+/* What the drain discarded so far: bytes, newline-terminated lines, and the latest complete line (NUL-terminated, cut to last_size - 1). */
+void ps5log_stderr_stats(uint64_t *bytes, uint64_t *lines, char *last, size_t last_size);
+#endif

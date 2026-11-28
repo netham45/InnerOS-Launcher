@@ -1,0 +1,132 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "session.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <regex.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+int loader_request(const char *blob, const char *config)
+{
+    unsigned char b[128];
+    int fd = open(blob,O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    int rc = fd_read(fd,b,sizeof(b));
+    close(fd);
+    if (rc) return -1;
+    if (memcmp(b,"PS5BLB1",8) || memcmp(b+8,"\1\0\1\0\200\0\0\0",8)) { errno = EINVAL; return -1; }
+    char line[] = "mode=core stage=2 prepare=1 digest=0000000000000000000000000000000000000000000000000000000000000000\n";
+    size_t offset = (size_t)(strstr(line,"digest=")-line)+7;
+    const char *hex = "0123456789abcdef";
+    for (size_t i = 0; i < 32; ++i) {
+        line[offset+2*i] = hex[b[96+i] >> 4]; line[offset+2*i+1] = hex[b[96+i] & 15];
+    }
+    return atomic_write(config,line,sizeof(line)-1,0600);
+}
+
+static int durable(int fd, const char *s)
+{
+    char stamp[40];
+    uint64_t now = epoch_ms();
+    int n = snprintf(stamp,sizeof(stamp),"%llu.%03u ",(unsigned long long)(now/1000),(unsigned)(now%1000));
+    return fd_write(fd,stamp,(size_t)n) || fd_write(fd,s,strlen(s)) || fd_write(fd,"\n",1) || fsync(fd) ? -1 : 0;
+}
+
+static bool data_line(const char *s)
+{
+    static const char *const names[] = {"ring","ring-header","ring0","ring0-header","klog-pre","klog-post","sys-buf"};
+    size_t n = strcspn(s," ");
+    bool found = false;
+    for (size_t i = 0; i < sizeof(names)/sizeof(*names); ++i)
+        if (strlen(names[i]) == n && !memcmp(s,names[i],n)) { found = true; break; }
+    if (!found) return false;
+    s += n;
+    const char hex[] = "0123456789abcdef";
+    if (strncmp(s," off=",5) || strspn(s+5,hex) != 16 || strncmp(s+21," len=",5) || strspn(s+26,hex) != 4 || s[30] != ' ') return false;
+    unsigned long bytes = strtoul(s+26,NULL,16);
+    return bytes <= 4096 && strlen(s+31) == 2*bytes && strspn(s+31,hex) == 2*bytes;
+}
+
+static bool result_line(const char *s, AckResult *out)
+{
+    const char *prefix = "PHASE3_RESULT status=";
+    if (strncmp(s,prefix,strlen(prefix))) return false;
+    s += strlen(prefix);
+    const char *digit = s+(*s=='-');
+    if (*digit<'0' || *digit>'9') return false;
+    char *end;
+    errno = 0;
+    long status = strtol(s,&end,10);
+    if (errno || status < INT_MIN || status > INT_MAX || strncmp(end," pid=",5)) return false;
+    s = end+5;
+    if (*s < '0' || *s > '9') return false;
+    long pid = strtol(s,&end,10);
+    if (errno || pid <= 0 || pid > INT_MAX || (*end && *end != ' ')) return false;
+    *out = (AckResult){.pid = (pid_t)pid,.status = (int)status};
+    return true;
+}
+
+int loader_collect(Ring *ring,unsigned port,const char *log,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR])
+{
+    *out = (AckResult){0};
+    const char *problem = "Could not create the loader log";
+    int result = -1, fd = -1, file = open(log,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,0600);
+    regex_t marker;
+    bool compiled = false;
+    if (file < 0 || fsync(file) || sync_parent(log)) goto done;
+    if (regcomp(&marker,"^PHASE3_ACK [A-Za-z0-9_-]+ a=[0-9a-f]{16} b=[0-9a-f]{16}$",REG_EXTENDED | REG_NOSUB)) goto done;
+    compiled = true;
+    uint64_t limit = mono_ms()+connect_ms;
+    problem = "Could not connect to the resident loader";
+    do {
+        fd = loop_connect(port,100);
+        if (fd >= 0) break;
+        poll(NULL,0,50);
+    } while (mono_ms() < limit);
+    if (fd < 0) goto done;
+    problem = "Could not sync the loader log";
+    if (durable(file,"CONNECTED")) goto done;
+    struct timeval timeout = {.tv_sec = 2};
+    setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
+    limit = mono_ms()+silence_ms;
+    char b[8300];
+    size_t used = 0;
+    for (;;) {
+        uint64_t now = mono_ms();
+        struct pollfd p = {fd,POLLIN,0};
+        problem = "Loader silence timeout";
+        if (now >= limit || poll(&p,1,(int)(limit-now)) <= 0) goto done;
+        ssize_t n = read(fd,b+used,sizeof(b)-used-1);
+        problem = "Loader ended before reporting a result";
+        if (n <= 0) goto done;
+        used += (size_t)n;
+        char *start = b, *end;
+        while ((end = memchr(start,'\n',used-(size_t)(start-b)))) {
+            *end = 0;
+            bool terminal = result_line(start,out);
+            bool regular = !terminal && !regexec(&marker,start,0,NULL,0);
+            bool raw = !terminal && !regular && !strncmp(start,"PHASE3_ACK ",11) && data_line(start+11);
+            problem = "Malformed acknowledgment from the loader";
+            if (strlen(start) != (size_t)(end-start) || (!terminal && !regular && !raw)) goto done;
+            problem = "Could not sync the loader log";
+            if (durable(file,start)) goto done;
+            if (!raw && ring) log_line(ring,"loader",terminal && out->status ? "error" : "info",start);
+            if (terminal) { result = 0; goto done; }
+            problem = "Could not acknowledge the loader marker";
+            if (fd_write(fd,"K",1)) goto done;
+            limit = mono_ms()+silence_ms;
+            start = end+1;
+        }
+        if (start != b) { used -= (size_t)(start-b); memmove(b,start,used); }
+        if (used == sizeof(b)-1) { problem = "Oversize acknowledgment from the loader"; goto done; }
+    }
+done:
+    if (fd >= 0) close(fd);
+    if (file >= 0) { if (result) durable(file,problem); close(file); }
+    if (compiled) regfree(&marker);
+    if (result) snprintf(error,IO_ERROR,"%s",problem);
+    return result;
+}

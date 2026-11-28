@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+:root { color-scheme: dark; font: 18px system-ui,sans-serif; }
+body { max-width: 64rem; margin: auto; padding: 1rem; background: #111822; color: #eef4fc; }
+section { padding: 1rem; margin-bottom: 1rem; background: #1e2a38; border-radius: .5rem; }
+h2 { margin-top: 0; }
+label { display: block; margin: .4rem 0; }
+button, input, select { font: inherit; }
+button, a { margin: .25rem; }
+button:focus, input:focus, a:focus, select:focus { outline: 3px solid #86e1fc; }
+pre { height: 18rem; overflow: auto; white-space: pre-wrap; }
+code { overflow-wrap: anywhere; }
+#error { color: #ffb69e; }
