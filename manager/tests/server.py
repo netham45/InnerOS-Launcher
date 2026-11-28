@@ -76,6 +76,7 @@ if __name__ == '__main__':
             s.bind((local, 0)); port = s.getsockname()[1]
         cfg = root/'manager.yaml'
         good = json.dumps(config(root, port), indent=2)
+        startup = root/'run'/'manager-startup.log'
         for bad, expected in [(good.replace('"bind"', '"unknown"'), 'unknown key'),
                               (good.replace('"max_mib": 1', '"max_mib": 1, "max_mib": 2'), 'duplicate key'),
                               (good.replace('"max_mib": 1', '"max_mib": "1"'), 'logs.max_mib'),
@@ -84,7 +85,20 @@ if __name__ == '__main__':
             cfg.write_text(bad)
             p = subprocess.run([exe,'--root',tmp],capture_output=True,timeout=2)
             assert p.returncode == 1 and f'{cfg}:'.encode() in p.stderr and expected.encode() in p.stderr, p.stderr
+            report = startup.read_text().splitlines()
+            assert report[-2] == 'Loading settings' and report[-1].startswith('Load settings: ')
+            assert expected in report[-1], report
         cfg.write_text(good)
+        with socket.socket() as occupied:
+            occupied.bind((local, port))
+            occupied.listen()
+            p = subprocess.run([exe,'--root',tmp],capture_output=True,timeout=2)
+            assert p.returncode == 1 and startup.read_text().splitlines()[-1].startswith('Bind manager: errno=')
+            assert not (root/'token').exists()
+        (root/'token').write_text('not a valid token')
+        p = subprocess.run([exe,'--root',tmp],capture_output=True,timeout=2)
+        assert p.returncode == 1 and startup.read_text().splitlines()[-1].startswith('Load access token: errno=')
+        (root/'token').unlink()
         proc = subprocess.Popen([exe,'--root',tmp],stderr=subprocess.PIPE)
         try:
             wait_port(port,proc)
@@ -92,6 +106,7 @@ if __name__ == '__main__':
             post = lambda addr, path, b, **h: request(addr,port,path,'POST',b,**h)
             csrf = {'X-InnerOS':'1'}
             assert get(local,'/api/settings')[0] == 200
+            assert startup.read_text().splitlines()[-1] == 'HTTP ready'
             assert get(local,'/api/settings',Host='evil.example')[0] == 403
             assert get(lan,'/api/settings')[0] == 401
             assert get(lan,'/')[0] == 200

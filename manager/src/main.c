@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "session.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +12,36 @@
 #include <ps5/klog.h>
 #include <sys/syscall.h>
 #endif
+
+static void startup_note(int fd, const char *stage, const char *detail)
+{
+    int saved = errno;
+    char line[IO_ERROR+96];
+    int n = snprintf(line,sizeof(line),"%s%s%s\n",stage,detail ? ": " : "",detail ? detail : "");
+    if (n>0 && (size_t)n<sizeof(line)) {
+        if (fd>=0) (void)fd_write(fd,line,(size_t)n);
+#ifdef INNEROS_PS5
+        klog_printf("InnerOS manager: %s",line);
+#endif
+    }
+    errno = saved;
+}
+
+static int startup_failed(int fd, const char *stage, const char *detail)
+{
+    char reason[128];
+    if (!detail || !*detail) {
+        int error = errno;
+        snprintf(reason,sizeof(reason),"errno=%d (%s)",error,strerror(error));
+        detail = reason;
+    }
+    startup_note(fd,stage,detail);
+    if (fd>=0) close(fd);
+#ifndef INNEROS_PS5
+    fprintf(stderr,"%s: %s\n",stage,detail);
+#endif
+    return 1;
+}
 
 int main(int argc, char **argv)
 {
@@ -31,33 +62,49 @@ int main(int argc, char **argv)
 #endif
     if (*root != '/' || strlen(root) > 256 || strpbrk(root,"\r\n:|")) return 2;
     strcpy(m.root,root);
+    signal(SIGPIPE,SIG_IGN);
+    char startup_path[PATH_MAX];
+    if (path_make(startup_path,root,"run") || mkdirs(startup_path,0700) ||
+        path_make(startup_path,root,"run/manager-startup.log")) return startup_failed(-1,"Startup log path",NULL);
+    int startup = open(startup_path,O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC,0600);
+    startup_note(startup,"Preparing directories",NULL);
     const char *dirs[] = {"configs","state","run/sock","disks","logs","core","bin","native/cache","native/pulse","native/log","installer"};
     for (size_t i = 0; i < sizeof(dirs)/sizeof(*dirs); ++i) {
         char path[PATH_MAX];
-        if (path_make(path,root,"%s",dirs[i]) || mkdirs(path,0700)) { perror("InnerOS directory"); return 1; }
+        if (path_make(path,root,"%s",dirs[i]) || mkdirs(path,0700)) return startup_failed(startup,"InnerOS directory",NULL);
     }
     char settings[PATH_MAX], error[IO_ERROR];
-    if (path_make(settings,root,"manager.yaml")) return 1;
+    if (path_make(settings,root,"manager.yaml")) return startup_failed(startup,"Settings path",NULL);
     struct stat st;
     bool first = lstat(settings,&st) && errno == ENOENT;
     if (first) {
+        startup_note(startup,"Writing default settings",NULL);
         m.cfg = (Settings){.bind = "127.0.0.1",.port = IO_PORT,.wait_s = 10,.max_mib = 16,
             .dns_count = 3,.dns = {"1.1.1.1","8.8.8.8","9.9.9.9"},.open_browser = true};
-        if (path_make(m.cfg.sockets,root,"run/sock") || settings_save(settings,&m.cfg)) { perror("manager.yaml"); return 1; }
+        if (path_make(m.cfg.sockets,root,"run/sock") || settings_save(settings,&m.cfg)) return startup_failed(startup,"Write settings",NULL);
     }
-    if (settings_load(settings,&m.cfg,error)) { fprintf(stderr,"%s\n",error); return 1; }
+    startup_note(startup,"Loading settings",NULL);
+    if (settings_load(settings,&m.cfg,error)) return startup_failed(startup,"Load settings",error);
 #ifdef INNEROS_PS5
-    if (m.cfg.port != IO_PORT) { fprintf(stderr,"manager.yaml: http.port must remain %d on the PS5\n",IO_PORT); return 1; }
+    if (m.cfg.port != IO_PORT) return startup_failed(startup,"Load settings","http.port does not match the PS5 manager port");
 #endif
-    signal(SIGPIPE,SIG_IGN);
+    startup_note(startup,"Binding HTTP listener",NULL);
     int fd = http_listen(m.cfg.bind,m.cfg.port);
-    if (fd < 0) { perror("manager bind"); return 1; }
-    if (token_load(&m) || mkdirs(m.cfg.sockets,0700) || !(m.ring = ring_create(root,m.cfg.max_mib))) {
-        perror("manager setup"); close(fd); return 1;
-    }
+    if (fd < 0) return startup_failed(startup,"Bind manager",NULL);
+    startup_note(startup,"Loading access token",NULL);
+    if (token_load(&m)) return startup_failed(startup,"Load access token",NULL);
+    startup_note(startup,"Preparing sockets and log ring",NULL);
+    if (mkdirs(m.cfg.sockets,0700) || !(m.ring = ring_create(root,m.cfg.max_mib)))
+        return startup_failed(startup,"Initialize sockets or log ring",NULL);
     log_serve(&m);
     log_line(m.ring,"manager","info","InnerOS manager listening");
-    if (platform_init(&m,first)) { log_line(m.ring,"manager","error","Platform initialization failed"); close(fd); return 1; }
+    startup_note(startup,"Initializing platform",NULL);
+    if (platform_init(&m,first)) {
+        log_line(m.ring,"manager","error","Platform initialization failed");
+        return startup_failed(startup,"Initialize platform","See manager.log for the platform error");
+    }
+    startup_note(startup,"HTTP ready",NULL);
+    if (startup>=0) close(startup);
     int rc = http_serve(&m,fd);
     close(fd);
     pthread_mutex_lock(&m.lock);

@@ -108,7 +108,11 @@ json_object *yaml_parse(const char *path, char error[IO_ERROR])
     if (!s) { snprintf(error, IO_ERROR, "%s:1: %s", path, strerror(errno)); return NULL; }
     Yaml y = {.path = path, .error = error};
     json_object *o = NULL;
-    if (!yaml_parser_initialize(&y.p)) { free(s); return NULL; }
+    if (!yaml_parser_initialize(&y.p)) {
+        yaml_error(&y,0,"could not initialize the YAML parser");
+        free(s);
+        return NULL;
+    }
     yaml_parser_set_input_string(&y.p, (unsigned char *)s, n);
     yaml_event_t e;
     if (expect(&y, YAML_STREAM_START_EVENT) || expect(&y, YAML_DOCUMENT_START_EVENT) || next(&y, &e) ||
