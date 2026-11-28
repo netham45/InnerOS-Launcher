@@ -21,8 +21,7 @@ def lan_addr():
 def config(root, port):
     return dict(http=dict(bind='0.0.0.0', port=port), streamer=dict(wait=False, wait_s=2),
                 logs=dict(ring_lines=1000, max_mib=1), sockets=dict(dir=str(root/'run/sock')),
-                dns=dict(servers=['1.1.1.1', '2606:4700:4700::1111']), autoload_offered=False,
-                open_browser=False)
+                dns=dict(servers=['1.1.1.1', '2606:4700:4700::1111']), autoload_offered=False)
 
 
 def wait_port(port, proc):
@@ -103,6 +102,11 @@ if __name__ == '__main__':
             assert p.returncode == 1 and startup.read_text().splitlines()[-1].startswith('Load access token: errno=')
         old_token = 'deadbeef'*8
         (root/'token').write_text(old_token)
+        cfg.write_text(json.dumps(dict(config(root,port), open_browser=False)))
+        assets = root/'assets'
+        assets.mkdir()
+        image = (Path(__file__).resolve().parents[2]/'assets/tiles/ps5/inneros.png').read_bytes()
+        (assets/'inneros.png').write_bytes(image)
         proc = subprocess.Popen([exe,'--root',tmp],stderr=subprocess.PIPE)
         try:
             wait_port(port,proc)
@@ -112,14 +116,22 @@ if __name__ == '__main__':
             status, _, body = get(local,'/api/settings')
             settings = json.loads(body)
             assert status == 200 and settings['can_rotate_token']
+            assert 'open_browser' not in settings and 'open_browser' not in json.loads(cfg.read_text())
+            assert post(local,'/api/settings',{'bind':'0.0.0.0','wait':False},**csrf)[0] == 204
+            assert 'open_browser' not in json.loads(cfg.read_text())
+            assert json.loads(get(local,'/api/status')[2])['phase'] == 'idle'
             assert startup.read_text().splitlines()[-1] == 'HTTP ready'
             assert get(local,'/api/settings',Host='evil.example')[0] == 403
             assert get(lan,'/api/settings')[0] == 401
             status, _, html = get(lan,'/')
             assert status == 200
-            for fragment in (b'id="installations-title"', b'data-panel="settings-panel"',
-                             b'id="access-code"', b'maxlength="8"', b'Wait for a log viewer'):
+            for fragment in (b'id="installations-title"', b'data-panel="settings-panel"', b'id="autoload-setting"',
+                             b'id="access-code"', b'maxlength="8"', b'Wait for a log viewer', b'id="run-steps"'):
                 assert fragment in html, fragment
+            assert b'open_browser' not in html and b'Linux on your PS5' not in html
+            status, headers, body = get(lan,'/assets/inneros.png')
+            assert status == 200 and headers['Content-Type'] == 'image/png' and body == image
+            assert get(lan,'/assets/../token.png')[0] == 404
             token = (root/'token').read_text()
             assert re.fullmatch(r'[2-9A-HJ-NP-Z]{8}',token) and settings['token'] == token
             wrong = [value for value in ('AAAAAAAA', 'BBBBBBBB', 'CCCCCCCC') if value != token]

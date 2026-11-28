@@ -83,20 +83,18 @@ static void settings(Manager *m, Http *r, const char *action)
     json_object *o = http_json(r);
     if (!o) { api_error(r,400,"Expected settings object"); return; }
     const char *bind = string_field(o,"bind");
-    json_object *wait = field(o,"wait"), *browser = field(o,"open_browser");
-    if (!bind || (strcmp(bind,"127.0.0.1") && strcmp(bind,"0.0.0.0")) ||
-        !json_object_is_type(wait,json_type_boolean) || !json_object_is_type(browser,json_type_boolean)) {
+    json_object *wait = field(o,"wait");
+    if (!bind || (strcmp(bind,"127.0.0.1") && strcmp(bind,"0.0.0.0")) || !json_object_is_type(wait,json_type_boolean)) {
         api_error(r,400,"Invalid settings"); json_object_put(o); return;
     }
     pthread_mutex_lock(&m->lock);
     Settings cfg = m->cfg;
     strcpy(cfg.bind,bind);
-    cfg.wait = json_object_get_boolean(wait); cfg.open_browser = json_object_get_boolean(browser);
+    cfg.wait = json_object_get_boolean(wait);
     int rc = settings_save(path,&cfg);
     if (!rc) {
         strcpy(m->cfg.bind,cfg.bind);
         m->cfg.wait = cfg.wait;
-        m->cfg.open_browser = cfg.open_browser;
     }
     pthread_mutex_unlock(&m->lock);
     json_object_put(o);
@@ -130,6 +128,8 @@ void api_dispatch(Manager *m, Http *r)
         json_object_object_add(o,"restart_required",json_object_new_boolean(m->poisoned));
         json_object_object_add(o,"active",json_object_new_string(m->active));
         json_object_object_add(o,"pid",json_object_new_int(m->compositor));
+        static const char *const phases[] = {"idle","linux","frontend","ready"};
+        json_object_object_add(o,"phase",json_object_new_string(phases[m->phase]));
         json_object_object_add(o,"message",json_object_new_string(m->message));
         pthread_mutex_unlock(&m->lock);
         api_json(r,200,o); return;

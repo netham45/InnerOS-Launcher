@@ -304,7 +304,7 @@ int settings_save(const char *path, const Settings *c)
     json_object_object_add(d,"servers",a);
     json_object_object_add(o,"http",h); json_object_object_add(o,"streamer",s);
     json_object_object_add(o,"logs",l); json_object_object_add(o,"sockets",p); json_object_object_add(o,"dns",d);
-    ADD(o,"autoload_offered",boolean,c->autoload_offered); ADD(o,"open_browser",boolean,c->open_browser);
+    ADD(o,"autoload_offered",boolean,c->autoload_offered);
 #undef ADD
     int rc = save_json(path,o);
     json_object_put(o);
@@ -332,7 +332,9 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     CHECK("logs.max_mib",range(l,"max_mib",1,1024));
     CHECK("sockets.dir",safe_text(sock,sizeof(((struct sockaddr_un *)0)->sun_path)-20,false) && *sock == '/' && !strstr(sock,"/../"));
     CHECK("autoload_offered",json_object_is_type(field(o,"autoload_offered"),json_type_boolean));
-    CHECK("open_browser",json_object_is_type(field(o,"open_browser"),json_type_boolean));
+    json_object *legacy;
+    bool migrate = json_object_object_get_ex(o,"open_browser",&legacy);
+    CHECK("open_browser",!migrate || json_object_is_type(legacy,json_type_boolean));
     CHECK("dns.servers",json_object_is_type(a,json_type_array) && json_object_array_length(a) >= 1 && json_object_array_length(a) <= 8);
     c->dns_count = json_object_array_length(a);
     for (unsigned i = 0; i < c->dns_count; ++i) {
@@ -346,8 +348,13 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     strcpy(c->bind,bind); strcpy(c->sockets,sock);
     c->port = json_object_get_int(field(h,"port")); c->max_mib = json_object_get_int(field(l,"max_mib"));
     c->wait_s = json_object_get_int(field(s,"wait_s")); c->wait = json_object_get_boolean(field(s,"wait"));
-    c->autoload_offered = json_object_get_boolean(field(o,"autoload_offered")); c->open_browser = json_object_get_boolean(field(o,"open_browser"));
+    c->autoload_offered = json_object_get_boolean(field(o,"autoload_offered"));
     json_object_put(o);
+    if (migrate && settings_save(path,c)) {
+        snprintf(problem,sizeof(problem),"Could not remove obsolete open_browser setting: %s",strerror(errno));
+        with_location(path,problem,error);
+        return -1;
+    }
     return 0;
 bad:
     with_location(path,problem,error);

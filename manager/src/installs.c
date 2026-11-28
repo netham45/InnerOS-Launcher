@@ -150,16 +150,10 @@ end:
     return rc;
 }
 
-static int edit(Manager *m, const char *id, json_object *cfg, json_object *form, const char *yaml, char error[IO_ERROR])
+static int save_install_edit(json_object *cfg, uint64_t old_disk, uint64_t old_swap, const char *yaml, char error[IO_ERROR])
 {
-    const char *dir = string_field(field(cfg,"storage"),"dir");
     json_object *storage = field(cfg,"storage");
-    uint64_t old_disk = json_object_get_int64(field(storage,"disk_gib")), old_swap = json_object_get_int64(field(storage,"swap_gib"));
-    add(cfg,"name",form,"name");
-    add(storage,"disk_gib",form,"disk_gib"); add(storage,"swap_gib",form,"swap_gib");
-    add(field(cfg,"memory"),"system_ram_gib",form,"system_ram_gib"); add(field(cfg,"memory"),"vram_mib",form,"vram_mib");
-    add(field(cfg,"boot"),"extra_cmdline",form,"extra_cmdline"); add(field(cfg,"network"),"ssh_forward",form,"ssh_forward");
-    if (install_validate(cfg,m->root,id,error)) return -1;
+    const char *dir = string_field(storage,"dir");
     uint64_t disk = json_object_get_int64(field(storage,"disk_gib")), swap = json_object_get_int64(field(storage,"swap_gib"));
     if (disk < old_disk) { snprintf(error,IO_ERROR,"Disk shrink is not supported"); return -1; }
     char root[PATH_MAX], target[PATH_MAX], stage[PATH_MAX], backup[PATH_MAX];
@@ -171,6 +165,7 @@ static int edit(Manager *m, const char *id, json_object *cfg, json_object *form,
         made = true;
     }
     if (disk != old_disk) {
+        if ((disk-old_disk)*IO_GIB > available(dir)) { errno = ENOSPC; goto fail; }
         fd = open(root,O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
         if (fd < 0 || ftruncate(fd,(off_t)(disk*IO_GIB))) goto fail;
         resized = true;
@@ -193,6 +188,43 @@ fail:;
     if (made && unlink(stage) && errno == ENOENT) unlink(target);
     if (backed) rename(backup,target);
     snprintf(error,IO_ERROR,"Could not update images: %s",strerror(err)); return -1;
+}
+
+static int edit(Manager *m, const char *id, json_object *cfg, json_object *form, const char *yaml, char error[IO_ERROR])
+{
+    json_object *storage = field(cfg,"storage"), *disk;
+    uint64_t old_disk = json_object_get_int64(field(storage,"disk_gib")), old_swap = json_object_get_int64(field(storage,"swap_gib"));
+    if (json_object_object_get_ex(form,"disk_gib",&disk)) {
+        snprintf(error,IO_ERROR,"Use Grow to change the disk size"); return -1;
+    }
+    add(cfg,"name",form,"name"); add(storage,"swap_gib",form,"swap_gib");
+    add(field(cfg,"memory"),"system_ram_gib",form,"system_ram_gib"); add(field(cfg,"memory"),"vram_mib",form,"vram_mib");
+    add(field(cfg,"boot"),"extra_cmdline",form,"extra_cmdline"); add(field(cfg,"network"),"ssh_forward",form,"ssh_forward");
+    if (install_validate(cfg,m->root,id,error)) return -1;
+    return save_install_edit(cfg,old_disk,old_swap,yaml,error);
+}
+
+static uint64_t grow_limit(json_object *storage)
+{
+    uint64_t remaining = INT64_MAX / IO_GIB - json_object_get_int64(field(storage,"disk_gib"));
+    uint64_t free_gib = available(string_field(storage,"dir")) / IO_GIB;
+    return free_gib < remaining ? free_gib : remaining;
+}
+
+static int grow(json_object *cfg, json_object *form, const char *yaml, char error[IO_ERROR])
+{
+    json_object *amount = field(form,"add_gib"), *storage = field(cfg,"storage");
+    int64_t add_gib = json_object_get_int64(amount);
+    if (!json_object_is_type(amount,json_type_int) || add_gib < 1) {
+        snprintf(error,IO_ERROR,"Enter a positive whole number of GiB"); return -1;
+    }
+    uint64_t limit = grow_limit(storage);
+    if ((uint64_t)add_gib > limit) {
+        snprintf(error,IO_ERROR,"Not enough free space to grow the disk (maximum %" PRIu64 " GiB)",limit); return -1;
+    }
+    uint64_t old_disk = json_object_get_int64(field(storage,"disk_gib")), old_swap = json_object_get_int64(field(storage,"swap_gib"));
+    json_object_object_add(storage,"disk_gib",json_object_new_int64(old_disk+add_gib));
+    return save_install_edit(cfg,old_disk,old_swap,yaml,error);
 }
 
 static int dashboard(Manager *m, const char *id, json_object *c, const char *yaml, char error[IO_ERROR])
@@ -261,7 +293,21 @@ bool install_api(Manager *m, Http *r)
         memcpy(id,p,n); id[n] = 0;
         if (!valid_id(id)) { api_error(r,400,"Invalid installation ID"); return true; }
         p += n+1;
-        if (!(get && !strcmp(p,"export")) && !(post && (!strcmp(p,"edit") || !strcmp(p,"delete") || !strcmp(p,"dashboard")))) return false;
+        if (get && !strcmp(p,"grow")) {
+            char yaml[PATH_MAX]; path_make(yaml,m->root,"configs/%s.yaml",id);
+            json_object *c = install_yaml(yaml,m->root,id,error);
+            if (!c) api_error(r,409,error);
+            else {
+                json_object *storage = field(c,"storage"), *o = json_object_new_object();
+                json_object_object_add(o,"disk_gib",json_object_get(field(storage,"disk_gib")));
+                json_object_object_add(o,"max_add_gib",json_object_new_int64(grow_limit(storage)));
+                api_json(r,200,o);
+                json_object_put(c);
+            }
+            return true;
+        }
+        if (!(get && !strcmp(p,"export")) && !(post && (!strcmp(p,"edit") || !strcmp(p,"grow") ||
+            !strcmp(p,"delete") || !strcmp(p,"dashboard")))) return false;
     }
     if (operation_reserve(m,id,error)) { api_error(r,409,error); return true; }
     if (importing) {
@@ -274,9 +320,9 @@ bool install_api(Manager *m, Http *r)
         char yaml[PATH_MAX], path[PATH_MAX]; path_make(yaml,m->root,"configs/%s.yaml",id);
         json_object *c = install_yaml(yaml,m->root,id,error);
         int rc = -1;
-        if (c && !strcmp(p,"edit")) {
+        if (c && (!strcmp(p,"edit") || !strcmp(p,"grow"))) {
             json_object *form = http_json(r);
-            rc = edit(m,id,c,form,yaml,error);
+            rc = !strcmp(p,"grow") ? grow(c,form,yaml,error) : edit(m,id,c,form,yaml,error);
             json_object_put(form);
         } else if (c && !strcmp(p,"dashboard")) rc = dashboard(m,id,c,yaml,error);
         else if (c) {

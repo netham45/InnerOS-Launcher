@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id);
 let next = 0, socket, polling, deepLinkHandled = false;
 let panel = $('installations-panel'), panelOpener, editing, snapshot;
 let noticeTimer;
-const startup = $('startup-menu');
+const knownProfiles = new Map([['bazzite','Bazzite'], ['debian','Debian'], ['fedora','Fedora'], ['kubuntu','Kubuntu'], ['ubuntu','Ubuntu']]);
 async function api(path, body) {
     const opts = body === undefined ? {} : {method: 'POST', headers: {'X-InnerOS':'1','Content-Type':'application/json'}, body: JSON.stringify(body)};
     const r = await fetch('/api/' + path, opts);
@@ -20,12 +20,13 @@ function notice(error, message = '') {
     if (message) noticeTimer = setTimeout(notice, 3500);
 }
 function showPanel(id, opener) {
-    startup.open = false;
+    if (panel.id === 'edit-panel' && panel.id !== id) closeGrow();
     if (panel.id === 'create-panel' && panel.id !== id) $('create').elements.password.value = '';
     if (panel.id === id) return;
     panel.hidden = true;
     panel = $(id);
     panel.hidden = false;
+    $('toolbar').hidden = id === 'run-panel';
     notice();
     if (id === 'installations-panel') {
         const target = panelOpener;
@@ -42,15 +43,6 @@ for (const trigger of document.querySelectorAll('[data-panel]'))
     trigger.onclick = () => showPanel(trigger.dataset.panel, trigger);
 for (const back of document.querySelectorAll('[data-back]'))
     back.onclick = () => showPanel('installations-panel');
-document.addEventListener('click', ev => {
-    if (startup.open && !startup.contains(ev.target)) startup.open = false;
-});
-document.addEventListener('keydown', ev => {
-    if (ev.key === 'Escape' && startup.open) {
-        startup.open = false;
-        startup.querySelector('summary').focus();
-    }
-});
 function logs() {
     if (!polling || socket) return;
     socket = new WebSocket('ws://' + location.host + '/ws/logs?from=' + next);
@@ -68,6 +60,51 @@ async function action(path, message) {
     try { await api(path, {}); await refresh(); notice(null, message); }
     catch (e) { requestError(e); }
 }
+function launchPhase(phase) {
+    const steps = Array.from($('run-steps').children);
+    const active = steps.findIndex(el => el.dataset.phase === phase);
+    for (const [i, step] of steps.entries()) {
+        step.classList.toggle('done', i < active);
+        if (i === active) step.setAttribute('aria-current', 'step');
+        else step.removeAttribute('aria-current');
+    }
+    if (active >= 0) $('run-status').textContent = steps[active].textContent;
+}
+async function launch(id, name, opener) {
+    $('run-name').textContent = name;
+    $('run-actions').hidden = true;
+    launchPhase();
+    $('run-status').textContent = 'Requesting launch…';
+    showPanel('run-panel', opener);
+    try {
+        await api('run/' + id, {});
+        let phase;
+        while (panel.id === 'run-panel') {
+            const status = await api('status');
+            if (!status.busy || status.active !== id || status.phase === 'idle')
+                throw new Error(status.message || 'Linux stopped before the frontend was ready.');
+            if (phase !== status.phase) {
+                phase = status.phase;
+                launchPhase(phase);
+            }
+            if (phase === 'ready') {
+                $('run-status').textContent = 'Frontend ready. You can close this page.';
+                $('run-actions').hidden = false;
+                // Give a visible page one paint before asking the browser to close it.
+                if (!document.hidden) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                if (panel.id === 'run-panel') window.close();
+                return;
+            }
+            await new Promise(resolve => setTimeout(resolve, 350));
+        }
+    } catch(e) {
+        if (e.status === 401) requestError(e);
+        else {
+            $('run-status').textContent = e.message;
+            $('run-actions').hidden = false;
+        }
+    }
+}
 function button(label, fn, disabled = false) {
     const b = document.createElement('button');
     b.type = 'button'; b.textContent = label; b.onclick = fn; b.disabled = disabled;
@@ -79,17 +116,28 @@ const fields = (f, names) => Object.fromEntries(names.map(name => {
     const e = f.elements[name];
     return [name, e.type === 'checkbox' ? e.checked : ['number','range'].includes(e.type) ? e.valueAsNumber : e.value];
 }));
-const memory = ['system_ram_gib','vram_mib'];
-const editNames = ['name','disk_gib','swap_gib',...memory,'extra_cmdline','ssh_forward'];
-function sliders(f) {
-    const e = f.elements;
-    e.vram_mib.max = Math.min(8192, 10752 - 1024 * e.system_ram_gib.valueAsNumber);
-    if (e.vram_mib.valueAsNumber > Number(e.vram_mib.max)) e.vram_mib.value = e.vram_mib.max;
-    for (const k of memory) e[k].nextElementSibling.value = e[k].value;
+const editNames = ['name','swap_gib','extra_cmdline','ssh_forward'];
+const memoryBudgetMiB = 10752;
+function memoryValues(form) {
+    const split = form.elements.memory_split;
+    return {system_ram_gib:split.valueAsNumber, vram_mib:Number(split.dataset.vram)};
 }
+function displayMemory(form, vram) {
+    const split = form.elements.memory_split, ram = split.valueAsNumber;
+    const spare = memoryBudgetMiB - ram * 1024 - vram;
+    split.dataset.vram = vram;
+    const values = `${ram} GiB system RAM · ${vram} MiB video RAM`;
+    split.setAttribute('aria-valuetext', values);
+    split.nextElementSibling.value = spare ? `${values} · ${spare} MiB unassigned` : values;
+}
+for (const id of ['edit','create']) {
+    const form = $(id), split = form.elements.memory_split;
+    split.oninput = () => displayMemory(form, Math.min(8192, memoryBudgetMiB - split.valueAsNumber * 1024));
+}
+displayMemory($('create'), 4096);
 function editValues(item) {
     return {
-        name:item.name, disk_gib:item.storage.disk_gib, swap_gib:item.storage.swap_gib,
+        name:item.name, swap_gib:item.storage.swap_gib,
         system_ram_gib:item.memory.system_ram_gib, vram_mib:item.memory.vram_mib,
         extra_cmdline:item.boot.extra_cmdline, ssh_forward:item.network.ssh_forward
     };
@@ -97,24 +145,62 @@ function editValues(item) {
 function edit(item, opener) {
     editing = item;
     const form = $('edit'), e = form.elements, values = editValues(item);
-    e.disk_gib.min = values.disk_gib;
-    e.vram_mib.max = 8192;
-    for (const [k,v] of Object.entries(values)) {
-        if (e[k].type === 'checkbox') e[k].checked = v; else e[k].value = v;
+    for (const k of editNames) {
+        if (e[k].type === 'checkbox') e[k].checked = values[k]; else e[k].value = values[k];
     }
+    e.memory_split.value = values.system_ram_gib;
+    displayMemory(form, values.vram_mib);
+    $('disk-size').value = `${item.storage.disk_gib} GiB`;
     $('edit-name').textContent = item.name;
-    sliders(form);
+    closeGrow();
     showPanel('edit-panel', opener);
 }
-for (const id of ['edit','create']) $(id).oninput = () => sliders($(id));
 $('edit').onsubmit = async ev => {
     ev.preventDefault();
     try {
-        await api(archivePath(editing,'edit'),fields(ev.target,editNames));
+        await api(archivePath(editing,'edit'),{...fields(ev.target,editNames), ...memoryValues(ev.target)});
         await refresh();
         if (panel.id === 'edit-panel') showPanel('installations-panel');
         notice(null, 'Installation saved.');
     } catch(e) { requestError(e); }
+};
+function closeGrow() {
+    $('grow-form').hidden = true;
+    $('grow-open').setAttribute('aria-expanded','false');
+}
+$('grow-cancel').onclick = () => { closeGrow(); $('grow-open').focus(); };
+$('grow-open').onclick = async () => {
+    if (!$('grow-form').hidden) { closeGrow(); return; }
+    const item = editing, form = $('grow-form'), input = form.elements.add_gib;
+    try {
+        const disk = await api(archivePath(item,'grow'));
+        if (editing !== item || panel.id !== 'edit-panel') return;
+        $('disk-size').value = `${disk.disk_gib} GiB`;
+        $('grow-space').textContent = disk.max_add_gib ? `You can add up to ${disk.max_add_gib} GiB.` : 'There is no free space to grow this disk.';
+        input.max = disk.max_add_gib;
+        form.reset();
+        input.disabled = form.querySelector('[type="submit"]').disabled = !disk.max_add_gib;
+        form.hidden = false;
+        $('grow-open').setAttribute('aria-expanded','true');
+        (input.disabled ? $('grow-cancel') : input).focus();
+    } catch(e) { requestError(e); }
+};
+$('grow-form').onsubmit = async ev => {
+    ev.preventDefault();
+    const item = editing, form = ev.target, input = form.elements.add_gib;
+    const submit = form.querySelector('[type="submit"]');
+    const add_gib = input.valueAsNumber;
+    submit.disabled = true;
+    try {
+        await api(archivePath(item,'grow'), {add_gib});
+        const saved = (await refresh()).find(i => i.id === item.id);
+        if (editing === item && panel.id === 'edit-panel') {
+            if (saved) $('disk-size').value = `${saved.storage.disk_gib} GiB`;
+            closeGrow(); $('grow-open').focus();
+        }
+        notice(null, `Disk grew by ${add_gib} GiB.`);
+    } catch(e) { requestError(e); }
+    finally { submit.disabled = false; }
 };
 let profiles;
 function profileChoice() {
@@ -134,11 +220,11 @@ async function loadProfiles() {
 $('create').elements.profile.onchange = profileChoice;
 $('create').onsubmit = async ev => {
     ev.preventDefault();
-    const f = ev.target, data = fields(f,['id','name','hostname','username','password','profile','location','disk_gib','swap_gib',...memory]);
+    const f = ev.target, data = {...fields(f,['id','name','hostname','username','password','profile','location','disk_gib','swap_gib']), ...memoryValues(f)};
     data.packages = f.elements.packages.disabled ? [] : [...new Set(f.elements.packages.value.trim().split(/\s+/).filter(Boolean))];
     try {
         await api('installs',data);
-        f.reset(); profileChoice(); sliders(f);
+        f.reset(); profileChoice(); displayMemory(f,4096);
         await refresh();
         if (panel.id === 'create-panel') showPanel('installations-panel');
         notice(null, 'Installer started.');
@@ -163,7 +249,7 @@ $('import').onsubmit = async ev => {
     }
 };
 function profileName(profile) {
-    return {bazzite:'Bazzite', debian:'Debian', fedora:'Fedora', kubuntu:'Kubuntu', ubuntu:'Ubuntu'}[profile] || profile;
+    return knownProfiles.get(profile) || profile;
 }
 function card(item, status, openDetails) {
     const row = $('install-card').content.firstElementChild.cloneNode(true);
@@ -176,6 +262,11 @@ function card(item, status, openDetails) {
     title.id = `install-title-${item.id}`;
     row.setAttribute('aria-labelledby', title.id);
     row.querySelector('.card-title p').textContent = item.error ? 'Invalid configuration' : profileName(item.distro.profile);
+    if (knownProfiles.has(item.distro?.profile)) {
+        const icon = row.querySelector('.tile-mark img'), fallback = icon.previousElementSibling;
+        icon.onload = () => { icon.hidden = false; fallback.setAttribute('hidden',''); };
+        icon.src = `/assets/${item.distro.profile}.png`;
+    }
     state.dataset.state = phase;
     state.textContent = {complete:'Ready', running:'Running', pending:'Not installed', failed:'Failed'}[phase] || phase;
     const warnings = [item.error || item.status?.error];
@@ -194,7 +285,7 @@ function card(item, status, openDetails) {
         shutdown.className = 'primary';
         actions.append(shutdown);
     } else {
-        const run = button('Run', () => action('run/' + item.id), !complete || status.busy || status.restart_required);
+        const run = button('Run', ev => launch(item.id, item.name, ev.currentTarget), !complete || status.busy || status.restart_required);
         run.className = 'primary';
         actions.append(run);
     }
@@ -268,13 +359,13 @@ async function refresh() {
     return ls;
 }
 function signIn() {
+    if (panel.id !== 'installations-panel') showPanel('installations-panel');
     clearInterval(polling);
     polling = null;
     if (socket) socket.close();
     $('manager').hidden = $('toolbar').hidden = true;
     $('loading').hidden = true;
     $('login-panel').hidden = false;
-    if (panel.id !== 'installations-panel') showPanel('installations-panel');
     $('token').textContent = '';
     $('login').elements.token.focus();
 }
@@ -291,9 +382,7 @@ async function open() {
         f.bind.checked = cfg.http.bind === '0.0.0.0';
         f.wait.checked = cfg.streamer.wait;
         $('wait-seconds').textContent = cfg.streamer.wait_s;
-        f.open_browser.checked = cfg.open_browser;
-        startup.hidden = !cfg.autoload_available;
-        $('startup-dot').hidden = $('autoload-no').hidden = cfg.autoload_offered;
+        $('autoload-setting').hidden = !cfg.autoload_available;
         $('autoload').checked = cfg.autoload;
         $('token').textContent = cfg.token;
         $('rotate').hidden = !cfg.can_rotate_token;
@@ -302,15 +391,16 @@ async function open() {
         $('manager').hidden = $('toolbar').hidden = false;
         if (wasSigningIn) $('installations-title').focus();
         if (!profiles) await loadProfiles();
-        await refresh();
+        const installs = await refresh();
         const deep = location.pathname.match(/^\/run\/([a-z0-9-]+)$/);
-        if (deep && !deepLinkHandled) {
-            deepLinkHandled = true;
-            action('run/' + deep[1]);
-        }
         if (!polling) {
             polling = setInterval(() => refresh().catch(requestError), 3000);
             logs();
+        }
+        if (deep && !deepLinkHandled) {
+            deepLinkHandled = true;
+            const id = deep[1];
+            launch(id, installs.find(item => item.id === id)?.name || id);
         }
     } catch(e) {
         $('loading').hidden = true;
@@ -330,7 +420,7 @@ $('settings').onsubmit = async ev => {
     ev.preventDefault();
     const f = ev.target.elements;
     try {
-        await api('settings', {bind:f.bind.checked ? '0.0.0.0' : '127.0.0.1', wait:f.wait.checked, open_browser:f.open_browser.checked});
+        await api('settings', {bind:f.bind.checked ? '0.0.0.0' : '127.0.0.1', wait:f.wait.checked});
         notice(null, 'Settings saved.');
     } catch(e) { requestError(e); }
 };
@@ -338,13 +428,9 @@ async function autoload(enable, previous) {
     try {
         await api('settings/autoload',{enable});
         $('autoload').checked = enable;
-        $('startup-dot').hidden = $('autoload-no').hidden = true;
-        startup.open = false;
-        startup.querySelector('summary').focus();
         notice(null, enable ? 'Payload Manager autoload enabled.' : 'Payload Manager autoload disabled.');
     } catch(e) { $('autoload').checked = previous; requestError(e); }
 }
-$('autoload-no').onclick = () => autoload(false, $('autoload').checked);
 $('autoload').onchange = ev => {
     const checked = ev.target.checked;
     if (checked && !confirm('Enable the Payload Manager autoload list, including InnerOS?')) ev.target.checked = false;

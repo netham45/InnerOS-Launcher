@@ -147,22 +147,20 @@ int platform_init(Manager *m, bool first)
     bool registered = !platform_title(m,MAIN_TITLE,NULL,"InnerOS Linux",NULL);
     if (!first) return 0;
     bool launched = false;
-    if (m->cfg.open_browser) {
-        Ps5LaunchContext context = {0};
-        char *argv[] = {NULL};
-        if (registered && !user_rc && !ps5_shell.sceUserServiceGetForegroundUser(&context.user_id)) {
-            int tile_rc = ps5_shell.sceSystemServiceLaunchApp(MAIN_TITLE,argv,&context);
-            ps5log("First run: launch manager tile rc=0x%x",tile_rc);
-            launched = tile_rc >= 0;
-        }
-        if (!launched) {
-            char url[48]; snprintf(url,sizeof(url),"http://127.0.0.1:%u/",m->cfg.port);
-            int browser_rc = ps5_shell.sceSystemServiceLaunchWebBrowser(url);
-            ps5log("First run: launch browser rc=0x%x",browser_rc);
-            launched = browser_rc == 0;
-        }
-        if (!launched) ps5_notify("Open InnerOS Linux under Media");
+    Ps5LaunchContext context = {0};
+    char *argv[] = {NULL};
+    if (registered && !user_rc && !ps5_shell.sceUserServiceGetForegroundUser(&context.user_id)) {
+        int tile_rc = ps5_shell.sceSystemServiceLaunchApp(MAIN_TITLE,argv,&context);
+        ps5log("First run: launch manager tile rc=0x%x",tile_rc);
+        launched = tile_rc >= 0;
     }
+    if (!launched) {
+        char url[48]; snprintf(url,sizeof(url),"http://127.0.0.1:%u/",m->cfg.port);
+        int browser_rc = ps5_shell.sceSystemServiceLaunchWebBrowser(url);
+        ps5log("First run: launch browser rc=0x%x",browser_rc);
+        launched = browser_rc == 0;
+    }
+    if (!launched) ps5_notify("Open InnerOS Linux under Media");
     return 0;
 }
 

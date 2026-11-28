@@ -62,17 +62,25 @@ with socket.socket() as server:
             assert conn.recv(1) == b'K'
             conn.sendall(f'PHASE3_RESULT status=0 pid={os.getpid()} last=terminal\\n'.encode())
 '''
-COMPOSITOR = '''import json, os, signal
+COMPOSITOR = '''import json, os, signal, socket, time
 from pathlib import Path
 s = dict(line.split('=',1) for line in Path(os.environ['PS5WL_SESSION_CONFIG']).read_text().splitlines())
 assert s['root.fstype']=='ext4' and s['ram.donate_mib']=='5120'
 assert s['sock.dir']==os.environ['PS5WL_RUNTIME_DIR'] and os.environ['PS5WL_SSH_FORWARD']=='1'
 def stop(sig, frame):
-    Path(s['result.path']).write_text(json.dumps({'last_session':dict(clean=True,halt_errno=0,reason=signal.Signals(sig).name)}))
+    reason = 'forced' if sig == signal.SIGUSR1 else 'shutdown'
+    Path(s['result.path']).write_text(json.dumps({'last_session':dict(clean=True,halt_errno=0,reason=reason)}))
     raise SystemExit(0)
 for sig in [signal.SIGTERM,signal.SIGUSR1]: signal.signal(sig,stop)
-Path(s['result.path']).with_name('ready').touch()
-while True: signal.pause()
+marker = Path(s['result.path']).with_name('ready')
+with socket.socket() as logs:
+    logs.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+    logs.bind(('127.0.0.1',9530)); logs.listen(1)
+    marker.with_name('frontend-loading').touch()
+    with logs.accept()[0] as manager:
+        while not marker.exists(): time.sleep(.01)
+        manager.sendall(b'[123 ms] ps5wl-compositor: [compositor/src/session.c:368] session: guest booted (fixture)\\n')
+        while True: signal.pause()
 '''
 
 
@@ -98,18 +106,23 @@ def end_to_end(exe, root):
         post = lambda p: request(LOCAL,port,'/api/'+p,'POST',{},**HEAD)[0]
         status = lambda: json.loads(request(LOCAL,port,'/api/status')[2])
         first_pid = None
-        for i, op, sig in [(1,'shutdown','SIGTERM'),(2,'force','SIGUSR1')]:
+        for i, op, reason, message in [(1,'shutdown','shutdown','Last session shut down'),
+                                       (2,'force','forced','Last session was force-stopped')]:
             ready = root/'run/ready'; ready.unlink(missing_ok=True)
+            frontend = root/'run/frontend-loading'; frontend.unlink(missing_ok=True)
             assert post('run/demo') == 202
             assert post('run/demo') == 409 and post('upgrade') == 409
-            stop = time.monotonic()+2
-            while not (ready.exists() and status()['pid'] > 0) and time.monotonic()<stop:
-                time.sleep(.02)
-            assert ready.exists(), status()
+            stop = time.monotonic()+3
+            while not frontend.exists() and time.monotonic()<stop: time.sleep(.02)
+            assert frontend.exists() and status()['phase'] == 'frontend', status()
+            ready.touch()
+            while status()['phase'] != 'ready' and time.monotonic()<stop: time.sleep(.02)
+            assert status()['phase'] == 'ready', status()
             assert post(op) == 202
             while status()['busy'] and time.monotonic()<stop: time.sleep(.04)
             assert not status()['busy'], status()
-            assert json.loads((root/'state/demo.json').read_text())['last_session']['reason'] == sig
+            assert status()['message'] == message and status()['phase'] == 'idle'
+            assert json.loads((root/'state/demo.json').read_text())['last_session']['reason'] == reason
             record = json.loads((root/'run/boot.json').read_text())
             assert record['step'] == i and not record['incomplete']
             if i == 1: first_pid = record['loader_pid']

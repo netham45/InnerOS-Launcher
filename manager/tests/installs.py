@@ -113,11 +113,21 @@ def check_archive(exe, root, port):
     assert code==201 and o['id']!='sparse', (code,o)
     imported=root/'disks'/o['id']/'root.img'
     assert imported.stat().st_size == rf.stat().st_size and sparse_hash(rf)==sparse_hash(imported)
-    edit=dict(name='Grown',disk_gib=9,swap_gib=0,system_ram_gib=6,vram_mib=4608,extra_cmdline='test=1',ssh_forward=True)
+    edit=dict(name='Grown',swap_gib=0,system_ram_gib=6,vram_mib=4608,extra_cmdline='test=1',ssh_forward=True)
     api = '/api/installs/'+o['id']
     assert request(LOCAL,port,api+'/edit','POST',dict(edit,vram_mib=4610),**HEAD)[0]==409
+    assert request(LOCAL,port,api+'/edit','POST',dict(edit,disk_gib=7),**HEAD)[0]==409
+    code, _, body = request(LOCAL,port,api+'/grow')
+    capacity = json.loads(body)
+    assert code == 200 and capacity['disk_gib'] == 8 and capacity['max_add_gib'] >= 1
+    for size in (-1, 0, 1.5, capacity['max_add_gib']+1):
+        assert request(LOCAL,port,api+'/grow','POST',{'add_gib':size},**HEAD)[0]==409
+        assert imported.stat().st_size == 8*GIB
+    assert request(LOCAL,port,api+'/grow','POST',{'add_gib':1},**HEAD)[0]==204
     assert request(LOCAL,port,api+'/edit','POST',edit,**HEAD)[0]==204
     assert imported.stat().st_size==9*GIB
+    grown = json.loads((root/'configs'/f"{o['id']}.yaml").read_text())
+    assert grown['storage']['disk_gib'] == 9 and grown['memory'] == dict(system_ram_gib=6,vram_mib=4608)
     assert request(LOCAL,port,api+'/delete','POST',{},**HEAD)[0]==204 and not imported.exists()
 
 

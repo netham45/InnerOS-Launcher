@@ -154,7 +154,7 @@ bool swap_failure(const char *line, SwapFailure *swap)
     *swap = found; return true;
 }
 
-static void ingest(Ring *r, char *b, SwapFailure *swap)
+static bool ingest(Ring *r, char *b, SwapFailure *swap)
 {
     const char *source = "compositor", *text = b;
     char *prefix = strstr(b,"] ");
@@ -166,6 +166,10 @@ static void ingest(Ring *r, char *b, SwapFailure *swap)
     else if (strstr(text,"guest-process:")) source = "guest-process";
     if (!strcmp(source,"compositor")) swap_failure(text,swap);
     log_line(r,source,"info",text);
+    /* The compositor reports this only after successful guest BOOT. */
+    const char *location = *text == '[' ? strstr(text,"] ") : NULL;
+    if (location) text = location+2;
+    return !strcmp(source,"compositor") && !strncmp(text,"session: guest booted (",sizeof("session: guest booted (")-1);
 }
 
 void log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
@@ -174,6 +178,7 @@ void log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
     char line[1025], buf[4096];
     size_t used = 0;
     bool clipped = false;
+    bool ready = false;
     uint64_t grace = mono_ms()+500;
     while (kill(pid,0) == 0 || mono_ms() < grace) {
         if (fd < 0) {
@@ -187,7 +192,14 @@ void log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
         for (ssize_t i = 0; i < n; ++i) {
             if (buf[i] == '\n') {
                 if (used && line[used-1] == '\r') --used;
-                line[used] = 0; ingest(m->ring,line,swap); used = 0; clipped = false;
+                line[used] = 0;
+                if (ingest(m->ring,line,swap) && !ready) {
+                    pthread_mutex_lock(&m->lock);
+                    if (m->phase == RUN_FRONTEND) m->phase = RUN_READY;
+                    pthread_mutex_unlock(&m->lock);
+                    ready = true;
+                }
+                used = 0; clipped = false;
             } else if (!clipped) {
                 if (used == 1024) clipped = true;
                 else line[used++] = buf[i] ? buf[i] : '?';

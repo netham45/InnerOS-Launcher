@@ -258,6 +258,23 @@ static void route(Manager *m, Http *r)
     if (get && !strcmp(path,"/app.css")) {
         http_send(r,200,"text/css; charset=utf-8",ui_css,(size_t)(ui_css_end-ui_css),NULL); return;
     }
+    if (get && !strncmp(path,"/assets/",8)) {
+        const char *file = path+8;
+        size_t n = strlen(file);
+        if (n > 4 && n <= 67 && !strcmp(file+n-4,".png")) {
+            char name[64], asset[PATH_MAX];
+            memcpy(name,file,n-4); name[n-4] = 0;
+            if (valid_id(name) && !path_make(asset,m->root,"assets/%s",file)) {
+                size_t size;
+                char *data = read_small(asset,1048576,&size);
+                if (data) {
+                    http_send(r,200,"image/png",data,size,NULL);
+                    free(data); return;
+                }
+            }
+        }
+        api_error(r,404,"No such image"); return;
+    }
     bool ws = get && !strcmp(path,"/ws/logs");
     char session[IO_SESSION+1];
     if (post && !strcmp(path,"/api/login")) {

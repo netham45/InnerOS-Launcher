@@ -22,7 +22,7 @@ typedef struct {
     char bind[16], sockets[PATH_MAX], dns[8][46];
     unsigned port, max_mib, wait_s;
     unsigned dns_count;
-    bool wait, autoload_offered, open_browser;
+    bool wait, autoload_offered;
 } Settings;
 
 typedef struct {
@@ -31,6 +31,7 @@ typedef struct {
 } LogLine;
 
 typedef struct Ring Ring;
+typedef enum { RUN_IDLE, RUN_LINUX, RUN_FRONTEND, RUN_READY } RunPhase;
 typedef struct Manager {
     char root[PATH_MAX], token[IO_TOKEN + 1];
     char session[IO_SESSION + 1];
@@ -42,6 +43,7 @@ typedef struct Manager {
     pthread_cond_t changed;
     unsigned clients, lan_viewers, viewers;
     bool exiting, upgrade_pending, busy, poisoned;
+    RunPhase phase;
     char active[64], message[IO_ERROR];
     pid_t compositor;
 } Manager;

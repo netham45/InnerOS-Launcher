@@ -83,7 +83,7 @@ int main(int argc, char **argv)
     if (first) {
         startup_note(startup,"Writing default settings",NULL);
         m.cfg = (Settings){.bind = "127.0.0.1",.port = IO_PORT,.wait_s = 10,.max_mib = 16,
-            .dns_count = 3,.dns = {"1.1.1.1","8.8.8.8","9.9.9.9"},.open_browser = true};
+            .dns_count = 3,.dns = {"1.1.1.1","8.8.8.8","9.9.9.9"}};
 #ifdef INNEROS_PS5
         strcpy(m.cfg.sockets,PS5_RUNTIME_SOCKETS);
 #else

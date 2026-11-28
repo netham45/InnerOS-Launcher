@@ -152,7 +152,10 @@ static int reserve(Manager *m, const char *id, char error[IO_ERROR], bool run)
     pthread_mutex_lock(&m->lock);
     const char *problem = m->upgrade_pending ? "Manager upgrade is pending" :
         m->busy || m->exiting ? "Manager is busy" : run && m->poisoned ? "Restart the PS5 before another Run" : NULL;
-    if (!problem) { m->busy = true; snprintf(m->active,sizeof(m->active),"%s",id); if (run) m->message[0] = 0; }
+    if (!problem) {
+        m->busy = true; snprintf(m->active,sizeof(m->active),"%s",id);
+        if (run) { m->message[0] = 0; m->phase = RUN_LINUX; }
+    }
     pthread_mutex_unlock(&m->lock);
     if (problem) snprintf(error,IO_ERROR,"%s",problem);
     return problem ? -1 : 0;
@@ -170,7 +173,7 @@ int operation_reserve(Manager *m, const char *id, char error[IO_ERROR])
 void session_release(Manager *m)
 {
     pthread_mutex_lock(&m->lock);
-    m->busy = false; m->compositor = 0; m->active[0] = 0;
+    m->busy = false; m->compositor = 0; m->active[0] = 0; m->phase = RUN_IDLE;
     if (m->upgrade_pending) m->exiting = true;
     pthread_cond_broadcast(&m->changed);
     pthread_mutex_unlock(&m->lock);
@@ -207,6 +210,9 @@ static void *run(void *arg)
     if (atomic_write(r->launch.config,r->launch.recipe,r->launch.size,0600)) {
         report(m,"Could not write session.conf",false); goto end;
     }
+    pthread_mutex_lock(&m->lock);
+    m->phase = RUN_FRONTEND;
+    pthread_mutex_unlock(&m->lock);
     pid_t pid = platform_compositor(&r->launch);
     if (pid <= 0) { report(m,"Compositor launch failed (close other foreground apps)",true); goto end; }
     pthread_mutex_lock(&m->lock);
@@ -238,7 +244,15 @@ static void *run(void *arg)
     } else if (*swap.step && field(last,"swap_step")) {
         snprintf(error,sizeof(error),"Swap setup failed at %s (errno %d)",swap.step,swap.error);
         report(m,error,restart);
-    } else report(m,boot_error && *boot_error ? boot_error : reason ? reason : "Session ended",restart);
+    } else {
+        const char *message = reason;
+        if (!reason) message = "Last session ended";
+        else if (!strcmp(reason,"forced")) message = "Last session was force-stopped";
+        else if (!strcmp(reason,"shutdown")) message = "Last session shut down";
+        else if (!strcmp(reason,"guest_poweroff")) message = "Linux powered off";
+        else if (!strcmp(reason,"startup_error")) message = "Linux failed to start";
+        report(m,boot_error && *boot_error ? boot_error : message,restart);
+    }
     json_object_put(reply);
 end:
     if (r->install) {
