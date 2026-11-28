@@ -11,6 +11,9 @@
 #include "console.h"
 #include <ps5/klog.h>
 #include <sys/syscall.h>
+
+#define PS5_RUNTIME_SOCKETS "/system_tmp/inneros"
+#define PS5_OLD_RUNTIME_SOCKETS IO_ROOT "/run/sock"
 #endif
 
 static void startup_note(int fd, const char *stage, const char *detail)
@@ -68,7 +71,7 @@ int main(int argc, char **argv)
         path_make(startup_path,root,"run/manager-startup.log")) return startup_failed(-1,"Startup log path",NULL);
     int startup = open(startup_path,O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC,0600);
     startup_note(startup,"Preparing directories",NULL);
-    const char *dirs[] = {"configs","state","run/sock","disks","logs","core","bin","native/cache","native/pulse","native/log","installer"};
+    const char *dirs[] = {"configs","state","disks","logs","core","bin","native/cache","native/pulse","native/log","installer"};
     for (size_t i = 0; i < sizeof(dirs)/sizeof(*dirs); ++i) {
         char path[PATH_MAX];
         if (path_make(path,root,"%s",dirs[i]) || mkdirs(path,0700)) return startup_failed(startup,"InnerOS directory",NULL);
@@ -81,12 +84,23 @@ int main(int argc, char **argv)
         startup_note(startup,"Writing default settings",NULL);
         m.cfg = (Settings){.bind = "127.0.0.1",.port = IO_PORT,.wait_s = 10,.max_mib = 16,
             .dns_count = 3,.dns = {"1.1.1.1","8.8.8.8","9.9.9.9"},.open_browser = true};
-        if (path_make(m.cfg.sockets,root,"run/sock") || settings_save(settings,&m.cfg)) return startup_failed(startup,"Write settings",NULL);
+#ifdef INNEROS_PS5
+        strcpy(m.cfg.sockets,PS5_RUNTIME_SOCKETS);
+#else
+        if (path_make(m.cfg.sockets,root,"run/sock")) return startup_failed(startup,"Socket directory path",NULL);
+#endif
+        if (settings_save(settings,&m.cfg)) return startup_failed(startup,"Write settings",NULL);
     }
     startup_note(startup,"Loading settings",NULL);
     if (settings_load(settings,&m.cfg,error)) return startup_failed(startup,"Load settings",error);
 #ifdef INNEROS_PS5
     if (m.cfg.port != IO_PORT) return startup_failed(startup,"Load settings","http.port does not match the PS5 manager port");
+    /* The previous factory path is on /data, where PS5 Unix socket bind fails. */
+    if (!strcmp(m.cfg.sockets,PS5_OLD_RUNTIME_SOCKETS)) {
+        strcpy(m.cfg.sockets,PS5_RUNTIME_SOCKETS);
+        startup_note(startup,"Migrating socket directory",m.cfg.sockets);
+        if (settings_save(settings,&m.cfg)) return startup_failed(startup,"Save migrated socket directory",NULL);
+    }
 #endif
     startup_note(startup,"Binding HTTP listener",NULL);
     int fd = http_listen(m.cfg.bind,m.cfg.port);
