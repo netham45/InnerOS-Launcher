@@ -194,15 +194,7 @@ int platform_processes(Manager *m, Processes *p)
 {
     (void)m;
     *p = (Processes){0};
-    if (ps5_process_walk(classify,p)) return -1;
-    /* Do not connect just to discover a process: a connection initiates a
-     * step. A bind collision with no identifiable loader is ambiguous. */
-    if (!p->loaders && !p->compositors) {
-        int probe = http_listen("0.0.0.0",LOADER_PORT);
-        if (probe < 0) return -1;
-        close(probe);
-    }
-    return 0;
+    return ps5_process_walk(classify,p) ? -1 : 0;
 }
 
 typedef struct { pid_t pid; unsigned count; } Webviews;
