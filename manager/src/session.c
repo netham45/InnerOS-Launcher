@@ -217,6 +217,7 @@ static void *run(void *arg)
         report(m,"Could not write session.conf",false); goto end;
     }
     pthread_mutex_lock(&m->lock);
+    r->launch.all_cpus = m->cfg.all_cpus;
     m->phase = RUN_FRONTEND;
     pthread_mutex_unlock(&m->lock);
 #ifdef INNEROS_PS5

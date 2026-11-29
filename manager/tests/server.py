@@ -78,11 +78,13 @@ if __name__ == '__main__':
         cfg = root/'manager.yaml'
         good = json.dumps(config(root, port), indent=2)
         startup = root/'run'/'manager-startup.log'
+        bad_cpus = [None, True, 13, 16, '16', 'ALL', '', {'mode':'all'}]
         for bad, expected in [(good.replace('"bind"', '"unknown"'), 'unknown key'),
                               (good.replace('"max_mib": 1', '"max_mib": 1, "max_mib": 2'), 'duplicate key'),
                               (good.replace('"max_mib": 1', '"max_mib": "1"'), 'logs.max_mib'),
                               (good+'\n---\n{}\n', 'one YAML document'),
-                              ('a: &anchor 1\nb: *anchor\n', 'aliases')]:
+                              ('a: &anchor 1\nb: *anchor\n', 'aliases'),
+                              *((json.dumps(dict(config(root,port), cpus=value)), 'cpus') for value in bad_cpus)]:
             cfg.write_text(bad)
             p = subprocess.run([exe,'--root',tmp],capture_output=True,timeout=2)
             assert p.returncode == 1 and f'{cfg}:'.encode() in p.stderr and expected.encode() in p.stderr, p.stderr
@@ -118,9 +120,19 @@ if __name__ == '__main__':
             status, _, body = get(local,'/api/settings')
             settings = json.loads(body)
             assert status == 200 and settings['can_rotate_token'] and settings['swap_gib'] == 0
-            assert 'open_browser' not in settings and 'open_browser' not in json.loads(cfg.read_text())
-            assert post(local,'/api/settings',{'bind':'0.0.0.0','wait':False},**csrf)[0] == 204
-            assert 'open_browser' not in json.loads(cfg.read_text())
+            assert 'open_browser' not in settings and settings['cpus'] == 'game'
+            migrated = json.loads(cfg.read_text())
+            assert 'open_browser' not in migrated and migrated['cpus'] == 'game'
+            change = {'bind':'0.0.0.0','wait':False}
+            assert post(local,'/api/settings',dict(change,cpus='all'))[0] == 403
+            for mode in ('all', 'game', 'all'):
+                assert post(local,'/api/settings',dict(change,cpus=mode),**csrf)[0] == 204
+                assert json.loads(cfg.read_text())['cpus'] == mode
+                assert json.loads(get(local,'/api/settings')[2])['cpus'] == mode
+            for value in [*bad_cpus, 'game\0all']:
+                assert post(local,'/api/settings',dict(change,cpus=value),**csrf)[0] == 400
+            assert post(local,'/api/settings',change,**csrf)[0] == 204
+            assert json.loads(cfg.read_text())['cpus'] == 'all'
             assert json.loads(get(local,'/api/status')[2])['phase'] == 'idle'
             assert startup.read_text().splitlines()[-1] == 'HTTP ready'
             assert get(local,'/api/settings',Host='evil.example')[0] == 403
@@ -132,6 +144,12 @@ if __name__ == '__main__':
                 assert fragment in html, fragment
             assert b'open_browser' not in html and b'Linux on your PS5' not in html
             assert html.count(b'name="swap_gib"') == 1 and b'id="settings-swap"' in html
+            cpu_toggle = re.search(rb'<label[^>]*>[^<]*<span>Use all CPU cores<small>(.*?)</small></span><input ([^>]*)></label>', html)
+            assert cpu_toggle and b'all 16 CPU threads' in cpu_toggle[1] and b'13 game cores only' in cpu_toggle[1]
+            assert b'name="cpus" type="checkbox"' in cpu_toggle[2] and b'checked' not in cpu_toggle[2]
+            status, _, js = get(lan,'/app.js')
+            assert status == 200 and b"f.cpus.checked = cfg.cpus === 'all'" in js
+            assert b"cpus:f.cpus.checked ? 'all' : 'game'" in js
             for name, image in images.items():
                 status, headers, body = get(lan,'/assets/'+name)
                 assert status == 200 and headers['Content-Type'] == 'image/png' and body == image
@@ -189,7 +207,8 @@ if __name__ == '__main__':
             proc = subprocess.Popen([exe,'--root',tmp],stderr=subprocess.PIPE)
             wait_port(port,proc)
             assert get(lan,'/api/settings',**auth)[0] == 401
-            assert json.loads(get(local,'/api/settings')[2])['token'] == rotated
+            settings = json.loads(get(local,'/api/settings')[2])
+            assert settings['token'] == rotated and settings['cpus'] == 'all'
             assert post(lan,'/api/login',{'token':rotated},**csrf)[0] == 204
             assert post(local,'/api/upgrade',{},**csrf)[0] == 202
             assert proc.wait(timeout=3) == 0

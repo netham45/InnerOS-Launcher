@@ -43,6 +43,7 @@ static void settings(Manager *m, Http *r, const char *action)
         json_object *o = yaml_parse(path,error);
         if (o) {
             json_object_object_add(o,"swap_gib",json_object_new_int(m->cfg.swap_gib));
+            json_object_object_add(o,"cpus",json_object_new_string(m->cfg.all_cpus ? "all" : "game"));
             json_object_object_add(o,"can_rotate_token",json_object_new_boolean(r->local));
             json_object_object_add(o,"token",json_object_new_string(m->token));
             int autoload = platform_autoload(-1);
@@ -99,14 +100,23 @@ static void settings(Manager *m, Http *r, const char *action)
     if (!bind || (strcmp(bind,"127.0.0.1") && strcmp(bind,"0.0.0.0")) || !json_object_is_type(wait,json_type_boolean)) {
         api_error(r,400,"Invalid settings"); json_object_put(o); return;
     }
+    json_object *mode;
+    bool set_cpus = json_object_object_get_ex(o,"cpus",&mode);
+    const char *cpus = string_field(o,"cpus");
+    bool all_cpus = cpus && !strcmp(cpus,"all");
+    if (set_cpus && !all_cpus && (!cpus || strcmp(cpus,"game"))) {
+        api_error(r,400,"CPU mode must be game or all"); json_object_put(o); return;
+    }
     pthread_mutex_lock(&m->lock);
     Settings cfg = m->cfg;
     strcpy(cfg.bind,bind);
     cfg.wait = json_object_get_boolean(wait);
+    if (set_cpus) cfg.all_cpus = all_cpus;
     int rc = settings_save(path,&cfg);
     if (!rc) {
         strcpy(m->cfg.bind,cfg.bind);
         m->cfg.wait = cfg.wait;
+        m->cfg.all_cpus = cfg.all_cpus;
     }
     pthread_mutex_unlock(&m->lock);
     json_object_put(o);

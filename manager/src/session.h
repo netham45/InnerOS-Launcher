@@ -20,8 +20,14 @@ typedef struct {
     char config[PATH_MAX], runtime[PATH_MAX], target[PATH_MAX];
     char recipe[8192];
     size_t size;
-    bool ssh;
+    bool ssh, all_cpus;
 } Launch;
+
+static inline char *launch_cpus_env(const Launch *launch)
+{
+    return launch->all_cpus ? "PS5WL_CPUS=all" : "PS5WL_CPUS=game";
+}
+
 int operation_reserve(Manager *m, const char *id, const char *operation, char error[IO_ERROR]);
 
 int platform_init(Manager *m, bool first);

@@ -25,7 +25,7 @@ typedef struct {
     unsigned port, max_mib, wait_s;
     unsigned dns_count;
     unsigned swap_gib;
-    bool wait, autoload_offered;
+    bool wait, autoload_offered, all_cpus;
 } Settings;
 
 typedef struct {

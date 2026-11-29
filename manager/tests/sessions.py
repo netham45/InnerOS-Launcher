@@ -73,6 +73,7 @@ def stop(sig, frame):
     raise SystemExit(0)
 for sig in [signal.SIGTERM,signal.SIGUSR1]: signal.signal(sig,stop)
 marker = Path(s['result.path']).with_name('ready')
+marker.with_name('session-cpus').write_text(os.environ['PS5WL_CPUS'])
 with socket.socket() as logs:
     logs.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
     logs.bind(('127.0.0.1',9530)); logs.listen(1)
@@ -119,12 +120,15 @@ def end_to_end(exe, root):
             stop = time.monotonic()+3
             while not frontend.exists() and time.monotonic()<stop: time.sleep(.02)
             assert frontend.exists() and status()['phase'] == 'frontend', status()
+            assert (root/'run/session-cpus').read_text() == ('all' if i == 2 else 'game')
             recipe = (root/'run/session.conf').read_text()
             assert f'disk.0={root}/disks/{ident}/root.img:grow\n' in recipe
             assert (f'disk.1={root}/swap.img:swap\n' in recipe) == (i < 3)
             ready.touch()
             while status()['phase'] != 'ready' and time.monotonic()<stop: time.sleep(.02)
             assert status()['phase'] == 'ready', status()
+            if i < 3:
+                assert post('settings', {'bind':'0.0.0.0','wait':False,'cpus':'all' if i == 1 else 'game'}) == 204
             assert post(op) == 202
             while status()['busy'] and time.monotonic()<stop: time.sleep(.04)
             assert not status()['busy'], status()

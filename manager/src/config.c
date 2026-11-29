@@ -305,6 +305,7 @@ int settings_save(const char *path, const Settings *c)
     json_object_object_add(o,"logs",l); json_object_object_add(o,"sockets",p); json_object_object_add(o,"dns",d);
     ADD(o,"autoload_offered",boolean,c->autoload_offered);
     ADD(o,"swap_gib",int,c->swap_gib);
+    ADD(o,"cpus",string,c->all_cpus ? "all" : "game");
 #undef ADD
     int rc = save_json(path,o);
     json_object_put(o);
@@ -319,7 +320,7 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
                 *d = field(o,"dns"), *a = field(d,"servers");
     const char *bind = string_field(h,"bind"), *sock = string_field(p,"dir");
     char problem[IO_ERROR];
-    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib",problem,"manager") ||
+    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib cpus",problem,"manager") ||
         !allowed(h,"bind port",problem,"http") || !allowed(s,"wait wait_s",problem,"streamer") ||
         !allowed(l,"ring_lines max_mib",problem,"logs") || !allowed(p,"dir",problem,"sockets") ||
         !allowed(d,"servers",problem,"dns")) goto bad;
@@ -335,6 +336,10 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     json_object *legacy;
     CHECK("swap_gib",!json_object_object_get_ex(o,"swap_gib",&legacy) || range(o,"swap_gib",0,IO_MAX_SWAP_GIB));
     c->swap_gib = json_object_get_int(field(o,"swap_gib"));
+    bool has_cpus = json_object_object_get_ex(o,"cpus",&legacy);
+    const char *cpus = string_field(o,"cpus");
+    bool all_cpus = cpus && !strcmp(cpus,"all");
+    CHECK("cpus",!has_cpus || all_cpus || (cpus && !strcmp(cpus,"game")));
     bool migrate = json_object_object_get_ex(o,"open_browser",&legacy);
     CHECK("open_browser",!migrate || json_object_is_type(legacy,json_type_boolean));
     CHECK("dns.servers",json_object_is_type(a,json_type_array) && json_object_array_length(a) >= 1 && json_object_array_length(a) <= 8);
@@ -351,9 +356,10 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     c->port = json_object_get_int(field(h,"port")); c->max_mib = json_object_get_int(field(l,"max_mib"));
     c->wait_s = json_object_get_int(field(s,"wait_s")); c->wait = json_object_get_boolean(field(s,"wait"));
     c->autoload_offered = json_object_get_boolean(field(o,"autoload_offered"));
+    c->all_cpus = all_cpus;
     json_object_put(o);
-    if (migrate && settings_save(path,c)) {
-        snprintf(problem,sizeof(problem),"Could not remove obsolete open_browser setting: %s",strerror(errno));
+    if ((migrate || !has_cpus) && settings_save(path,c)) {
+        snprintf(problem,sizeof(problem),"Could not migrate manager settings: %s",strerror(errno));
         with_location(path,problem,error);
         return -1;
     }

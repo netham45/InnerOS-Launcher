@@ -404,6 +404,7 @@ async function open() {
         const f = $('settings').elements;
         f.bind.checked = cfg.http.bind === '0.0.0.0';
         f.wait.checked = cfg.streamer.wait;
+        f.cpus.checked = cfg.cpus === 'all';
         $('wait-seconds').textContent = cfg.streamer.wait_s;
         $('autoload-setting').hidden = !cfg.autoload_available;
         $('autoload').checked = cfg.autoload;
@@ -443,7 +444,8 @@ $('settings').onsubmit = async ev => {
     ev.preventDefault();
     const f = ev.target.elements;
     try {
-        await api('settings', {bind:f.bind.checked ? '0.0.0.0' : '127.0.0.1', wait:f.wait.checked});
+        await api('settings', {bind:f.bind.checked ? '0.0.0.0' : '127.0.0.1', wait:f.wait.checked,
+            cpus:f.cpus.checked ? 'all' : 'game'});
         notice(null, 'Settings saved.');
     } catch(e) { requestError(e); }
 };
