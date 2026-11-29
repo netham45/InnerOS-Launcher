@@ -311,6 +311,15 @@ static void *run(void *arg)
     if (r->dashboard && platform_leave_dashboard_page(error)) log_line(m->ring,"manager","error",error);
 #endif
     pid_t pid = platform_compositor(&r->launch);
+    if (pid <= 0) {
+        /* The launch can report failure while the compositor app did start
+         * (for example behind the dashboard web view): follow that one. */
+        Processes running;
+        if (!platform_processes(m,&running) && running.compositors == 1) {
+            pid = running.compositor;
+            log_line(m->ring,"manager","error","Compositor launch reported failure but the compositor is running; following it");
+        }
+    }
     if (pid <= 0) { report(m,"Compositor launch failed (close other foreground apps)"); goto end; }
     pthread_mutex_lock(&m->lock);
     m->compositor = pid;
