@@ -115,7 +115,9 @@ int main(void)
         if (accepted) { ps5_notify("Could not request an InnerOS upgrade"); goto end; }
         ps5_notify("InnerOS will upgrade after the current session ends");
     }
-    owner = claim_idle_manager(existing>=0 ? 20*60*1000 : 0);
+    /* A manager that is already exiting no longer answers on 9640 but still
+     * holds its lock while its clients drain: wait for it as well. */
+    owner = claim_idle_manager(existing>=0 ? 20*60*1000 : 30000);
     startup_step("manager idle claim",NULL,owner<0 ? -1 : 0,owner<0 ? errno : 0);
     if (owner<0) {
         ps5_notify(existing>=0 ? "InnerOS is still busy. Launch the bundle again once idle." :
