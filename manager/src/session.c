@@ -187,17 +187,15 @@ static int loader_step_owned(Manager *m, bool want_pc, int pc, char error[IO_ERR
     path_make(elf,m->root,"bin/loader.elf");
     Boot b;
     Processes p;
-    if (boot_read(path,&b) || platform_processes(m,&p)) {
-        if (pc >= 0) close(pc);
-        snprintf(error,IO_ERROR,"Cannot determine per-boot process state"); return -1;
-    }
+    if (boot_read(path,&b)) log_line(m->ring,"manager","error","Could not read run/boot.json; continuing");
+    if (platform_processes(m,&p)) log_line(m->ring,"manager","error","Could not list processes; starting a loader");
     int decision = step_decision(b.incomplete,b.pid,p);
     if (loader_request(blob,request) || (decision && !image(elf,false))) {
         if (pc >= 0) close(pc);
         snprintf(error,IO_ERROR,"Core or loader asset missing or invalid: %s",strerror(errno)); return -1;
     }
     b.incomplete = true; ++b.step;
-    if (boot_write(path,&b)) { if (pc >= 0) close(pc); snprintf(error,IO_ERROR,"Could not persist the loader step"); return -1; }
+    if (boot_write(path,&b)) log_line(m->ring,"manager","error","Could not write run/boot.json; continuing");
     if (decision && platform_load(elf)) {
         if (pc >= 0) close(pc);
         snprintf(error,IO_ERROR,"Could not start the loader"); return -1;
@@ -207,7 +205,7 @@ static int loader_step_owned(Manager *m, bool want_pc, int pc, char error[IO_ERR
     if (loader_collect(m->ring,LOADER_PORT,pc,want_pc && pc < 0,log,120000,120000,&ack,error)) return -1;
     if (ack.status) { snprintf(error,IO_ERROR,"Loader step %u returned status %d",b.step,ack.status); return -1; }
     b.pid = ack.pid; b.incomplete = false;
-    if (boot_write(path,&b)) { snprintf(error,IO_ERROR,"Could not commit the loader result"); return -1; }
+    if (boot_write(path,&b)) log_line(m->ring,"manager","error","Could not write run/boot.json; continuing");
     return 0;
 }
 
@@ -300,7 +298,7 @@ static void *run(void *arg)
     pthread_mutex_lock(&m->lock);
     bool want_pc = m->cfg.wait_for_pc_collector;
     pthread_mutex_unlock(&m->lock);
-    if (unlink(result) && errno != ENOENT) { report(m,"Could not clear the prior session result"); goto end; }
+    if (unlink(result) && errno != ENOENT) log_line(m->ring,"manager","error","Could not clear the prior session result; continuing");
     if (loader_step(m,want_pc,error)) { report(m,error); goto end; }
     if (atomic_write(r->launch.config,r->launch.recipe,r->launch.size,0600)) {
         report(m,"Could not write session.conf"); goto end;
@@ -310,7 +308,7 @@ static void *run(void *arg)
     m->phase = RUN_FRONTEND;
     pthread_mutex_unlock(&m->lock);
 #ifdef INNEROS_PS5
-    if (r->dashboard && platform_leave_dashboard_page(error)) { report(m,error); goto end; }
+    if (r->dashboard && platform_leave_dashboard_page(error)) log_line(m->ring,"manager","error",error);
 #endif
     pid_t pid = platform_compositor(&r->launch);
     if (pid <= 0) { report(m,"Compositor launch failed (close other foreground apps)"); goto end; }
