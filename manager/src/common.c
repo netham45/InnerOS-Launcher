@@ -215,6 +215,10 @@ int loop_bind_probe(unsigned port)
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    /* An exited manager's sockets linger on the port for a while; with
+     * SO_REUSEADDR, as the manager itself binds, only a live listener blocks. */
+    int yes = 1;
+    setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof(yes));
     int rc = bind(fd,(struct sockaddr *)&a,sizeof(a));
     int saved = errno;
     close(fd);
