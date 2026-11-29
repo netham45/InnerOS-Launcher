@@ -79,14 +79,11 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
     return 0;
 }
 
-/* A running compositor means a session is still up; two loaders cannot be
- * told apart. Otherwise reuse the one resident loader (whoever started it and
- * however its last step ended: the loader itself decides HOLD, SOFT or a full
- * re-arm), or start a fresh one. */
+/* Reuse a resident loader (it decides HOLD, SOFT or a full re-arm itself),
+ * otherwise start a fresh one. */
 int step_decision(bool incomplete, pid_t recorded, Processes p)
 {
     (void)incomplete; (void)recorded;
-    if (p.compositors || p.loaders > 1) return -1;
     return p.loaders ? 0 : 1;
 }
 
@@ -195,10 +192,6 @@ static int loader_step_owned(Manager *m, bool want_pc, int pc, char error[IO_ERR
         snprintf(error,IO_ERROR,"Cannot determine per-boot process state"); return -1;
     }
     int decision = step_decision(b.incomplete,b.pid,p);
-    if (decision < 0) {
-        if (pc >= 0) close(pc);
-        snprintf(error,IO_ERROR,p.compositors ? "A session is still running" : "More than one loader is running"); return -2;
-    }
     if (loader_request(blob,request) || (decision && !image(elf,false))) {
         if (pc >= 0) close(pc);
         snprintf(error,IO_ERROR,"Core or loader asset missing or invalid: %s",strerror(errno)); return -1;
@@ -313,9 +306,7 @@ static void *run(void *arg)
     bool want_pc = m->cfg.wait_for_pc_collector;
     pthread_mutex_unlock(&m->lock);
     if (unlink(result) && errno != ENOENT) { report(m,"Could not clear the prior session result",false); goto end; }
-    int step = loader_step(m,want_pc,error);
-    /* -2: nothing was touched (a session or a second loader is running). */
-    if (step) { report(m,error,step == -1); goto end; }
+    if (loader_step(m,want_pc,error)) { report(m,error,true); goto end; }
     if (atomic_write(r->launch.config,r->launch.recipe,r->launch.size,0600)) {
         report(m,"Could not write session.conf",false); goto end;
     }
