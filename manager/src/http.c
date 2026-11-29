@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -331,6 +332,9 @@ int http_listen(const char *bind_ip, unsigned port)
 {
     int fd = socket(AF_INET,SOCK_STREAM,0);
     if (fd < 0) return -1;
+    /* Children the manager starts must not inherit its listeners, or a
+     * listener closed for a rebind stays open and the new bind fails. */
+    fcntl(fd,F_SETFD,FD_CLOEXEC);
     int yes = 1;
     setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof(yes));
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port)};
