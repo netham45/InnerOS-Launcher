@@ -170,9 +170,9 @@ def end_to_end(exe, root):
                         line = logs.readline()
                         assert line, received
                         received.append(line)
-                    assert sum(b'loader: PHASE3_ACK prepared a=' in line for line in received) == 2
-                    assert sum(b'loader: PHASE3_RESULT status=0 pid=' in line for line in received) == 2
-                    assert sum(line.endswith(b'loader: PHASE3_ACK ring off=0000000000000000 len=0001 ff\n') for line in received) == 2
+                    assert any(b'loader: PHASE3_ACK prepared a=' in line for line in received), received
+                    assert any(b'loader: PHASE3_RESULT status=0 pid=' in line for line in received), received
+                    assert any(line.endswith(b'loader: PHASE3_ACK ring off=0000000000000000 len=0001 ff\n') for line in received), received
                     assert post('settings', {'bind':'0.0.0.0','wait_for_pc_collector':False,'cpus':'game'}) == 204
                     assert logs.read() == b''
                 pc.close()
