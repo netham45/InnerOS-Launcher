@@ -137,10 +137,23 @@ static int loader_step(Manager *m, bool want_pc, char error[IO_ERROR])
     }
     b.incomplete = true; ++b.step;
     if (boot_write(path,&b)) { snprintf(error,IO_ERROR,"Could not persist the loader step"); return -1; }
-    if (decision && platform_load(elf)) { snprintf(error,IO_ERROR,"Could not start the loader"); return -1; }
+    /* A fresh loader binds 9634 only when it starts, so the PC's existing
+     * collector can be taken on 9634 first and the loader started after it is
+     * connected. A resident loader already holds 9634: loader_collect takes the
+     * PC once the loader has accepted the manager and closed its listener. */
+    int pc = -1;
+    if (want_pc && decision) {
+        pthread_mutex_lock(&m->lock); m->phase = RUN_WAIT_PC; pthread_mutex_unlock(&m->lock);
+        pc = loader_accept_pc(m->ring,LOADER_PORT,600000);
+        pthread_mutex_lock(&m->lock); m->phase = RUN_LINUX; pthread_mutex_unlock(&m->lock);
+    }
+    if (decision && platform_load(elf)) {
+        if (pc >= 0) close(pc);
+        snprintf(error,IO_ERROR,"Could not start the loader"); return -1;
+    }
     path_make(log,m->root,"logs/loader-%s-%u.log",b.id,b.step);
     AckResult ack;
-    if (loader_collect(m->ring,LOADER_PORT,want_pc,log,120000,120000,&ack,error)) return -1;
+    if (loader_collect(m->ring,LOADER_PORT,pc,want_pc && pc < 0,log,120000,120000,&ack,error)) return -1;
     if (ack.status) { snprintf(error,IO_ERROR,"Loader step %u returned status %d",b.step,ack.status); return -1; }
     if (platform_processes(m,&p) || p.loaders != 1 || p.loader != ack.pid || (b.pid && b.pid != ack.pid) || p.compositors) {
         snprintf(error,IO_ERROR,"Loader identity changed during the step"); return -1;

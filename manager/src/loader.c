@@ -75,7 +75,7 @@ static bool result_line(const char *s, AckResult *out)
  * (ps5/loader_ack_collector.py, which keeps retrying 9634) and relays every
  * loader line to it, acknowledging the loader only after the PC's K. If the PC
  * does not connect in time or goes away, the manager acknowledges alone. */
-static int accept_pc(Ring *ring, unsigned port, unsigned wait_ms)
+int loader_accept_pc(Ring *ring, unsigned port, unsigned wait_ms)
 {
     int fd = http_listen("0.0.0.0",port);
     if (fd < 0) {
@@ -111,11 +111,11 @@ static void pc_forward(Ring *ring, int *pc, const char *line, bool terminal, uns
     close(*pc); *pc = -1;
 }
 
-int loader_collect(Ring *ring,unsigned port,bool want_pc,const char *log,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR])
+int loader_collect(Ring *ring,unsigned port,int pc_fd,bool want_pc,const char *log,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR])
 {
     *out = (AckResult){0};
     const char *problem = "Could not create the loader log";
-    int result = -1, fd = -1, pc = -1, file = open(log,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,0600);
+    int result = -1, fd = -1, pc = pc_fd, file = open(log,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,0600);
     regex_t marker;
     bool compiled = false;
     if (file < 0 || fsync(file) || sync_parent(log)) goto done;
@@ -131,7 +131,7 @@ int loader_collect(Ring *ring,unsigned port,bool want_pc,const char *log,unsigne
     if (fd < 0) goto done;
     problem = "Could not sync the loader log";
     if (durable(file,"CONNECTED")) goto done;
-    if (want_pc) pc = accept_pc(ring,port,20000);
+    if (want_pc && pc < 0) pc = loader_accept_pc(ring,port,20000);
     struct timeval timeout = {.tv_sec = 2};
     setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
     limit = mono_ms()+silence_ms;
