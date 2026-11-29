@@ -1,0 +1,71 @@
+# InnerOS Launcher
+
+![InnerOS Banner](https://i.imgur.com/dEPe7Hf.png)
+
+---
+
+## About InnerOS
+
+[InnerOS](https://netham45.org/inneros.html) runs unmodified x86-64 Linux distributions and applications on PlayStation 5 without replacing GameOS. A modified Linux Kernel Library (LKL) provides Linux syscalls, process semantics, and memory management while GameOS handles scheduling and hardware access. Linux code executes directly on the console's x86-64 processor.
+
+The PS5 configuration runs as a foreground game session, with a Linux desktop, graphics, audio, input, storage, and networking provided through the InnerOS components. FreeBSD is also supported as a development host. InnerOS releases are free; [Patreon](https://www.patreon.com/InnerOS) is an optional way to support development.
+
+
+---
+
+## About This Repo
+
+**InnerOS-Launcher** is the installation and session manager for InnerOS on PS5. It installs the required runtime files, manages Linux installations and storage, and starts and stops Linux sessions from a web interface.
+
+The launcher brings together release artifacts from [InnerOS-Kernel](https://github.com/netham45/InnerOS-Kernel), [InnerOS-Frontend](https://github.com/netham45/InnerOS-Frontend), and [InnerOS-Images](https://github.com/netham45/InnerOS-Images). Its manager handles configuration, provisioner sessions, Linux startup, logging, and the foreground compositor. The web interface lets users create, import, configure, launch, and manage Linux installations.
+
+---
+
+## Technical Usage
+
+### Build the manager on Linux
+
+A local build needs a C toolchain and development libraries for `libyaml`, `json-c`, OpenSSL, `libarchive`, and zlib.
+
+```sh
+make
+./build/host/inneros-manager --root /tmp/inneros-dev
+```
+
+The manager serves its local web interface on port **9640** by default. The host platform backend is used for development and testing; it does not run PS5 kernel components.
+
+### Package a PS5 release
+
+The release bundle uses exact component versions from [`deps/pins.json`](deps/pins.json). The packaging script downloads and verifies the corresponding release artifacts, builds the manager, and creates the installable launcher ELF.
+
+```sh
+bash package/build.sh --tag v0.1.0
+```
+
+Output is written under `build/package/`, including `inneros-launcher.elf` and `bundle-contents.json`. On a version tag, [GitHub Actions](.github/workflows/release.yml) runs the same packaging process and publishes the release.
+
+The bundle contains the kernel core, its production module loader, the compositor and runtime libraries, the Linux provisioner, and the manager. The runtime files are installed under `/data/inneros` on the PS5.
+
+### Run tests
+
+```sh
+make test-b7     # HTTP/WebSocket and log tests
+make test-b8     # Session lifecycle tests
+make test-b11    # Installation workflow tests
+make test-b12    # Bundle extraction tests
+```
+
+Some tests use paths configured by `KERNEL` or `IMAGES` in the Makefile. See [`manager/tests/`](manager/tests/) for the test fixtures and [`package/test.py`](package/test.py) for packaging checks.
+
+### Session startup
+
+When an installation is launched, the manager prepares the session configuration, starts or reuses the production loader, initializes the Linux core, and launches the frontend compositor with the selected root filesystem and memory settings. Session shutdown returns control to GameOS and releases the foreground environment.
+
+---
+
+## Credits
+
+Uses components and build artifacts from the other InnerOS repositories, as well as the PS5 homebrew loader libraries credited in the source.
+
+License: **GPL-3.0-or-later**. See [LICENSE](LICENSE) and the source headers.
+
