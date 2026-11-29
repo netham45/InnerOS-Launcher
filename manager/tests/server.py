@@ -19,7 +19,7 @@ def lan_addr():
 
 
 def config(root, port):
-    return dict(http=dict(bind='0.0.0.0', port=port), streamer=dict(wait=False, wait_s=2),
+    return dict(http=dict(bind='0.0.0.0', port=port), streamer=dict(wait_for_pc_collector=False),
                 logs=dict(ring_lines=1000, max_mib=1), sockets=dict(dir=str(root/'run/sock')),
                 dns=dict(servers=['1.1.1.1', '2606:4700:4700::1111']), autoload_offered=False)
 
@@ -104,7 +104,7 @@ if __name__ == '__main__':
             assert p.returncode == 1 and startup.read_text().splitlines()[-1].startswith('Load access token: errno=')
         old_token = 'deadbeef'*8
         (root/'token').write_text(old_token)
-        cfg.write_text(json.dumps(dict(config(root,port), open_browser=False)))
+        cfg.write_text(json.dumps(dict(config(root,port), open_browser=False, streamer=dict(wait=True, wait_s=2))))
         assets = root/'assets'
         assets.mkdir()
         tile_assets = Path(__file__).resolve().parents[2]/'assets/tiles/ps5'
@@ -123,7 +123,8 @@ if __name__ == '__main__':
             assert 'open_browser' not in settings and settings['cpus'] == 'game'
             migrated = json.loads(cfg.read_text())
             assert 'open_browser' not in migrated and migrated['cpus'] == 'game'
-            change = {'bind':'0.0.0.0','wait':False}
+            assert settings['streamer'] == migrated['streamer'] == {'wait_for_pc_collector':False}
+            change = {'bind':'0.0.0.0','wait_for_pc_collector':False}
             assert post(local,'/api/settings',dict(change,cpus='all'))[0] == 403
             for mode in ('all', 'game', 'all'):
                 assert post(local,'/api/settings',dict(change,cpus=mode),**csrf)[0] == 204
@@ -140,9 +141,9 @@ if __name__ == '__main__':
             status, _, html = get(lan,'/')
             assert status == 200
             for fragment in (b'id="installations-title"', b'data-panel="settings-panel"', b'id="autoload-setting"',
-                             b'id="access-code"', b'maxlength="8"', b'Wait for a log viewer', b'id="run-steps"'):
+                             b'id="access-code"', b'maxlength="8"', b'Wait for the PC log collector', b'id="run-steps"'):
                 assert fragment in html, fragment
-            assert b'open_browser' not in html and b'Linux on your PS5' not in html
+            assert b'open_browser' not in html and b'Linux on your PS5' not in html and b'Wait for a log viewer' not in html
             assert html.count(b'name="swap_gib"') == 1 and b'id="settings-swap"' in html
             cpu_toggle = re.search(rb'<label[^>]*>[^<]*<span>Use all CPU cores<small>(.*?)</small></span><input ([^>]*)></label>', html)
             assert cpu_toggle and b'all 16 CPU threads' in cpu_toggle[1] and b'13 game cores only' in cpu_toggle[1]

@@ -93,16 +93,10 @@ void ws_serve(Manager *m, int fd, const char *session, const char *key, uint64_t
     accept[28] = 0;
     char reply[200];
     int len = snprintf(reply,sizeof(reply),"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n",accept);
-    bool joined = false;
     if (fd_write(fd,reply,(size_t)len)) goto end;
     int sendbuf = 32768;
     setsockopt(fd,SOL_SOCKET,SO_SNDBUF,&sendbuf,sizeof(sendbuf));
     if (fcntl(fd,F_SETFL,O_NONBLOCK) < 0) goto end;
-    pthread_mutex_lock(&m->lock);
-    if (session && secret_equal(session,m->session,IO_SESSION)) {
-        ++m->lan_viewers; joined = true; pthread_cond_broadcast(&m->changed);
-    }
-    pthread_mutex_unlock(&m->lock);
     bool live = false;
     uint64_t ping = mono_ms(), last = ping;
     size_t used = 0;
@@ -133,7 +127,6 @@ void ws_serve(Manager *m, int fd, const char *session, const char *key, uint64_t
     }
 end:
     pthread_mutex_lock(&m->lock);
-    if (joined) --m->lan_viewers;
     --m->viewers;
     pthread_mutex_unlock(&m->lock);
 }

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "inneros.h"
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -209,40 +210,134 @@ void log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
     if (fd >= 0) close(fd);
 }
 
+/* Every client of the 9641 forwarder gets the same stream: ring lines from
+ * serve_log and the loader's data records straight from loader_collect. One
+ * lock keeps whole lines from the two writers from interleaving. */
+#define RELAY_SLOTS 5
+static pthread_mutex_t relay_lock = PTHREAD_MUTEX_INITIALIZER;
+static int relay_fds[RELAY_SLOTS] = {-1,-1,-1,-1,-1};
+static bool relay_dead[RELAY_SLOTS];
+
+static bool send_all(int fd, const char *p, size_t n)
+{
+    uint64_t deadline = mono_ms()+2000;
+    while (n) {
+        ssize_t w = write(fd,p,n);
+        if (w > 0) { p += w; n -= (size_t)w; continue; }
+        if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
+        uint64_t now = mono_ms();
+        if (now >= deadline) return false;
+        struct pollfd q = {fd,POLLOUT,0};
+        poll(&q,1,(int)(deadline-now));
+    }
+    return true;
+}
+
+static void relay_set(size_t i, int fd)
+{
+    pthread_mutex_lock(&relay_lock);
+    relay_fds[i] = fd;
+    relay_dead[i] = false;
+    pthread_mutex_unlock(&relay_lock);
+}
+
+static void relay_close(struct pollfd *sockets, size_t i)
+{
+    relay_set(i,-1);
+    close(sockets[i].fd);
+    sockets[i].fd = -1;
+}
+
+static int relay_line(size_t i, const LogLine *l)
+{
+    char b[1200];
+    int size = snprintf(b,sizeof(b),"[%" PRIu64 " ms] %s: %s\n",l->ms,l->source,l->text);
+    pthread_mutex_lock(&relay_lock);
+    bool ok = !relay_dead[i] && relay_fds[i] >= 0 && send_all(relay_fds[i],b,(size_t)size);
+    if (!ok) relay_dead[i] = true;
+    pthread_mutex_unlock(&relay_lock);
+    return ok ? 0 : -1;
+}
+
+void log_relay_raw(const char *source, const char *text)
+{
+    size_t need = strlen(text)+strlen(source)+48;
+    char *b = malloc(need);
+    if (!b) return;
+    int size = snprintf(b,need,"[%" PRIu64 " ms] %s: %s\n",mono_ms(),source,text);
+    pthread_mutex_lock(&relay_lock);
+    for (size_t i = 0; i < RELAY_SLOTS; ++i)
+        if (relay_fds[i] >= 0 && !relay_dead[i] && !send_all(relay_fds[i],b,(size_t)size)) relay_dead[i] = true;
+    pthread_mutex_unlock(&relay_lock);
+    free(b);
+}
+
 static void *serve_log(void *context)
 {
     Manager *m = context;
-    int listener = http_listen("127.0.0.1",9641);
-    if (listener < 0) return NULL;
-    int viewers[4] = {-1,-1,-1,-1};
-    uint64_t cursors[4] = {0};
+    struct pollfd sockets[] = {{-1,POLLIN,0},{-1,POLLIN,0},{-1,POLLIN,0},{-1,POLLIN,0},{-1,POLLIN,0}};
+    bool remote[sizeof(sockets)/sizeof(*sockets)] = {0};
+    uint64_t cursors[sizeof(sockets)/sizeof(*sockets)] = {0};
+    const size_t count = sizeof(sockets)/sizeof(*sockets);
+    bool configured = false, lan = false;
     while (true) {
         pthread_mutex_lock(&m->lock);
-        bool stop = m->exiting;
-        pthread_mutex_unlock(&m->lock);
-        if (stop) break;
-        struct pollfd p = {listener,POLLIN,0};
-        if (poll(&p,1,100) > 0) {
-            int fd = accept(listener,NULL,NULL);
-            size_t i;
-            for (i = 0; i < 4 && viewers[i] >= 0; ++i) {}
-            if (fd >= 0 && i < 4 && !fcntl(fd,F_SETFL,O_NONBLOCK)) { viewers[i] = fd; cursors[i] = 0; }
-            else if (fd >= 0) close(fd);
+        if (m->exiting) { pthread_mutex_unlock(&m->lock); break; }
+        if (!configured || lan != m->cfg.wait_for_pc_collector) {
+            if (sockets[0].fd >= 0) close(sockets[0].fd);
+            for (size_t i = 1; i < count; ++i) if (sockets[i].fd >= 0 && remote[i]) relay_close(sockets,i);
+            configured = true;
+            lan = m->cfg.wait_for_pc_collector;
+            int fd = http_listen(lan ? "0.0.0.0" : "127.0.0.1",9641);
+            if (fd >= 0 && fcntl(fd,F_SETFL,O_NONBLOCK)) { close(fd); fd = -1; }
+            sockets[0].fd = fd;
+            m->log_pc_connected = false;
+            m->log_relay_failed = lan && fd < 0;
+            pthread_cond_broadcast(&m->changed);
         }
-        for (size_t i = 0; i < 4; ++i) if (viewers[i] >= 0) {
-            LogLine l;
-            int n = ring_next(m->ring,&cursors[i],&l);
-            if (n == 2) { close(viewers[i]); viewers[i] = -1; continue; }
-            for (unsigned burst = 0; n == 1 && burst < IO_RING; ++burst) {
-                char b[1200];
-                int size = snprintf(b,sizeof(b),"[%" PRIu64 " ms] %s: %s\n",l.ms,l.source,l.text);
-                if (write(viewers[i],b,(size_t)size) != size) { close(viewers[i]); viewers[i] = -1; break; }
-                if (burst+1 < IO_RING) n = ring_next(m->ring,&cursors[i],&l);
+        pthread_mutex_unlock(&m->lock);
+
+        if (poll(sockets,count,100) < 0) continue;
+        pthread_mutex_lock(&m->lock);
+        if (m->exiting || lan != m->cfg.wait_for_pc_collector) {
+            pthread_mutex_unlock(&m->lock);
+            continue;
+        }
+        for (size_t i = 1; i < count; ++i) if (sockets[i].fd >= 0 && sockets[i].revents) {
+            /* The collector never writes; POLLIN also detects an idle peer closing. */
+            relay_close(sockets,i);
+        }
+        if (sockets[0].revents & POLLIN) {
+            struct sockaddr_in peer;
+            socklen_t len = sizeof(peer);
+            int fd = accept(sockets[0].fd,(struct sockaddr *)&peer,&len);
+            if (fd >= 0) {
+                bool pc = (ntohl(peer.sin_addr.s_addr)>>24) != 127;
+                size_t i = 1;
+                while (i < count && sockets[i].fd >= 0) ++i;
+                if (i == count || (pc && !lan) || fcntl(fd,F_SETFL,O_NONBLOCK)) close(fd);
+                else { sockets[i].fd = fd; remote[i] = pc; cursors[i] = 0; relay_set(i,fd); }
             }
         }
+        bool connected = false;
+        for (size_t i = 1; i < count; ++i) if (sockets[i].fd >= 0) {
+            LogLine l;
+            for (unsigned burst = 0; burst < IO_RING; ++burst) {
+                int n = ring_next(m->ring,&cursors[i],&l);
+                if (!n) break;
+                if (n == 2 || relay_line(i,&l)) {
+                    relay_close(sockets,i); break;
+                }
+            }
+            connected |= remote[i] && sockets[i].fd >= 0;
+        }
+        if (connected != m->log_pc_connected) {
+            m->log_pc_connected = connected;
+            pthread_cond_broadcast(&m->changed);
+        }
+        pthread_mutex_unlock(&m->lock);
     }
-    for (size_t i = 0; i < 4; ++i) if (viewers[i] >= 0) close(viewers[i]);
-    close(listener);
+    for (size_t i = 0; i < count; ++i) if (sockets[i].fd >= 0) { if (i) relay_set(i,-1); close(sockets[i].fd); }
     return NULL;
 }
 
@@ -250,4 +345,5 @@ void log_serve(Manager *m)
 {
     pthread_t thread;
     if (!pthread_create(&thread,NULL,serve_log,m)) pthread_detach(thread);
+    else m->log_relay_failed = true;
 }

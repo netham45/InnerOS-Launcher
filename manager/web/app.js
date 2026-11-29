@@ -74,6 +74,7 @@ function launchPhase(phase) {
         else step.removeAttribute('aria-current');
     }
     if (active >= 0) $('run-status').textContent = steps[active].textContent;
+    else if (phase === 'collector') $('run-status').textContent = 'Waiting for the PC log collector on port 9641…';
 }
 async function launch(id, name, opener, dashboard = false) {
     $('run-name').textContent = name;
@@ -336,6 +337,7 @@ function card(item, status, openDetails) {
 
 function statusText(status) {
     if (!status.busy) return status.message || (status.restart_required ? 'PS5 restart required' : 'Ready');
+    if (status.phase === 'collector') return 'Waiting for the PC log collector on port 9641…';
     const op = status.operation;
     if (!op) return status.active ? `Running ${status.active}` : 'Busy';
     const name = status.active ? ` ${status.active}` : '';
@@ -403,9 +405,8 @@ async function open() {
         const cfg = await api('settings');
         const f = $('settings').elements;
         f.bind.checked = cfg.http.bind === '0.0.0.0';
-        f.wait.checked = cfg.streamer.wait;
+        f.wait_for_pc_collector.checked = cfg.streamer.wait_for_pc_collector;
         f.cpus.checked = cfg.cpus === 'all';
-        $('wait-seconds').textContent = cfg.streamer.wait_s;
         $('autoload-setting').hidden = !cfg.autoload_available;
         $('autoload').checked = cfg.autoload;
         $('token').textContent = cfg.token;
@@ -444,7 +445,8 @@ $('settings').onsubmit = async ev => {
     ev.preventDefault();
     const f = ev.target.elements;
     try {
-        await api('settings', {bind:f.bind.checked ? '0.0.0.0' : '127.0.0.1', wait:f.wait.checked,
+        await api('settings', {bind:f.bind.checked ? '0.0.0.0' : '127.0.0.1',
+            wait_for_pc_collector:f.wait_for_pc_collector.checked,
             cpus:f.cpus.checked ? 'all' : 'game'});
         notice(null, 'Settings saved.');
     } catch(e) { requestError(e); }

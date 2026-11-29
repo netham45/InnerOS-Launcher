@@ -296,7 +296,7 @@ int settings_save(const char *path, const Settings *c)
         *l = json_object_new_object(), *p = json_object_new_object(), *d = json_object_new_object(), *a = json_object_new_array();
 #define ADD(obj, key, type, val) json_object_object_add(obj,key,json_object_new_##type(val))
     ADD(h,"bind",string,c->bind); ADD(h,"port",int,c->port);
-    ADD(s,"wait",boolean,c->wait); ADD(s,"wait_s",int,c->wait_s);
+    ADD(s,"wait_for_pc_collector",boolean,c->wait_for_pc_collector);
     ADD(l,"ring_lines",int,IO_RING); ADD(l,"max_mib",int,c->max_mib);
     ADD(p,"dir",string,c->sockets);
     for (unsigned i = 0; i < c->dns_count; ++i) json_object_array_add(a,json_object_new_string(c->dns[i]));
@@ -321,14 +321,19 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     const char *bind = string_field(h,"bind"), *sock = string_field(p,"dir");
     char problem[IO_ERROR];
     if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib cpus",problem,"manager") ||
-        !allowed(h,"bind port",problem,"http") || !allowed(s,"wait wait_s",problem,"streamer") ||
+        !allowed(h,"bind port",problem,"http") || !allowed(s,"wait_for_pc_collector wait wait_s",problem,"streamer") ||
         !allowed(l,"ring_lines max_mib",problem,"logs") || !allowed(p,"dir",problem,"sockets") ||
         !allowed(d,"servers",problem,"dns")) goto bad;
 #define CHECK(key, cond) do { if (!(cond)) { snprintf(problem,IO_ERROR,"%s: invalid or missing value",key); goto bad; } } while (0)
     CHECK("http.bind",bind && (!strcmp(bind,"127.0.0.1") || !strcmp(bind,"0.0.0.0")));
     CHECK("http.port",range(h,"port",1,65535));
-    CHECK("streamer.wait",json_object_is_type(field(s,"wait"),json_type_boolean));
-    CHECK("streamer.wait_s",range(s,"wait_s",0,120));
+    json_object *collector, *old_wait, *old_timeout;
+    bool has_collector = json_object_object_get_ex(s,"wait_for_pc_collector",&collector);
+    bool has_old_wait = json_object_object_get_ex(s,"wait",&old_wait);
+    bool has_old_timeout = json_object_object_get_ex(s,"wait_s",&old_timeout);
+    if (has_collector) CHECK("streamer.wait_for_pc_collector",json_object_is_type(collector,json_type_boolean));
+    if (!has_collector || has_old_wait) CHECK("streamer.wait",json_object_is_type(old_wait,json_type_boolean));
+    if (!has_collector || has_old_timeout) CHECK("streamer.wait_s",range(s,"wait_s",0,120));
     CHECK("logs.ring_lines",range(l,"ring_lines",IO_RING,IO_RING));
     CHECK("logs.max_mib",range(l,"max_mib",1,1024));
     CHECK("sockets.dir",safe_text(sock,sizeof(((struct sockaddr_un *)0)->sun_path)-20,false) && *sock == '/' && !strstr(sock,"/../"));
@@ -354,11 +359,12 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
 #undef CHECK
     strcpy(c->bind,bind); strcpy(c->sockets,sock);
     c->port = json_object_get_int(field(h,"port")); c->max_mib = json_object_get_int(field(l,"max_mib"));
-    c->wait_s = json_object_get_int(field(s,"wait_s")); c->wait = json_object_get_boolean(field(s,"wait"));
+    /* A WebSocket wait did not opt in to exposing a separate TCP port. */
+    c->wait_for_pc_collector = has_collector && json_object_get_boolean(collector);
     c->autoload_offered = json_object_get_boolean(field(o,"autoload_offered"));
     c->all_cpus = all_cpus;
     json_object_put(o);
-    if ((migrate || !has_cpus) && settings_save(path,c)) {
+    if ((migrate || !has_cpus || !has_collector || has_old_wait || has_old_timeout) && settings_save(path,c)) {
         snprintf(problem,sizeof(problem),"Could not migrate manager settings: %s",strerror(errno));
         with_location(path,problem,error);
         return -1;

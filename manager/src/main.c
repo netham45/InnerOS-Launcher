@@ -82,7 +82,7 @@ int main(int argc, char **argv)
     bool first = lstat(settings,&st) && errno == ENOENT;
     if (first) {
         startup_note(startup,"Writing default settings",NULL);
-        m.cfg = (Settings){.bind = "127.0.0.1",.port = IO_PORT,.wait_s = 10,.max_mib = 16,
+        m.cfg = (Settings){.bind = "127.0.0.1",.port = IO_PORT,.max_mib = 16,
             .dns_count = 3,.dns = {"1.1.1.1","8.8.8.8","9.9.9.9"}};
 #ifdef INNEROS_PS5
         strcpy(m.cfg.sockets,PS5_RUNTIME_SOCKETS);
@@ -125,6 +125,7 @@ int main(int argc, char **argv)
     close(fd);
     pthread_mutex_lock(&m.lock);
     m.exiting = true;
+    pthread_cond_broadcast(&m.changed);
     while (m.clients) pthread_cond_wait(&m.changed,&m.lock);
     pthread_mutex_unlock(&m.lock);
     /* Resident payload owns the ring and detached log transport until exit. */

@@ -7,7 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 
 static bool image(const char *path, bool writeable)
@@ -202,15 +201,20 @@ static void *run(void *arg)
     Manager *m = r->m;
     char error[IO_ERROR], path[PATH_MAX], result[PATH_MAX];
     bool restart = false;
-    pthread_mutex_lock(&m->lock);
-    if (m->cfg.wait && m->cfg.wait_s && !m->lan_viewers) {
-        struct timespec deadline;
-        clock_gettime(CLOCK_REALTIME,&deadline); deadline.tv_sec += m->cfg.wait_s;
-        while (!m->lan_viewers && !m->exiting && !pthread_cond_timedwait(&m->changed,&m->lock,&deadline)) {}
-    }
-    pthread_mutex_unlock(&m->lock);
     path_make(path,m->root,"state/%s.json",r->id);
     path_make(result,m->root,"run/last_session.json");
+    pthread_mutex_lock(&m->lock);
+    while (m->cfg.wait_for_pc_collector && !m->log_pc_connected && !m->log_relay_failed && !m->exiting) {
+        m->phase = RUN_WAIT_PC;
+        pthread_cond_wait(&m->changed,&m->lock);
+    }
+    bool exiting = m->exiting, no_relay = m->cfg.wait_for_pc_collector && m->log_relay_failed;
+    m->phase = RUN_LINUX;
+    pthread_mutex_unlock(&m->lock);
+    if (exiting || no_relay) {
+        report(m,exiting ? "Manager is stopping" : "Could not open the PC log relay on TCP port 9641",false);
+        goto end;
+    }
     if (unlink(result) && errno != ENOENT) { report(m,"Could not clear the prior session result",false); goto end; }
     if (loader_step(m,error)) { report(m,error,true); goto end; }
     if (atomic_write(r->launch.config,r->launch.recipe,r->launch.size,0600)) {

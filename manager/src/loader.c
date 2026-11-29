@@ -114,6 +114,7 @@ int loader_collect(Ring *ring,unsigned port,const char *log,unsigned connect_ms,
             problem = "Could not sync the loader log";
             if (durable(file,start)) goto done;
             if (!raw && ring) log_line(ring,"loader",terminal && out->status ? "error" : "info",start);
+            else if (raw) log_relay_raw("loader",start);
             if (terminal) { result = 0; goto done; }
             problem = "Could not acknowledge the loader marker";
             if (fd_write(fd,"K",1)) goto done;

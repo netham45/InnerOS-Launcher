@@ -9,11 +9,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from server import config, request, wait_port
+from server import config, lan_addr, request, wait_port, ws
 
 LOCAL = '127.0.0.1'
 HEAD = {'X-InnerOS':'1'}
 MARKER = b'PHASE3_ACK test a=0000000000000000 b=0000000000000001\n'
+RELAY = 9641
 
 
 def recorded(kernel, rel, status):
@@ -60,6 +61,8 @@ with socket.socket() as server:
         with server.accept()[0] as conn:
             conn.sendall(b'PHASE3_ACK prepared a=0000000000000000 b=0000000000000000\\n')
             assert conn.recv(1) == b'K'
+            conn.sendall(b'PHASE3_ACK ring off=0000000000000000 len=0001 ff\\n')
+            assert conn.recv(1) == b'K'
             conn.sendall(f'PHASE3_RESULT status=0 pid={os.getpid()} last=terminal\\n'.encode())
 '''
 COMPOSITOR = '''import json, os, signal, socket, time
@@ -85,6 +88,36 @@ with socket.socket() as logs:
 '''
 
 
+def relay_connect(addr):
+    deadline = time.monotonic()+2
+    while True:
+        try:
+            return socket.create_connection((addr, RELAY), timeout=2)
+        except ConnectionRefusedError:
+            if time.monotonic() >= deadline: raise
+            time.sleep(.02)
+
+
+def expect_loopback_only(lan):
+    with relay_connect(LOCAL), socket.socket() as probe:
+        probe.settimeout(1)
+        assert probe.connect_ex((lan, RELAY)) != 0
+
+
+def connect_pc_while_waiting(root, lan, port, status):
+    deadline = time.monotonic()+2
+    while status()['phase'] == 'linux' and time.monotonic()<deadline: time.sleep(.02)
+    assert status()['phase'] == 'collector'
+    assert json.loads((root/'run/boot.json').read_text())['step'] == 1
+    sock, stream, reply, _ = ws(lan,port,'/ws/logs?token='+(root/'token').read_text())
+    with sock, stream, relay_connect(LOCAL) as local, local.makefile('rb') as lines:
+        assert b'101' in reply
+        assert b'InnerOS manager listening' in lines.readline()
+        assert status()['phase'] == 'collector'
+        assert json.loads((root/'run/boot.json').read_text())['step'] == 1
+    return relay_connect(lan)
+
+
 def end_to_end(exe, root):
     with socket.socket() as s:
         s.bind((LOCAL, 0)); port = s.getsockname()[1]
@@ -95,6 +128,8 @@ def end_to_end(exe, root):
     proc = subprocess.Popen([exe,'--root',str(root)],stderr=subprocess.PIPE)
     try:
         wait_port(port,proc)
+        lan = lan_addr()
+        expect_loopback_only(lan)
         for ident in ('demo','other'):
             dirpath = root/'disks'/ident
             dirpath.mkdir(); (dirpath/'root.img').write_bytes(b'host-image')
@@ -117,6 +152,7 @@ def end_to_end(exe, root):
             assert post('run/'+ident, {'dashboard': i == 2}) == 202
             assert post('run/demo') == 409 and post('upgrade') == 409
             assert post('settings/swap', {'swap_gib':0 if i < 3 else 1}) == 409
+            pc = connect_pc_while_waiting(root,lan,port,status) if i == 2 else None
             stop = time.monotonic()+3
             while not frontend.exists() and time.monotonic()<stop: time.sleep(.02)
             assert frontend.exists() and status()['phase'] == 'frontend', status()
@@ -127,8 +163,22 @@ def end_to_end(exe, root):
             ready.touch()
             while status()['phase'] != 'ready' and time.monotonic()<stop: time.sleep(.02)
             assert status()['phase'] == 'ready', status()
-            if i < 3:
-                assert post('settings', {'bind':'0.0.0.0','wait':False,'cpus':'all' if i == 1 else 'game'}) == 204
+            if pc:
+                with pc.makefile('rb') as logs:
+                    received = []
+                    while b'session: guest booted' not in b''.join(received):
+                        line = logs.readline()
+                        assert line, received
+                        received.append(line)
+                    assert sum(b'loader: PHASE3_ACK prepared a=' in line for line in received) == 2
+                    assert sum(b'loader: PHASE3_RESULT status=0 pid=' in line for line in received) == 2
+                    assert sum(line.endswith(b'loader: PHASE3_ACK ring off=0000000000000000 len=0001 ff\n') for line in received) == 2
+                    assert post('settings', {'bind':'0.0.0.0','wait_for_pc_collector':False,'cpus':'game'}) == 204
+                    assert logs.read() == b''
+                pc.close()
+                expect_loopback_only(lan)
+            if i == 1:
+                assert post('settings', {'bind':'0.0.0.0','wait_for_pc_collector':True,'cpus':'all'}) == 204
             assert post(op) == 202
             while status()['busy'] and time.monotonic()<stop: time.sleep(.04)
             assert not status()['busy'], status()
@@ -136,6 +186,9 @@ def end_to_end(exe, root):
             assert json.loads((root/f'state/{ident}.json').read_text())['last_session']['reason'] == reason
             record = json.loads((root/'run/boot.json').read_text())
             assert record['step'] == i and not record['incomplete']
+            local_log = next((root/'logs').glob(f'loader-*-{i}.log')).read_bytes()
+            assert b'PHASE3_ACK prepared a=' in local_log and b'PHASE3_ACK ring off=' in local_log
+            assert b'PHASE3_RESULT status=0 pid=' in local_log
             if i == 1: first_pid = record['loader_pid']
             assert first_pid == record['loader_pid']
             if i == 2: assert post('settings/swap', {'swap_gib':0}) == 204
