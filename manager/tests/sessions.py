@@ -176,6 +176,8 @@ def end_to_end(exe, root):
                     logs.read()  # the PC connection is closed (EOF, not a timeout)
                 pc.close()
                 expect_loopback_only(lan)
+            if i == 2:
+                assert post('settings', {'bind':'0.0.0.0','wait_for_pc_collector':False,'cpus':'game'}) == 204
             if i == 1:
                 assert post('settings', {'bind':'0.0.0.0','wait_for_pc_collector':False,'cpus':'all'}) == 204
             assert post(op) == 202
