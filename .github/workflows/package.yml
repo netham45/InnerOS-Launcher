@@ -1,9 +1,5 @@
 name: Package InnerOS Launcher
 on:
-  push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
   workflow_call:
     secrets:
       INNEROS_KERNEL_TOKEN:
@@ -19,14 +15,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Install host build dependencies
+      - name: Install packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libyaml-dev libjson-c-dev libssl-dev libarchive-dev zlib1g-dev podman
-      - name: Test launcher on Linux
-        run: |
-          make test-b7 test-b8 test-b11 test-b12 test-b10
-          PYTHONDONTWRITEBYTECODE=1 python3 package/test.py
+          sudo apt-get install -y podman
       - name: Package pinned component releases
         env:
           # Fine-grained PAT with Contents: read on InnerOS-Kernel and InnerOS-Images.
