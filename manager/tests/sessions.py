@@ -177,7 +177,7 @@ def end_to_end(exe, root):
                 pc.close()
                 expect_loopback_only(lan)
             if i == 1:
-                assert post('settings', {'bind':'0.0.0.0','wait_for_pc_collector':True,'cpus':'all'}) == 204
+                assert post('settings', {'bind':'0.0.0.0','wait_for_pc_collector':False,'cpus':'all'}) == 204
             assert post(op) == 202
             while status()['busy'] and time.monotonic()<stop: time.sleep(.04)
             assert not status()['busy'], status()
