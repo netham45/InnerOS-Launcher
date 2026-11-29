@@ -316,7 +316,7 @@ static void *serve_log(void *context)
                 bool pc = (ntohl(peer.sin_addr.s_addr)>>24) != 127;
                 size_t i = 1;
                 while (i < count && sockets[i].fd >= 0) ++i;
-                if (i == count || (pc && !lan) || fcntl(fd,F_SETFL,O_NONBLOCK)) close(fd);
+                if (i == count || (pc && !lan) || fcntl(fd,F_SETFD,FD_CLOEXEC) || fcntl(fd,F_SETFL,O_NONBLOCK)) close(fd);
                 else { sockets[i].fd = fd; remote[i] = pc; cursors[i] = 0; relay_set(i,fd); }
             }
         }
