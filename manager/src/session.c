@@ -144,11 +144,14 @@ static void *pc_collector_thread(void *context)
         if (!want && listener >= 0) { close(listener); listener = -1; set_listening(m,false); }
         if (want && listener < 0 && (listener = http_listen("0.0.0.0",LOADER_PORT)) >= 0) set_listening(m,true);
         if (held >= 0) {
-            /* An idle PC collector never writes: readable means it went away. */
+            /* The PC answers each forwarded log line with K: drain those; EOF or an error means it went away. */
             struct pollfd p = {held,POLLIN,0};
-            if (poll(&p,1,0) > 0) {
+            char k[256];
+            ssize_t got = 1;
+            while (poll(&p,1,0) > 0 && (got = recv(held,k,sizeof(k),MSG_DONTWAIT)) > 0) {}
+            if (got <= 0 && !(got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))) {
                 pthread_mutex_lock(&m->lock);
-                if (m->pc_collector == held) { close(held); m->pc_collector = -1; }
+                if (m->pc_collector == held) { log_pc_sink(-1); close(held); m->pc_collector = -1; }
                 pthread_mutex_unlock(&m->lock);
                 log_line(m->ring,"manager","info","PC loader collector disconnected");
             }
@@ -164,6 +167,7 @@ static void *pc_collector_thread(void *context)
         setsockopt(pc,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
         pthread_mutex_lock(&m->lock);
         m->pc_collector = pc;
+        log_pc_sink(pc);
         pthread_cond_broadcast(&m->changed);
         pthread_mutex_unlock(&m->lock);
         log_line(m->ring,"manager","info","PC loader collector connected on TCP 9634");
@@ -234,6 +238,7 @@ static int loader_step(Manager *m, bool want_pc, char error[IO_ERROR])
         pthread_cond_timedwait(&m->changed,&m->lock,&t);
     }
     int pc = m->pc_collector; m->pc_collector = -1;
+    log_pc_sink(-1);
     pthread_mutex_unlock(&m->lock);
     int rc = loader_step_owned(m,want_pc,pc,error);
     pthread_mutex_lock(&m->lock);

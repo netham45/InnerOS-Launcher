@@ -57,11 +57,40 @@ void ring_destroy(Ring *r)
     free(r);
 }
 
+/* The PC collector connected on TCP 9634 between loader steps: every manager
+ * log line goes to it, in the loader's raw-record format it already records. */
+static pthread_mutex_t pc_lock = PTHREAD_MUTEX_INITIALIZER;
+static int pc_sink = -1;
+static uint64_t pc_seq;
+
+void log_pc_sink(int fd)
+{
+    pthread_mutex_lock(&pc_lock);
+    pc_sink = fd;
+    pthread_mutex_unlock(&pc_lock);
+}
+
+static void pc_send(const char *text, size_t n)
+{
+    static const char hex[] = "0123456789abcdef";
+    char b[64+2*1200];
+    if (n > 1200) n = 1200;
+    pthread_mutex_lock(&pc_lock);
+    if (pc_sink >= 0) {
+        int k = snprintf(b,sizeof(b),"PHASE3_ACK sys-buf off=%016" PRIx64 " len=%04zx ",pc_seq++,n);
+        for (size_t i = 0; i < n; ++i) { b[k++] = hex[(unsigned char)text[i] >> 4]; b[k++] = hex[(unsigned char)text[i] & 15]; }
+        b[k++] = '\n';
+        if (fd_write(pc_sink,b,(size_t)k)) pc_sink = -1;
+    }
+    pthread_mutex_unlock(&pc_lock);
+}
+
 static void persist(Ring *r, const char *source, const char *level, const char *text)
 {
     char b[1200];
     int n = snprintf(b,sizeof(b),"[%" PRIu64 " ms] %s %s: %s\n",epoch_ms(),source,level,text);
     if (n < 0 || (size_t)n >= sizeof(b)) return;
+    pc_send(b,(size_t)n);
     if (r->bytes + (unsigned)n > r->limit) {
         if (r->out >= 0) close(r->out);
         r->out = -1;
@@ -266,6 +295,7 @@ void log_relay_raw(const char *source, const char *text)
     char *b = malloc(need);
     if (!b) return;
     int size = snprintf(b,need,"[%" PRIu64 " ms] %s: %s\n",mono_ms(),source,text);
+    pc_send(b,(size_t)size);
     pthread_mutex_lock(&relay_lock);
     for (size_t i = 0; i < RELAY_SLOTS; ++i)
         if (relay_fds[i] >= 0 && !relay_dead[i] && !send_all(relay_fds[i],b,(size_t)size)) relay_dead[i] = true;

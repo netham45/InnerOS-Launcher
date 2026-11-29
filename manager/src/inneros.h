@@ -94,6 +94,7 @@ Ring *ring_create(const char *root, unsigned max_mib);
 void ring_destroy(Ring *r);
 void log_line(Ring *r, const char *source, const char *level, const char *text);
 void log_relay_raw(const char *source, const char *text);
+void log_pc_sink(int fd);
 int ring_next(Ring *r, uint64_t *seq, LogLine *line); /* 2=gap, 1=line, 0=wait */
 typedef struct { char step[9]; int error; } SwapFailure;
 bool swap_failure(const char *line, SwapFailure *swap);
