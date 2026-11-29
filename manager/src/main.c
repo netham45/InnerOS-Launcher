@@ -48,7 +48,7 @@ static int startup_failed(int fd, const char *stage, const char *detail)
 
 int main(int argc, char **argv)
 {
-    static Manager m = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER};
+    static Manager m = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER, .pc_collector = -1};
     const char *root = IO_ROOT;
 #ifndef INNEROS_PS5
     if (argc == 3 && !strcmp(argv[1],"--root")) root = argv[2];
@@ -113,6 +113,7 @@ int main(int argc, char **argv)
     if (mkdirs(m.cfg.sockets,0700) || !(m.ring = ring_create(root,m.cfg.max_mib)))
         return startup_failed(startup,"Initialize sockets or log ring",NULL);
     log_serve(&m);
+    pc_collector_serve(&m);
     log_line(m.ring,"manager","info","InnerOS manager listening");
     startup_note(startup,"Initializing platform",NULL);
     if (platform_init(&m,first)) {

@@ -24,7 +24,7 @@ int main(int argc, char **argv)
     assert(argc == 2 || argc == 3);
     char dir[PATH_MAX];
     assert(!path_make(dir,argv[1],"logs") && !mkdirs(dir,0700));
-    Manager m = {.ring = ring_create(argv[1],1)};
+    Manager m = {.ring = ring_create(argv[1],1), .pc_collector = -1};
     assert(m.ring);
     for (unsigned i = 0; i < 1200; ++i) {
         char src[24], text[30];

@@ -46,6 +46,8 @@ typedef struct Manager {
     pthread_cond_t changed;
     unsigned clients, viewers;
     bool log_pc_connected, log_relay_failed;
+    int pc_collector;      /* the PC's loader collector, connected on TCP 9634, or -1 */
+    bool loader_running;   /* a loader step owns TCP 9634 */
     bool exiting, upgrade_pending, busy, poisoned;
     RunPhase phase;
     char active[64], message[IO_ERROR];
@@ -96,6 +98,7 @@ typedef struct { char step[9]; int error; } SwapFailure;
 bool swap_failure(const char *line, SwapFailure *swap);
 void log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap);
 void log_serve(Manager *m);
+void pc_collector_serve(Manager *m);
 
 int http_listen(const char *bind_ip, unsigned port);
 int http_serve(Manager *m, int fd);
