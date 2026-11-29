@@ -206,9 +206,6 @@ static int loader_step_owned(Manager *m, bool want_pc, int pc, char error[IO_ERR
     AckResult ack;
     if (loader_collect(m->ring,LOADER_PORT,pc,want_pc && pc < 0,log,120000,120000,&ack,error)) return -1;
     if (ack.status) { snprintf(error,IO_ERROR,"Loader step %u returned status %d",b.step,ack.status); return -1; }
-    if (platform_processes(m,&p) || p.loaders != 1 || p.loader != ack.pid || p.compositors) {
-        snprintf(error,IO_ERROR,"Loader identity changed during the step"); return -1;
-    }
     b.pid = ack.pid; b.incomplete = false;
     if (boot_write(path,&b)) { snprintf(error,IO_ERROR,"Could not commit the loader result"); return -1; }
     return 0;
