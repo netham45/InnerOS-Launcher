@@ -99,21 +99,27 @@ def check_migration(exe):
         (root/'manager.yaml').write_text(json.dumps(config(root,port)))
         (root/'configs').mkdir()
         shared = root/'swap.img'
+        (root/'unrelated').mkdir()
+        unrelated_swap = root/'unrelated/swap.img'
+        unrelated_swap.write_bytes(b'outside installation directories')
         originals = {}
-        for name, size in [('small',1),('large',2),('alias',3)]:
+        for name, size in [('empty',0),('small',1),('large',2),('alias',3)]:
             disk = root/'disks'/name; disk.mkdir(parents=True)
             image = disk/'root.img'; image.write_bytes(name.encode())
             cfg = install_config(root,name,24)
-            cfg['storage']['swap_gib'] = size
+            if size:
+                cfg['storage']['swap_gib'] = size
             (root/'configs'/f'{name}.yaml').write_text(json.dumps(cfg))
             swap = disk/'swap.img'
             if name == 'alias':
                 with image.open('r+b') as f: f.truncate(size*GIB)
                 swap.hardlink_to(image)
-            else:
+            elif size:
                 with swap.open('wb') as f: f.write(name.encode()); f.truncate(size*GIB)
             originals[name] = image.stat()
         largest = (root/'disks/large/swap.img').stat()
+        (root/'disks/stray').touch()
+        (root/'disks/linked').symlink_to(unrelated_swap.parent, target_is_directory=True)
         for attempt in range(2):
             if attempt:
                 with (root/'disks/small/swap.img').open('wb') as f: f.truncate(3*GIB)
@@ -124,6 +130,7 @@ def check_migration(exe):
                 assert json.loads((root/'manager.yaml').read_text())['swap_gib'] == 2
                 assert (shared.stat().st_ino,shared.stat().st_size) == (largest.st_ino,2*GIB)
                 with shared.open('rb') as f: assert f.read(5) == b'large'
+                assert unrelated_swap.read_bytes() == b'outside installation directories'
                 for name, original in originals.items():
                     disk = root/'disks'/name
                     assert not (disk/'swap.img').exists()

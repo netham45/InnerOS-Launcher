@@ -8,7 +8,7 @@ Use **Settings → Swap size (GiB) → Apply swap size** to size `/data/inneros/
 
 All installed systems use the same swap image, one at a time. The core writes a fresh swap header at boot; the installer itself does not use the image. If the core cannot enable swap, boot fails with the swap error. To boot without it, set Swap size to `0`.
 
-On startup after upgrading from per-install swap, the manager renames the largest legacy swap image into place if a shared image does not already exist and saves its size. It deletes the remaining per-install `swap.img` files and drops `storage.swap_gib` from the install configs. Root images are not changed.
+On startup after upgrading from per-install swap, the manager renames the largest legacy swap image into place if a shared image does not already exist and saves its size. It deletes the remaining per-install `swap.img` files and drops `storage.swap_gib` from the install configs. If startup was interrupted after the rename, the next startup keeps the shared image and finishes cleanup. Root images are not changed.
 
 Install archives contain configuration, state, and the sparse root image, not swap. The manager discards any legacy per-install swap when importing an old archive; import and deletion do not change the shared image.
 

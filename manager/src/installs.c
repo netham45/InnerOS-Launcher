@@ -10,6 +10,53 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
+#ifdef INNEROS_PS5
+#include <sys/syscall.h>
+
+/* The SDK's *at stubs return the raw FreeBSD result: carry indicates an
+ * errno in rax, not a successful (possibly small) file descriptor. */
+static int fs_at_syscall(long number, int dir, const char *path, long arg, int flags)
+{
+    register long r10 __asm__("r10") = flags;
+    unsigned char failed;
+    __asm__ volatile("syscall\n\tsetc %1"
+                     : "+a"(number), "=qm"(failed), "+d"(arg)
+                     : "D"((long)dir), "S"(path), "r"(r10)
+                     : "rcx", "r11", "cc", "memory");
+    if (!failed) return (int)number;
+    errno = (int)number;
+    return -1;
+}
+#endif
+
+static int open_install_dir(int parent, const char *name)
+{
+    const int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+#ifdef INNEROS_PS5
+    return fs_at_syscall(SYS_openat,parent,name,flags,0);
+#else
+    return openat(parent,name,flags);
+#endif
+}
+
+static int stat_install_swap(int dir, struct stat *st)
+{
+#ifdef INNEROS_PS5
+    return fs_at_syscall(SYS_fstatat,dir,IO_SWAP_IMAGE,(long)st,AT_SYMLINK_NOFOLLOW);
+#else
+    return fstatat(dir,IO_SWAP_IMAGE,st,AT_SYMLINK_NOFOLLOW);
+#endif
+}
+
+static int unlink_install_file(int dir, const char *name)
+{
+#ifdef INNEROS_PS5
+    return fs_at_syscall(SYS_unlinkat,dir,name,0,0);
+#else
+    return unlinkat(dir,name,0);
+#endif
+}
+
 uint64_t available(const char *path)
 {
     struct statvfs s;
@@ -82,13 +129,13 @@ static int scan_swaps(DIR *disks, char *largest, off_t *size)
         struct dirent *e = readdir(disks);
         if (!e) return errno ? -1 : 0;
         if (!valid_id(e->d_name)) continue;
-        int fd = openat(dirfd(disks),e->d_name,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        int fd = open_install_dir(dirfd(disks),e->d_name);
         if (fd < 0) {
             if (errno == ENOENT || errno == ENOTDIR || errno == ELOOP) continue;
             return -1;
         }
         struct stat st;
-        int rc = largest ? fstatat(fd,IO_SWAP_IMAGE,&st,AT_SYMLINK_NOFOLLOW) : unlinkat(fd,IO_SWAP_IMAGE,0);
+        int rc = largest ? stat_install_swap(fd,&st) : unlink_install_file(fd,IO_SWAP_IMAGE);
         int err = errno;
         close(fd);
         if (rc && err != ENOENT) { errno = err; return -1; }
@@ -225,7 +272,7 @@ int remove_images(const char *dir)
     if (fd < 0) return errno == ENOENT ? 0 : -1;
     int rc = 0;
     for (size_t i=0;i<sizeof(names)/sizeof(*names);++i)
-        if (unlinkat(fd,names[i],0) && errno != ENOENT) rc = -1;
+        if (unlink_install_file(fd,names[i]) && errno != ENOENT) rc = -1;
     close(fd);
     return rc || rmdir(dir) ? -1 : 0;
 }
