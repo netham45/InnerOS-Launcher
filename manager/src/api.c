@@ -156,7 +156,6 @@ void api_dispatch(Manager *m, Http *r)
         json_object *o = json_object_new_object();
         json_object_object_add(o,"busy",json_object_new_boolean(m->busy));
         json_object_object_add(o,"swap_gib",json_object_new_int(m->cfg.swap_gib));
-        json_object_object_add(o,"restart_required",json_object_new_boolean(m->poisoned));
         json_object_object_add(o,"active",json_object_new_string(m->active));
         json_object_object_add(o,"pid",json_object_new_int(m->compositor));
         static const char *const phases[] = {"idle","collector","linux","frontend","ready"};

@@ -294,7 +294,7 @@ function card(item, status, openDetails) {
         shutdown.className = 'primary';
         actions.append(shutdown);
     } else {
-        const run = button('Run', ev => launch(item.id, item.name, ev.currentTarget), !complete || status.busy || status.restart_required);
+        const run = button('Run', ev => launch(item.id, item.name, ev.currentTarget), !complete || status.busy);
         run.className = 'primary';
         actions.append(run);
     }
@@ -336,7 +336,7 @@ function card(item, status, openDetails) {
 }
 
 function statusText(status) {
-    if (!status.busy) return status.message || (status.restart_required ? 'PS5 restart required' : 'Ready');
+    if (!status.busy) return status.message || 'Ready';
     if (status.phase === 'collector') return 'Waiting for the PC log collector on port 9641…';
     const op = status.operation;
     if (!op) return status.active ? `Running ${status.active}` : 'Busy';
@@ -365,7 +365,7 @@ async function refresh() {
     const rendered = JSON.stringify([ls,cardStatus]);
     if (rendered === snapshot) return ls;
     snapshot = rendered;
-    $('status').parentElement.dataset.state = status.busy || status.restart_required ? 'active' : 'ready';
+    $('status').parentElement.dataset.state = status.busy ? 'active' : 'ready';
     const view = $('installs'), focused = document.activeElement;
     const current = focused.closest('[data-install]');
     const expanded = new Set(Array.from(view.querySelectorAll('details[open]'), d => d.closest('[data-install]').dataset.install));
