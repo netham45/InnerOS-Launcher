@@ -256,7 +256,7 @@ static int reserve(Manager *m, const char *id, const char *operation, char error
     bool run = !operation;
     pthread_mutex_lock(&m->lock);
     const char *problem = m->upgrade_pending ? "Manager upgrade is pending" :
-        m->busy || m->exiting ? "Manager is busy" : NULL;
+        m->busy || m->exiting ? "Manager is busy" : run && m->poisoned ? "Restart the PS5 before another Run" : NULL;
     if (!problem) {
         m->busy = true; snprintf(m->active,sizeof(m->active),"%s",id);
         m->operation = operation;
@@ -286,12 +286,13 @@ void session_release(Manager *m)
     pthread_mutex_unlock(&m->lock);
 }
 
-static void report(Manager *m, const char *error)
+static void report(Manager *m, const char *error, bool restart)
 {
     pthread_mutex_lock(&m->lock);
-    snprintf(m->message,sizeof(m->message),"%.450s",error);
+    m->poisoned |= restart;
+    snprintf(m->message,sizeof(m->message),"%.450s%s",error,restart ? "; restart the PS5" : "");
     pthread_mutex_unlock(&m->lock);
-    log_line(m->ring,"manager","error",error);
+    log_line(m->ring,"manager",restart ? "error" : "info",error);
 }
 
 typedef struct { Manager *m; bool install, dashboard; char id[64]; json_object *config, *state; Launch launch; } Run;
@@ -301,25 +302,26 @@ static void *run(void *arg)
     Run *r = arg;
     Manager *m = r->m;
     char error[IO_ERROR], path[PATH_MAX], result[PATH_MAX];
+    bool restart = false;
     path_make(path,m->root,"state/%s.json",r->id);
     path_make(result,m->root,"run/last_session.json");
     pthread_mutex_lock(&m->lock);
     bool want_pc = m->cfg.wait_for_pc_collector;
     pthread_mutex_unlock(&m->lock);
-    if (unlink(result) && errno != ENOENT) { report(m,"Could not clear the prior session result"); goto end; }
-    if (loader_step(m,want_pc,error)) { report(m,error); goto end; }
+    if (unlink(result) && errno != ENOENT) { report(m,"Could not clear the prior session result",false); goto end; }
+    if (loader_step(m,want_pc,error)) { report(m,error,true); goto end; }
     if (atomic_write(r->launch.config,r->launch.recipe,r->launch.size,0600)) {
-        report(m,"Could not write session.conf"); goto end;
+        report(m,"Could not write session.conf",false); goto end;
     }
     pthread_mutex_lock(&m->lock);
     r->launch.all_cpus = m->cfg.all_cpus;
     m->phase = RUN_FRONTEND;
     pthread_mutex_unlock(&m->lock);
 #ifdef INNEROS_PS5
-    if (r->dashboard && platform_leave_dashboard_page(error)) { report(m,error); goto end; }
+    if (r->dashboard && platform_leave_dashboard_page(error)) { report(m,error,false); goto end; }
 #endif
     pid_t pid = platform_compositor(&r->launch);
-    if (pid <= 0) { report(m,"Compositor launch failed (close other foreground apps)"); goto end; }
+    if (pid <= 0) { report(m,"Compositor launch failed (close other foreground apps)",true); goto end; }
     pthread_mutex_lock(&m->lock);
     m->compositor = pid;
     pthread_mutex_unlock(&m->lock);
@@ -327,7 +329,7 @@ static void *run(void *arg)
     log_follow(m,SESSION_LOG_PORT,pid,&swap);
     json_object *reply = json_file(result), *last = field(reply,"last_session");
     if (!json_object_is_type(last,json_type_object)) {
-        report(m,"Compositor did not write a session result"); json_object_put(reply); goto end;
+        report(m,"Compositor did not write a session result",true); json_object_put(reply); goto end;
     }
     const char *reason = string_field(last,"reason");
     const char *boot_error = string_field(last,"boot_error");
@@ -342,12 +344,13 @@ static void *run(void *arg)
     json_object_object_add(r->state,"last_session",json_object_get(last));
     if (!r->install && save_json(path,r->state)) log_line(m->ring,"manager","error","Could not save the session result");
     if (r->install) provision_result(r->config,r->state,error);
+    restart = json_object_get_int(field(last,"halt_errno")) != 0;
     if (r->install) {
         const char *failure = string_field(r->state,"error");
-        report(m,failure ? failure : "Installation complete");
+        report(m,failure ? failure : "Installation complete",restart);
     } else if (*swap.step && field(last,"swap_step")) {
         snprintf(error,sizeof(error),"Swap setup failed at %s (errno %d)",swap.step,swap.error);
-        report(m,error);
+        report(m,error,restart);
     } else {
         const char *message = reason;
         if (!reason) message = "Last session ended";
@@ -355,7 +358,7 @@ static void *run(void *arg)
         else if (!strcmp(reason,"shutdown")) message = "Last session shut down";
         else if (!strcmp(reason,"guest_poweroff")) message = "Linux powered off";
         else if (!strcmp(reason,"startup_error")) message = "Linux failed to start";
-        report(m,boot_error && *boot_error ? boot_error : message);
+        report(m,boot_error && *boot_error ? boot_error : message,restart);
     }
     json_object_put(reply);
 end:
