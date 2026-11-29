@@ -154,12 +154,11 @@
             <form id="settings" class="form-body">
                 <div class="settings-list">
                     <label class="setting-row"><span>Allow other devices on your network to open this page<small>They’ll need the access code below. Restart InnerOS to apply this change.</small></span><input name="bind" type="checkbox" class="switch"></label>
-                    <label class="setting-row"><span>Wait for the PC log collector<small>Wait for <code>console.py logs --port 9641</code> before starting Linux. Other devices on your network can read this log without an access code.</small></span><input name="wait_for_pc_collector" type="checkbox" class="switch"></label>
+                    <label class="setting-row"><span>Wait for the PC log collector<small>The manager listens on TCP 9634 for the PC loader collector (ps5/loader_ack_collector.py) and starts the loader once it is connected. </small></span><input name="wait_for_pc_collector" type="checkbox" class="switch"></label>
                     <label class="setting-row"><span>Use all CPU cores<small>Linux uses all 16 CPU threads, including the ones the PS5 reserves for the system. Off: the 13 game cores only. Applies on the next launch.</small></span><input name="cpus" type="checkbox" class="switch"></label>
                     <label id="autoload-setting" class="setting-row" hidden><span>Start InnerOS with Payload Manager<small>Applies immediately and also turns on the other entries in Payload Manager’s autoload list.</small></span><input type="checkbox" id="autoload" class="switch"></label>
                 </div>
-                <div class="actions"><button class="primary" type="submit">Save settings</button></div>
-            </form>
+                </form>
             <form id="settings-swap" class="form-body">
                 <label class="field">Swap size (GiB)
                     <input name="swap_gib" type="number" min="0" step="1" inputmode="numeric" required disabled>

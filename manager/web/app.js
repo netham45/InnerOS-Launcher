@@ -441,6 +441,8 @@ $('login').onsubmit = async ev => {
         f.reset(); notice(); await open();
     } catch(e) { notice(e); f.elements.token.select(); }
 };
+/* The settings rows are switches: each change is saved immediately. */
+$('settings').onchange = () => $('settings').requestSubmit();
 $('settings').onsubmit = async ev => {
     ev.preventDefault();
     const f = ev.target.elements;
