@@ -441,18 +441,19 @@ $('login').onsubmit = async ev => {
         f.reset(); notice(); await open();
     } catch(e) { notice(e); f.elements.token.select(); }
 };
-/* The settings rows are switches: each change is saved immediately. */
-$('settings').onchange = () => $('settings').requestSubmit();
-$('settings').onsubmit = async ev => {
-    ev.preventDefault();
-    const f = ev.target.elements;
+/* The settings rows are switches: each change is saved immediately. The PS5
+ * browser has no form.requestSubmit(), so the save is called directly. */
+async function saveSettings() {
+    const f = $('settings').elements;
     try {
         await api('settings', {bind:f.bind.checked ? '0.0.0.0' : '127.0.0.1',
             wait_for_pc_collector:f.wait_for_pc_collector.checked,
             cpus:f.cpus.checked ? 'all' : 'game'});
         notice(null, 'Settings saved.');
     } catch(e) { requestError(e); }
-};
+}
+$('settings').onchange = saveSettings;
+$('settings').onsubmit = ev => { ev.preventDefault(); saveSettings(); };
 swapForm.onsubmit = async ev => {
     ev.preventDefault();
     if (swapSubmit.disabled) return;
