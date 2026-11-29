@@ -122,6 +122,14 @@ static int boot_write(const char *path, const Boot *b)
 /* Keeps TCP 9634 open for the PC's loader collector while the option is on,
  * no PC is connected and no loader step owns the port. The listener accepts
  * one PC and closes, as the loader's own channel does. */
+static void set_listening(Manager *m, bool open)
+{
+    pthread_mutex_lock(&m->lock);
+    m->pc_listening = open;
+    pthread_cond_broadcast(&m->changed);
+    pthread_mutex_unlock(&m->lock);
+}
+
 static void *pc_collector_thread(void *context)
 {
     Manager *m = context;
@@ -132,8 +140,8 @@ static void *pc_collector_thread(void *context)
         int held = m->pc_collector;
         pthread_mutex_unlock(&m->lock);
         if (exiting) break;
-        if (!want && listener >= 0) { close(listener); listener = -1; }
-        if (want && listener < 0) listener = http_listen("0.0.0.0",LOADER_PORT);
+        if (!want && listener >= 0) { close(listener); listener = -1; set_listening(m,false); }
+        if (want && listener < 0 && (listener = http_listen("0.0.0.0",LOADER_PORT)) >= 0) set_listening(m,true);
         if (held >= 0) {
             /* An idle PC collector never writes: readable means it went away. */
             struct pollfd p = {held,POLLIN,0};
@@ -149,7 +157,7 @@ static void *pc_collector_thread(void *context)
         if (poll(&p,1,500) <= 0) continue;
         int pc = accept(listener,NULL,NULL);
         if (pc < 0) continue;
-        close(listener); listener = -1;
+        close(listener); listener = -1; set_listening(m,false);
         fcntl(pc,F_SETFD,FD_CLOEXEC);
         struct timeval timeout = {.tv_sec = 2};
         setsockopt(pc,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
@@ -159,7 +167,7 @@ static void *pc_collector_thread(void *context)
         pthread_mutex_unlock(&m->lock);
         log_line(m->ring,"manager","info","PC loader collector connected on TCP 9634");
     }
-    if (listener >= 0) close(listener);
+    if (listener >= 0) { close(listener); set_listening(m,false); }
     return NULL;
 }
 
@@ -169,7 +177,7 @@ void pc_collector_serve(Manager *m)
     if (!pthread_create(&thread,NULL,pc_collector_thread,m)) pthread_detach(thread);
 }
 
-static int loader_step(Manager *m, bool want_pc, char error[IO_ERROR])
+static int loader_step_owned(Manager *m, bool want_pc, int pc, char error[IO_ERROR])
 {
     char path[PATH_MAX], blob[PATH_MAX], request[PATH_MAX], elf[PATH_MAX], log[PATH_MAX];
     path_make(path,m->root,"run/boot.json");
@@ -179,45 +187,27 @@ static int loader_step(Manager *m, bool want_pc, char error[IO_ERROR])
     Boot b;
     Processes p;
     if (boot_read(path,&b) || platform_processes(m,&p)) {
+        if (pc >= 0) close(pc);
         snprintf(error,IO_ERROR,"Cannot determine per-boot process state"); return -1;
     }
     int decision = step_decision(b.incomplete,b.pid,p);
-    if (decision < 0) { snprintf(error,IO_ERROR,"Loader state is ambiguous or the compositor is still running"); return -1; }
+    if (decision < 0) {
+        if (pc >= 0) close(pc);
+        snprintf(error,IO_ERROR,"Loader state is ambiguous or the compositor is still running"); return -1;
+    }
     if (loader_request(blob,request) || (decision && !image(elf,false))) {
+        if (pc >= 0) close(pc);
         snprintf(error,IO_ERROR,"Core or loader asset missing or invalid: %s",strerror(errno)); return -1;
     }
     b.incomplete = true; ++b.step;
-    if (boot_write(path,&b)) { snprintf(error,IO_ERROR,"Could not persist the loader step"); return -1; }
-    /* "Wait for the PC log collector": the manager listens on TCP 9634 from
-     * startup (pc_collector_serve), so the PC's existing loader collector is
-     * normally connected before any launch. A fresh loader is started only once
-     * it is; a resident loader already holds 9634, so then the PC is taken after
-     * the loader has accepted the manager (loader_collect). */
-    int pc = -1;
-    pthread_mutex_lock(&m->lock);
-    if (want_pc && decision && m->pc_collector < 0) {
-        m->phase = RUN_WAIT_PC;
-        uint64_t until = mono_ms()+600000;
-        while (m->pc_collector < 0 && !m->exiting && mono_ms() < until) {
-            struct timespec t; clock_gettime(CLOCK_REALTIME,&t); t.tv_sec += 1;
-            pthread_cond_timedwait(&m->changed,&m->lock,&t);
-        }
-        m->phase = RUN_LINUX;
-    }
-    pc = m->pc_collector; m->pc_collector = -1;
-    m->loader_running = true;
-    pthread_cond_broadcast(&m->changed);
-    pthread_mutex_unlock(&m->lock);
+    if (boot_write(path,&b)) { if (pc >= 0) close(pc); snprintf(error,IO_ERROR,"Could not persist the loader step"); return -1; }
     if (decision && platform_load(elf)) {
         if (pc >= 0) close(pc);
-        pthread_mutex_lock(&m->lock); m->loader_running = false; pthread_cond_broadcast(&m->changed); pthread_mutex_unlock(&m->lock);
         snprintf(error,IO_ERROR,"Could not start the loader"); return -1;
     }
     path_make(log,m->root,"logs/loader-%s-%u.log",b.id,b.step);
     AckResult ack;
-    int collected = loader_collect(m->ring,LOADER_PORT,pc,want_pc && pc < 0,log,120000,120000,&ack,error);
-    pthread_mutex_lock(&m->lock); m->loader_running = false; pthread_cond_broadcast(&m->changed); pthread_mutex_unlock(&m->lock);
-    if (collected) return -1;
+    if (loader_collect(m->ring,LOADER_PORT,pc,want_pc && pc < 0,log,120000,120000,&ack,error)) return -1;
     if (ack.status) { snprintf(error,IO_ERROR,"Loader step %u returned status %d",b.step,ack.status); return -1; }
     if (platform_processes(m,&p) || p.loaders != 1 || p.loader != ack.pid || (b.pid && b.pid != ack.pid) || p.compositors) {
         snprintf(error,IO_ERROR,"Loader identity changed during the step"); return -1;
@@ -225,6 +215,40 @@ static int loader_step(Manager *m, bool want_pc, char error[IO_ERROR])
     b.pid = ack.pid; b.incomplete = false;
     if (boot_write(path,&b)) { snprintf(error,IO_ERROR,"Could not commit the loader result"); return -1; }
     return 0;
+}
+
+/* "Wait for the PC log collector": while no loader step runs, the manager
+ * keeps TCP 9634 open for the PC's existing loader collector. A step first
+ * waits for the PC if that listener is open (a fresh boot: no loader holds
+ * 9634), then takes 9634 back from the listener before the process probe and
+ * the loader need the port. With a resident loader holding 9634, the PC is
+ * taken after the loader has accepted the manager (loader_collect). */
+static int loader_step(Manager *m, bool want_pc, char error[IO_ERROR])
+{
+    pthread_mutex_lock(&m->lock);
+    if (want_pc && m->pc_collector < 0 && m->pc_listening) {
+        m->phase = RUN_WAIT_PC;
+        uint64_t until = mono_ms()+600000;
+        while (m->pc_collector < 0 && m->pc_listening && !m->exiting && mono_ms() < until) {
+            struct timespec t; clock_gettime(CLOCK_REALTIME,&t); t.tv_sec += 1;
+            pthread_cond_timedwait(&m->changed,&m->lock,&t);
+        }
+        m->phase = RUN_LINUX;
+    }
+    m->loader_running = true;
+    pthread_cond_broadcast(&m->changed);
+    while (m->pc_listening && !m->exiting) {
+        struct timespec t; clock_gettime(CLOCK_REALTIME,&t); t.tv_sec += 1;
+        pthread_cond_timedwait(&m->changed,&m->lock,&t);
+    }
+    int pc = m->pc_collector; m->pc_collector = -1;
+    pthread_mutex_unlock(&m->lock);
+    int rc = loader_step_owned(m,want_pc,pc,error);
+    pthread_mutex_lock(&m->lock);
+    m->loader_running = false;
+    pthread_cond_broadcast(&m->changed);
+    pthread_mutex_unlock(&m->lock);
+    return rc;
 }
 
 static int reserve(Manager *m, const char *id, const char *operation, char error[IO_ERROR])

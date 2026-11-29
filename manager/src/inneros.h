@@ -48,6 +48,7 @@ typedef struct Manager {
     bool log_pc_connected, log_relay_failed;
     int pc_collector;      /* the PC's loader collector, connected on TCP 9634, or -1 */
     bool loader_running;   /* a loader step owns TCP 9634 */
+    bool pc_listening;     /* the manager's own 9634 listener for the PC is open */
     bool exiting, upgrade_pending, busy, poisoned;
     RunPhase phase;
     char active[64], message[IO_ERROR];
