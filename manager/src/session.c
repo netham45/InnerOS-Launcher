@@ -182,7 +182,7 @@ void pc_collector_serve(Manager *m)
     if (!pthread_create(&thread,NULL,pc_collector_thread,m)) pthread_detach(thread);
 }
 
-static int loader_step_owned(Manager *m, bool want_pc, int pc, char error[IO_ERROR])
+static int loader_step_owned(Manager *m, bool want_pc, int *pc, char error[IO_ERROR])
 {
     char path[PATH_MAX], blob[PATH_MAX], request[PATH_MAX], elf[PATH_MAX], log[PATH_MAX];
     path_make(path,m->root,"run/boot.json");
@@ -195,18 +195,16 @@ static int loader_step_owned(Manager *m, bool want_pc, int pc, char error[IO_ERR
     if (platform_processes(m,&p)) log_line(m->ring,"manager","error","Could not list processes; starting a loader");
     int decision = step_decision(b.incomplete,b.pid,p);
     if (loader_request(blob,request) || (decision && !image(elf,false))) {
-        if (pc >= 0) close(pc);
         snprintf(error,IO_ERROR,"Core or loader asset missing or invalid: %s",strerror(errno)); return -1;
     }
     b.incomplete = true; ++b.step;
     if (boot_write(path,&b)) log_line(m->ring,"manager","error","Could not write run/boot.json; continuing");
     if (decision && platform_load(elf)) {
-        if (pc >= 0) close(pc);
         snprintf(error,IO_ERROR,"Could not start the loader"); return -1;
     }
     path_make(log,m->root,"logs/loader-%s-%u.log",b.id,b.step);
     AckResult ack;
-    if (loader_collect(m->ring,LOADER_PORT,pc,want_pc && pc < 0,log,120000,120000,&ack,error)) return -1;
+    if (loader_collect(m->ring,LOADER_PORT,pc,want_pc && *pc < 0,log,120000,120000,&ack,error)) return -1;
     if (ack.status) { snprintf(error,IO_ERROR,"Loader step %u returned status %d",b.step,ack.status); return -1; }
     b.pid = ack.pid; b.incomplete = false;
     if (boot_write(path,&b)) log_line(m->ring,"manager","error","Could not write run/boot.json; continuing");
@@ -240,8 +238,11 @@ static int loader_step(Manager *m, bool want_pc, char error[IO_ERROR])
     int pc = m->pc_collector; m->pc_collector = -1;
     log_pc_sink(-1);
     pthread_mutex_unlock(&m->lock);
-    int rc = loader_step_owned(m,want_pc,pc,error);
+    int rc = loader_step_owned(m,want_pc,&pc,error);
     pthread_mutex_lock(&m->lock);
+    /* Keep the PC connected after the step: the session's log goes to it while
+     * the resident loader holds TCP 9634. */
+    if (pc >= 0) { m->pc_collector = pc; log_pc_sink(pc); }
     m->loader_running = false;
     pthread_cond_broadcast(&m->changed);
     pthread_mutex_unlock(&m->lock);

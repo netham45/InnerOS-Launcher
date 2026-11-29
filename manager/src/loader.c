@@ -111,11 +111,11 @@ static void pc_forward(Ring *ring, int *pc, const char *line, bool terminal, uns
     close(*pc); *pc = -1;
 }
 
-int loader_collect(Ring *ring,unsigned port,int pc_fd,bool want_pc,const char *log,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR])
+int loader_collect(Ring *ring,unsigned port,int *pc_fd,bool want_pc,const char *log,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR])
 {
     *out = (AckResult){0};
     const char *problem = "Could not create the loader log";
-    int result = -1, fd = -1, pc = pc_fd, file = open(log,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,0600);
+    int result = -1, fd = -1, pc = *pc_fd, file = open(log,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,0600);
     regex_t marker;
     bool compiled = false;
     if (file < 0 || fsync(file) || sync_parent(log)) goto done;
@@ -170,7 +170,7 @@ int loader_collect(Ring *ring,unsigned port,int pc_fd,bool want_pc,const char *l
     }
 done:
     if (fd >= 0) close(fd);
-    if (pc >= 0) close(pc);
+    *pc_fd = pc;   /* the PC stays connected: the manager keeps forwarding its log to it */
     if (file >= 0) { if (result) durable(file,problem); close(file); }
     if (compiled) regfree(&marker);
     if (result) snprintf(error,IO_ERROR,"%s",problem);

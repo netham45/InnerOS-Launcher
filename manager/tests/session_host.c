@@ -23,7 +23,8 @@ int main(int argc, char **argv)
     assert(argc == 4 && !strcmp(argv[1],"ack"));
     AckResult a;
     char error[IO_ERROR];
-    if (loader_collect(NULL,(unsigned)atoi(argv[2]),-1,false,argv[3],300,250,&a,error)) {
+    int pc = -1;
+    if (loader_collect(NULL,(unsigned)atoi(argv[2]),&pc,false,argv[3],300,250,&a,error)) {
         puts(error); return 1;
     }
     printf("%d %d\n",a.status,(int)a.pid);
