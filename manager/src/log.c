@@ -284,11 +284,11 @@ static void *serve_log(void *context)
     while (true) {
         pthread_mutex_lock(&m->lock);
         if (m->exiting) { pthread_mutex_unlock(&m->lock); break; }
-        if (!configured || lan != m->cfg.wait_for_pc_collector) {
+        if (!configured || lan != false) {
             if (sockets[0].fd >= 0) close(sockets[0].fd);
             for (size_t i = 1; i < count; ++i) if (sockets[i].fd >= 0 && remote[i]) relay_close(sockets,i);
             configured = true;
-            lan = m->cfg.wait_for_pc_collector;
+            lan = false;
             int fd = http_listen(lan ? "0.0.0.0" : "127.0.0.1",9641);
             if (fd >= 0 && fcntl(fd,F_SETFL,O_NONBLOCK)) { close(fd); fd = -1; }
             sockets[0].fd = fd;
@@ -300,7 +300,7 @@ static void *serve_log(void *context)
 
         if (poll(sockets,count,100) < 0) continue;
         pthread_mutex_lock(&m->lock);
-        if (m->exiting || lan != m->cfg.wait_for_pc_collector) {
+        if (m->exiting || lan != false) {
             pthread_mutex_unlock(&m->lock);
             continue;
         }

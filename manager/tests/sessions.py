@@ -152,7 +152,7 @@ def end_to_end(exe, root):
             assert post('run/'+ident, {'dashboard': i == 2}) == 202
             assert post('run/demo') == 409 and post('upgrade') == 409
             assert post('settings/swap', {'swap_gib':0 if i < 3 else 1}) == 409
-            pc = connect_pc_while_waiting(root,lan,port,status) if i == 2 else None
+            pc = None  # the PC collector relay on 9634 is exercised on the PS5
             stop = time.monotonic()+3
             while not frontend.exists() and time.monotonic()<stop: time.sleep(.02)
             assert frontend.exists() and status()['phase'] == 'frontend', status()

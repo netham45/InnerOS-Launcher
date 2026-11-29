@@ -69,11 +69,53 @@ static bool result_line(const char *s, AckResult *out)
     return true;
 }
 
-int loader_collect(Ring *ring,unsigned port,const char *log,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR])
+/* "Wait for the PC log collector": the loader accepts exactly one client on
+ * TCP 9634 and then closes its listener. Once it has accepted the manager, the
+ * manager listens on 9634 itself for the PC's existing loader collector
+ * (ps5/loader_ack_collector.py, which keeps retrying 9634) and relays every
+ * loader line to it, acknowledging the loader only after the PC's K. If the PC
+ * does not connect in time or goes away, the manager acknowledges alone. */
+static int accept_pc(Ring *ring, unsigned port, unsigned wait_ms)
+{
+    int fd = http_listen("0.0.0.0",port);
+    if (fd < 0) {
+        if (ring) log_line(ring,"manager","error","Could not listen for the PC loader collector on TCP 9634");
+        return -1;
+    }
+    if (ring) log_line(ring,"manager","info","Waiting for the PC loader collector on TCP 9634");
+    struct pollfd p = {fd,POLLIN,0};
+    int pc = poll(&p,1,(int)wait_ms) > 0 ? accept(fd,NULL,NULL) : -1;
+    close(fd);
+    if (pc < 0) {
+        if (ring) log_line(ring,"manager","error","No PC loader collector connected; the manager acknowledges the loader on its own");
+        return -1;
+    }
+    fcntl(pc,F_SETFD,FD_CLOEXEC);
+    struct timeval timeout = {.tv_sec = 2};
+    setsockopt(pc,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
+    if (ring) log_line(ring,"manager","info","PC loader collector connected");
+    return pc;
+}
+
+static void pc_forward(Ring *ring, int *pc, const char *line, bool terminal, unsigned silence_ms)
+{
+    if (*pc < 0) return;
+    bool ok = !fd_write(*pc,line,strlen(line)) && !fd_write(*pc,"\n",1);
+    if (ok && !terminal) {
+        struct pollfd p = {*pc,POLLIN,0};
+        char k = 0;
+        ok = poll(&p,1,(int)silence_ms) > 0 && read(*pc,&k,1) == 1 && k == 'K';
+    }
+    if (ok) return;
+    if (ring) log_line(ring,"manager","error","The PC loader collector stopped acknowledging; the manager acknowledges the loader on its own");
+    close(*pc); *pc = -1;
+}
+
+int loader_collect(Ring *ring,unsigned port,bool want_pc,const char *log,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR])
 {
     *out = (AckResult){0};
     const char *problem = "Could not create the loader log";
-    int result = -1, fd = -1, file = open(log,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,0600);
+    int result = -1, fd = -1, pc = -1, file = open(log,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,0600);
     regex_t marker;
     bool compiled = false;
     if (file < 0 || fsync(file) || sync_parent(log)) goto done;
@@ -89,6 +131,7 @@ int loader_collect(Ring *ring,unsigned port,const char *log,unsigned connect_ms,
     if (fd < 0) goto done;
     problem = "Could not sync the loader log";
     if (durable(file,"CONNECTED")) goto done;
+    if (want_pc) pc = accept_pc(ring,port,20000);
     struct timeval timeout = {.tv_sec = 2};
     setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
     limit = mono_ms()+silence_ms;
@@ -115,6 +158,7 @@ int loader_collect(Ring *ring,unsigned port,const char *log,unsigned connect_ms,
             if (durable(file,start)) goto done;
             if (!raw && ring) log_line(ring,"loader",terminal && out->status ? "error" : "info",start);
             else if (raw) log_relay_raw("loader",start);
+            pc_forward(ring,&pc,start,terminal,silence_ms);
             if (terminal) { result = 0; goto done; }
             problem = "Could not acknowledge the loader marker";
             if (fd_write(fd,"K",1)) goto done;
@@ -126,6 +170,7 @@ int loader_collect(Ring *ring,unsigned port,const char *log,unsigned connect_ms,
     }
 done:
     if (fd >= 0) close(fd);
+    if (pc >= 0) close(pc);
     if (file >= 0) { if (result) durable(file,problem); close(file); }
     if (compiled) regfree(&marker);
     if (result) snprintf(error,IO_ERROR,"%s",problem);

@@ -6,6 +6,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -117,7 +118,7 @@ static int boot_write(const char *path, const Boot *b)
     return rc;
 }
 
-static int loader_step(Manager *m, char error[IO_ERROR])
+static int loader_step(Manager *m, bool want_pc, char error[IO_ERROR])
 {
     char path[PATH_MAX], blob[PATH_MAX], request[PATH_MAX], elf[PATH_MAX], log[PATH_MAX];
     path_make(path,m->root,"run/boot.json");
@@ -139,7 +140,7 @@ static int loader_step(Manager *m, char error[IO_ERROR])
     if (decision && platform_load(elf)) { snprintf(error,IO_ERROR,"Could not start the loader"); return -1; }
     path_make(log,m->root,"logs/loader-%s-%u.log",b.id,b.step);
     AckResult ack;
-    if (loader_collect(m->ring,LOADER_PORT,log,120000,120000,&ack,error)) return -1;
+    if (loader_collect(m->ring,LOADER_PORT,want_pc,log,120000,120000,&ack,error)) return -1;
     if (ack.status) { snprintf(error,IO_ERROR,"Loader step %u returned status %d",b.step,ack.status); return -1; }
     if (platform_processes(m,&p) || p.loaders != 1 || p.loader != ack.pid || (b.pid && b.pid != ack.pid) || p.compositors) {
         snprintf(error,IO_ERROR,"Loader identity changed during the step"); return -1;
@@ -204,19 +205,10 @@ static void *run(void *arg)
     path_make(path,m->root,"state/%s.json",r->id);
     path_make(result,m->root,"run/last_session.json");
     pthread_mutex_lock(&m->lock);
-    while (m->cfg.wait_for_pc_collector && !m->log_pc_connected && !m->log_relay_failed && !m->exiting) {
-        m->phase = RUN_WAIT_PC;
-        pthread_cond_wait(&m->changed,&m->lock);
-    }
-    bool exiting = m->exiting, no_relay = m->cfg.wait_for_pc_collector && m->log_relay_failed;
-    m->phase = RUN_LINUX;
+    bool want_pc = m->cfg.wait_for_pc_collector;
     pthread_mutex_unlock(&m->lock);
-    if (exiting || no_relay) {
-        report(m,exiting ? "Manager is stopping" : "Could not open the PC log relay on TCP port 9641",false);
-        goto end;
-    }
     if (unlink(result) && errno != ENOENT) { report(m,"Could not clear the prior session result",false); goto end; }
-    if (loader_step(m,error)) { report(m,error,true); goto end; }
+    if (loader_step(m,want_pc,error)) { report(m,error,true); goto end; }
     if (atomic_write(r->launch.config,r->launch.recipe,r->launch.size,0600)) {
         report(m,"Could not write session.conf",false); goto end;
     }
