@@ -37,10 +37,8 @@ function showPanel(id, opener) {
         const target = panelOpener;
         panelOpener = null;
         if (target?.isConnected && !target.closest('[hidden]') && !target.disabled) target.focus();
-        else $('installations-title').focus();
     } else {
         panelOpener = opener;
-        panel.querySelector('h1').focus();
         if (id === 'logs-panel') $('logs').scrollTop = $('logs').scrollHeight;
     }
 }
@@ -375,12 +373,12 @@ async function refresh() {
     const replacement = old => {
         const id = old.closest('[data-install]').dataset.install;
         const row = Array.from(view.children).find(el => el.dataset.install === id);
-        if (!row) return $('installations-title');
+        if (!row) return;
         return Array.from(row.querySelectorAll('[data-action]')).find(el => el.dataset.action === old.dataset.action && !el.disabled)
-            || row.querySelector('.primary:not([disabled])') || row.querySelector('h2');
+            || row.querySelector('.primary:not([disabled])');
     };
     if (panelOpener?.closest('[data-install]') && !panelOpener.isConnected) panelOpener = replacement(panelOpener);
-    if (current) replacement(focused).focus();
+    if (current) replacement(focused)?.focus();
     return ls;
 }
 function signIn() {
@@ -411,10 +409,8 @@ async function open() {
         $('autoload').checked = cfg.autoload;
         $('token').textContent = cfg.token;
         $('rotate').hidden = !cfg.can_rotate_token;
-        const wasSigningIn = !$('login-panel').hidden;
         $('login-panel').hidden = $('loading').hidden = true;
         $('manager').hidden = $('toolbar').hidden = false;
-        if (wasSigningIn) $('installations-title').focus();
         if (!profiles) await loadProfiles();
         const installs = await refresh();
         const deep = location.pathname.match(/^\/run\/([a-z0-9-]+)$/);

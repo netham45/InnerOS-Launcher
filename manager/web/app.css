@@ -52,8 +52,7 @@ button.primary { background: var(--accent); color: var(--ink); border-color: tra
 button.primary:hover, .toolbar button.primary:hover { background: #ccfff5; }
 button.danger { color: var(--danger); }
 button:disabled { opacity: .55; cursor: default; }
-:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
-h1:focus, h2:focus { outline-offset: 6px; }
+:is(button, a[href], input, select, textarea, summary):focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 summary.control { list-style: none; }
 summary.control::-webkit-details-marker { display: none; }
 .status-dot { display: inline-block; flex: none; width: .48rem; height: .48rem; border-radius: 50%; background: var(--accent); }
