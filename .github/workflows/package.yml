@@ -23,7 +23,19 @@ jobs:
         env:
           # Fine-grained PAT with Contents: read on InnerOS-Kernel and InnerOS-Images.
           INNEROS_KERNEL_TOKEN: ${{ secrets.INNEROS_KERNEL_TOKEN }}
-        run: bash package/build.sh --tag "$GITHUB_REF_NAME"
+        run: |
+          # The containerized runner uses overlayfs and has no subordinate IDs.
+          export CONTAINERS_STORAGE_CONF="$RUNNER_TEMP/launcher-storage.conf"
+          export INNEROS_PODMAN_SINGLE_UID=1
+          cat >"$CONTAINERS_STORAGE_CONF" <<EOF
+          [storage]
+          driver = "vfs"
+          graphroot = "$RUNNER_TEMP/launcher-storage"
+          runroot = "$RUNNER_TEMP/launcher-run"
+          [storage.options.vfs]
+          ignore_chown_errors = "true"
+          EOF
+          bash package/build.sh --tag "$GITHUB_REF_NAME"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: inneros-launcher
