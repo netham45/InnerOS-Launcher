@@ -28,7 +28,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           options=()
-          if [[ "$GITHUB_REF_NAME" == v0.1.64 ]]; then
+          if [[ "$GITHUB_REF_NAME" == v0.1.64 || "$GITHUB_REF_NAME" == v0.1.66 ]]; then
             options+=(--prerelease --notes 'G0 probe build — not for normal use')
           fi
           gh release create --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
