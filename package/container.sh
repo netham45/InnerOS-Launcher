@@ -47,13 +47,7 @@ sdk=$(realpath -m "${PS5_PAYLOAD_SDK:-$root/build/sdk}")
     fi
 ) 9>build/sdk.lock
 
-if [[ ${INNEROS_PODMAN_SINGLE_UID:-0} == 1 ]]; then
-    # With no subordinate IDs, root in the container maps to the calling user.
-    user_args=(--user 0:0)
-else
-    user_args=(--userns=keep-id --user "$(id -u):$(id -g)")
-fi
-exec podman run --rm --network=host "${user_args[@]}" \
+exec podman run --rm --network=host --userns=keep-id --user "$(id -u):$(id -g)" \
     --volume "$root:$root:rw" --volume "$sdk:$sdk:ro" --workdir "$root" \
     --env "PS5_PAYLOAD_SDK=$sdk" --env "PS5_BUILD_JOBS=${PS5_BUILD_JOBS:-4}" \
     --env INNEROS_KERNEL_TOKEN \
