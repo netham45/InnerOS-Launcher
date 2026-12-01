@@ -19,9 +19,12 @@
 #define IO_MAX_SWAP_GIB (INT64_MAX / IO_GIB)
 #define IO_SWAP_IMAGE "swap.img"
 #define IO_ERROR 512
+#define IO_MESA_CACHE_MAX 64
+#define IO_MESA_CACHE_DEFAULT "cache"
 
 typedef struct {
     char bind[16], sockets[PATH_MAX], dns[8][46];
+    char mesa_cache[IO_MESA_CACHE_MAX+1];
     unsigned port, max_mib;
     unsigned dns_count;
     unsigned swap_gib;
@@ -85,6 +88,7 @@ bool secret_equal(const char *a, const char *b, size_t n);
 
 int settings_load(const char *path, Settings *cfg, char error[IO_ERROR]);
 int settings_save(const char *path, const Settings *cfg);
+const char *mesa_cache_name(json_object *value);
 json_object *install_yaml(const char *path, const char *root, const char *id, char error[IO_ERROR]);
 json_object *yaml_parse(const char *path, char error[IO_ERROR]);
 int install_validate(json_object *o, const char *root, const char *id, char error[IO_ERROR]);

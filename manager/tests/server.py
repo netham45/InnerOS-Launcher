@@ -79,11 +79,13 @@ if __name__ == '__main__':
         good = json.dumps(config(root, port), indent=2)
         startup = root/'run'/'manager-startup.log'
         bad_cpus = [None, True, 13, 16, '16', 'ALL', '', {'mode':'all'}]
+        bad_cache_names = [None, True, 42, '', '.', '..', 'a/b', 'a\\b', 'a b', 'é', 'x'*65]
         for bad, expected in [(good.replace('"bind"', '"unknown"'), 'unknown key'),
                               (good.replace('"max_mib": 1', '"max_mib": 1, "max_mib": 2'), 'duplicate key'),
                               (good.replace('"max_mib": 1', '"max_mib": "1"'), 'logs.max_mib'),
                               (good+'\n---\n{}\n', 'one YAML document'),
                               ('a: &anchor 1\nb: *anchor\n', 'aliases'),
+                              *((json.dumps(dict(config(root,port), mesa_cache=value)), 'mesa_cache') for value in bad_cache_names),
                               *((json.dumps(dict(config(root,port), cpus=value)), 'cpus') for value in bad_cpus)]:
             cfg.write_text(bad)
             p = subprocess.run([exe,'--root',tmp],capture_output=True,timeout=2)
@@ -123,6 +125,7 @@ if __name__ == '__main__':
             assert 'open_browser' not in settings and settings['cpus'] == 'game'
             migrated = json.loads(cfg.read_text())
             assert 'open_browser' not in migrated and migrated['cpus'] == 'game'
+            assert settings['mesa_cache'] == migrated['mesa_cache'] == 'cache'
             assert settings['streamer'] == migrated['streamer'] == {'wait_for_pc_collector':False}
             change = {'bind':'0.0.0.0','wait_for_pc_collector':False}
             assert post(local,'/api/settings',dict(change,cpus='all'))[0] == 403
@@ -132,8 +135,15 @@ if __name__ == '__main__':
                 assert json.loads(get(local,'/api/settings')[2])['cpus'] == mode
             for value in [*bad_cpus, 'game\0all']:
                 assert post(local,'/api/settings',dict(change,cpus=value),**csrf)[0] == 400
+            for name in ('x'*64, 'Cold.01_test-cache'):
+                assert post(local,'/api/settings',dict(change,mesa_cache=name),**csrf)[0] == 204
+                assert json.loads(cfg.read_text())['mesa_cache'] == name
+                assert json.loads(get(local,'/api/settings')[2])['mesa_cache'] == name
+            for value in [*bad_cache_names, 'cache\0bad']:
+                assert post(local,'/api/settings',dict(change,mesa_cache=value),**csrf)[0] == 400
             assert post(local,'/api/settings',change,**csrf)[0] == 204
             assert json.loads(cfg.read_text())['cpus'] == 'all'
+            assert json.loads(cfg.read_text())['mesa_cache'] == 'Cold.01_test-cache'
             assert json.loads(get(local,'/api/status')[2])['phase'] == 'idle'
             assert startup.read_text().splitlines()[-1] == 'HTTP ready'
             assert get(local,'/api/settings',Host='evil.example')[0] == 403
@@ -148,6 +158,7 @@ if __name__ == '__main__':
             cpu_toggle = re.search(rb'<label[^>]*>[^<]*<span>Use all CPU cores<small>(.*?)</small></span><input ([^>]*)></label>', html)
             assert cpu_toggle and b'all 16 CPU threads' in cpu_toggle[1] and b'13 game cores only' in cpu_toggle[1]
             assert b'name="cpus" type="checkbox"' in cpu_toggle[2] and b'checked' not in cpu_toggle[2]
+            assert b'Shader cache folder' in html and b'name="mesa_cache" type="text"' in html
             status, _, js = get(lan,'/app.js')
             assert status == 200 and b"f.cpus.checked = cfg.cpus === 'all'" in js
             assert b"cpus:f.cpus.checked ? 'all' : 'game'" in js

@@ -44,6 +44,7 @@ static void settings(Manager *m, Http *r, const char *action)
         if (o) {
             json_object_object_add(o,"swap_gib",json_object_new_int(m->cfg.swap_gib));
             json_object_object_add(o,"cpus",json_object_new_string(m->cfg.all_cpus ? "all" : "game"));
+            json_object_object_add(o,"mesa_cache",json_object_new_string(m->cfg.mesa_cache));
             json_object_object_add(o,"can_rotate_token",json_object_new_boolean(r->local));
             json_object_object_add(o,"token",json_object_new_string(m->token));
             int autoload = platform_autoload(-1);
@@ -107,11 +108,19 @@ static void settings(Manager *m, Http *r, const char *action)
     if (set_cpus && !all_cpus && (!cpus || strcmp(cpus,"game"))) {
         api_error(r,400,"CPU mode must be game or all"); json_object_put(o); return;
     }
+    json_object *cache_value;
+    bool set_mesa_cache = json_object_object_get_ex(o,"mesa_cache",&cache_value);
+    const char *cache = set_mesa_cache ? mesa_cache_name(cache_value) : NULL;
+    if (set_mesa_cache && !cache) {
+        api_error(r,400,"Shader cache folder must be 1–64 letters, digits, dots, underscores or hyphens, excluding . and ..");
+        json_object_put(o); return;
+    }
     pthread_mutex_lock(&m->lock);
     Settings cfg = m->cfg;
     strcpy(cfg.bind,bind);
     cfg.wait_for_pc_collector = json_object_get_boolean(collector);
     if (set_cpus) cfg.all_cpus = all_cpus;
+    if (cache) strcpy(cfg.mesa_cache,cache);
     int rc = settings_save(path,&cfg);
     if (!rc) {
         strcpy(m->cfg.bind,cfg.bind);
@@ -120,6 +129,7 @@ static void settings(Manager *m, Http *r, const char *action)
             pthread_cond_broadcast(&m->changed);
         }
         m->cfg.all_cpus = cfg.all_cpus;
+        if (cache) strcpy(m->cfg.mesa_cache,cfg.mesa_cache);
     }
     pthread_mutex_unlock(&m->lock);
     json_object_put(o);

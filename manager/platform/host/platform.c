@@ -65,12 +65,17 @@ int platform_load(const char *path)
 pid_t platform_compositor(const Launch *l)
 {
     char config[PATH_MAX+32], runtime[PATH_MAX+32];
+    char cache[sizeof("PS5WL_MESA_CACHE_NAME=")+IO_MESA_CACHE_MAX];
     snprintf(config,sizeof(config),"PS5WL_SESSION_CONFIG=%s",l->config);
     snprintf(runtime,sizeof(runtime),"PS5WL_RUNTIME_DIR=%s",l->runtime);
     char *argv[] = {(char *)l->target,NULL};
     char *env[] = {config,runtime,l->ssh ? "PS5WL_SSH_FORWARD=1" : "PS5WL_SSH_FORWARD=0",
         launch_cpus_env(l),
-        "PS5WL_LOG_WAIT_MS=500","PATH=/usr/bin:/bin",NULL};
+        "PS5WL_LOG_WAIT_MS=500","PATH=/usr/bin:/bin",NULL,NULL};
+    if (strcmp(l->mesa_cache,IO_MESA_CACHE_DEFAULT)) {
+        snprintf(cache,sizeof(cache),"PS5WL_MESA_CACHE_NAME=%s",l->mesa_cache);
+        env[sizeof(env)/sizeof(*env)-2] = cache;
+    }
     pid_t p = fork();
     if (!p) { execve(l->target,argv,env); _exit(127); }
     return p;

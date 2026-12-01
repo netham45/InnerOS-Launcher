@@ -271,6 +271,7 @@ int platform_load(const char *path) { return ps5_elfldr(path); }
 pid_t platform_compositor(const Launch *l)
 {
     char config[PATH_MAX+32], runtime[PATH_MAX+32];
+    char cache[sizeof("PS5WL_MESA_CACHE_NAME=")+IO_MESA_CACHE_MAX];
     snprintf(config,sizeof(config),"PS5WL_SESSION_CONFIG=%s",l->config);
     snprintf(runtime,sizeof(runtime),"PS5WL_RUNTIME_DIR=%s",l->runtime);
     char *argv[] = {(char *)l->target,NULL};
@@ -278,7 +279,11 @@ pid_t platform_compositor(const Launch *l)
     char *env[] = {config,runtime,"LD_LIBRARY_PATH=" IO_ROOT "/native/lib","PS5WL_GPU_VIRGL=1",
         l->ssh ? "PS5WL_SSH_FORWARD=1" : "PS5WL_SSH_FORWARD=0",
         launch_cpus_env(l),
-        "PS5WL_LOG_WAIT_MS=1000","PS5WL_VULKAN_LIBRARY=" IO_ROOT "/native/lib/libvulkan.so.1",NULL};
+        "PS5WL_LOG_WAIT_MS=1000","PS5WL_VULKAN_LIBRARY=" IO_ROOT "/native/lib/libvulkan.so.1",NULL,NULL};
+    if (strcmp(l->mesa_cache,IO_MESA_CACHE_DEFAULT)) {
+        snprintf(cache,sizeof(cache),"PS5WL_MESA_CACHE_NAME=%s",l->mesa_cache);
+        env[sizeof(env)/sizeof(*env)-2] = cache;
+    }
     return hbldr_launch(IO_ROOT "/native",l->target,STDERR_FILENO,argv,env);
 }
 int platform_alive(pid_t pid) { return pid>0 && (!kill(pid,0) || errno==EPERM); }

@@ -290,6 +290,17 @@ json_object *install_yaml(const char *path, const char *root, const char *id, ch
     return o;
 }
 
+const char *mesa_cache_name(json_object *value)
+{
+    if (!json_object_is_type(value,json_type_string)) return NULL;
+    size_t len = json_object_get_string_len(value);
+    if (!len || len > IO_MESA_CACHE_MAX) return NULL;
+    const char *name = json_object_get_string(value);
+    if (strspn(name,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") != len ||
+        !strcmp(name,".") || !strcmp(name,"..")) return NULL;
+    return name;
+}
+
 int settings_save(const char *path, const Settings *c)
 {
     json_object *o = json_object_new_object(), *h = json_object_new_object(), *s = json_object_new_object(),
@@ -306,6 +317,7 @@ int settings_save(const char *path, const Settings *c)
     ADD(o,"autoload_offered",boolean,c->autoload_offered);
     ADD(o,"swap_gib",int,c->swap_gib);
     ADD(o,"cpus",string,c->all_cpus ? "all" : "game");
+    ADD(o,"mesa_cache",string,c->mesa_cache);
 #undef ADD
     int rc = save_json(path,o);
     json_object_put(o);
@@ -320,7 +332,7 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
                 *d = field(o,"dns"), *a = field(d,"servers");
     const char *bind = string_field(h,"bind"), *sock = string_field(p,"dir");
     char problem[IO_ERROR];
-    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib cpus",problem,"manager") ||
+    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib cpus mesa_cache",problem,"manager") ||
         !allowed(h,"bind port",problem,"http") || !allowed(s,"wait_for_pc_collector wait wait_s",problem,"streamer") ||
         !allowed(l,"ring_lines max_mib",problem,"logs") || !allowed(p,"dir",problem,"sockets") ||
         !allowed(d,"servers",problem,"dns")) goto bad;
@@ -345,6 +357,10 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     const char *cpus = string_field(o,"cpus");
     bool all_cpus = cpus && !strcmp(cpus,"all");
     CHECK("cpus",!has_cpus || all_cpus || (cpus && !strcmp(cpus,"game")));
+    json_object *cache_value;
+    bool has_mesa_cache = json_object_object_get_ex(o,"mesa_cache",&cache_value);
+    const char *cache = has_mesa_cache ? mesa_cache_name(cache_value) : IO_MESA_CACHE_DEFAULT;
+    CHECK("mesa_cache",cache);
     bool migrate = json_object_object_get_ex(o,"open_browser",&legacy);
     CHECK("open_browser",!migrate || json_object_is_type(legacy,json_type_boolean));
     CHECK("dns.servers",json_object_is_type(a,json_type_array) && json_object_array_length(a) >= 1 && json_object_array_length(a) <= 8);
@@ -363,8 +379,9 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     c->wait_for_pc_collector = has_collector && json_object_get_boolean(collector);
     c->autoload_offered = json_object_get_boolean(field(o,"autoload_offered"));
     c->all_cpus = all_cpus;
+    strcpy(c->mesa_cache,cache);
     json_object_put(o);
-    if ((migrate || !has_cpus || !has_collector || has_old_wait || has_old_timeout) && settings_save(path,c)) {
+    if ((migrate || !has_cpus || !has_mesa_cache || !has_collector || has_old_wait || has_old_timeout) && settings_save(path,c)) {
         snprintf(problem,sizeof(problem),"Could not migrate manager settings: %s",strerror(errno));
         with_location(path,problem,error);
         return -1;

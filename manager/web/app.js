@@ -405,6 +405,7 @@ async function open() {
         f.bind.checked = cfg.http.bind === '0.0.0.0';
         f.wait_for_pc_collector.checked = cfg.streamer.wait_for_pc_collector;
         f.cpus.checked = cfg.cpus === 'all';
+        f.mesa_cache.value = cfg.mesa_cache;
         $('autoload-setting').hidden = !cfg.autoload_available;
         $('autoload').checked = cfg.autoload;
         $('token').textContent = cfg.token;
@@ -437,14 +438,14 @@ $('login').onsubmit = async ev => {
         f.reset(); notice(); await open();
     } catch(e) { notice(e); f.elements.token.select(); }
 };
-/* The settings rows are switches: each change is saved immediately. The PS5
+/* Settings changes are saved immediately. The PS5
  * browser has no form.requestSubmit(), so the save is called directly. */
 async function saveSettings() {
     const f = $('settings').elements;
     try {
         await api('settings', {bind:f.bind.checked ? '0.0.0.0' : '127.0.0.1',
             wait_for_pc_collector:f.wait_for_pc_collector.checked,
-            cpus:f.cpus.checked ? 'all' : 'game'});
+            cpus:f.cpus.checked ? 'all' : 'game', mesa_cache:f.mesa_cache.value});
         notice(null, 'Settings saved.');
     } catch(e) { requestError(e); }
 }

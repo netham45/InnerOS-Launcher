@@ -25,6 +25,7 @@ assert s['root.fstype'] == 'squashfs' and s['disk.0'].endswith('provisioner.squa
 assert s['disk.1'].endswith('config.raw:ro') and s['disk.2'].endswith('root.img') and s['disk.3'].endswith('result.raw')
 assert s['cmdline.extra']=='inneros.config_raw=/dev/vdb inneros.result_raw=/dev/vdd'
 assert os.environ['PS5WL_CPUS'] == 'all'
+assert os.environ['PS5WL_MESA_CACHE_NAME'] == 'installer-cold'
 header, raw = Path(s['disk.1'][:-3]).read_bytes().split(b'\\n',1)
 raw = raw[:int(header.rsplit(b' ',1)[1])]
 result = json.dumps(dict(schema_version=1,state='complete',profile='debian',config_sha256=hashlib.sha256(raw).hexdigest(),
@@ -251,7 +252,7 @@ def main(exe, helper, images):
     with tempfile.TemporaryDirectory(prefix='inos-') as tmp:
         root = Path(tmp)
         with socket.socket() as s: s.bind((LOCAL,0)); port=s.getsockname()[1]
-        (root/'manager.yaml').write_text(json.dumps(dict(config(root,port),cpus='all')))
+        (root/'manager.yaml').write_text(json.dumps(dict(config(root,port),cpus='all',mesa_cache='installer-cold')))
         script(root/'bin/loader.elf',LOADER); script(root/'native/bin/ps5wl-compositor.elf',INSTALLER)
         proc = subprocess.Popen([exe,'--root',tmp],stderr=subprocess.PIPE)
         try:

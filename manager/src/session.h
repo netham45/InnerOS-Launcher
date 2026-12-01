@@ -21,6 +21,7 @@ typedef struct {
     char recipe[8192];
     size_t size;
     bool ssh, all_cpus;
+    char mesa_cache[IO_MESA_CACHE_MAX+1];
 } Launch;
 
 static inline char *launch_cpus_env(const Launch *launch)

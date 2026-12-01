@@ -20,6 +20,17 @@ The global `swap_gib` setting is stored in `manager.yaml`. The API reports it in
 
 The global setting is stored in `manager.yaml` as `cpus: game` or `cpus: all`. Read it with `GET /api/settings`, or include `cpus` with `bind` and `wait_for_pc_collector` in `POST /api/settings` and send `X-InnerOS: 1`. Omitting `cpus` on save leaves the CPU setting unchanged.
 
+## Shader cache folder
+
+**Settings → Shader cache folder** selects the native Mesa cache folder for the
+next launch. Use an unused name to start cold without changing the default
+`cache` folder. Names must be 1–64 ASCII letters, digits, dots, underscores or
+hyphens, and cannot be `.` or `..`.
+
+The setting is stored as `mesa_cache` in `manager.yaml` and returned by
+`GET /api/settings`. Include it with `bind` and `wait_for_pc_collector` in
+`POST /api/settings` to change it; omitting it leaves the setting unchanged.
+
 ## PC log collector
 
 **Settings → Wait for the PC log collector → Save settings** makes launches wait until a PC connects with `python3 ps5/console.py logs --port 9641`. The manager still acknowledges the loader locally; the PC receives manager and Linux logs and loader progress. Full loader diagnostics remain in the PS5’s local `logs/loader-*.log` files.
