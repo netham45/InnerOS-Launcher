@@ -24,7 +24,6 @@ static bool image(const char *path, bool writeable)
 int session_recipe(Manager *m, json_object *c, json_object *state, bool install, Launch *launch, char error[IO_ERROR])
 {
     const char *dir = string_field(field(c,"storage"),"dir");
-    const char *profile = string_field(field(c,"distro"),"profile");
     const char *status = string_field(state,"state");
     if (!status || strcmp(status,install ? "pending" : "complete")) {
         snprintf(error,IO_ERROR,"Installation is not ready for this operation"); return -1;
@@ -57,7 +56,7 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
         "disk.0=%s:ro\ndisk.1=%s:ro\ndisk.2=%s\ndisk.3=%s\nroot.part=0\nroot.fstype=squashfs\n"
         "cmdline.extra=inneros.config_raw=/dev/vdb inneros.result_raw=/dev/vdd\n",squash,config,disk,raw);
     else if (ROOM) {
-        bool bz = !strcmp(profile,"bazzite");
+        bool bz = ostree_boot(field(state,"boot"));
         const char *extra = string_field(b,"extra_cmdline");
         char ostree[256] = "";
         n += snprintf(text+n,capacity-(size_t)n,"disk.0=%s:grow\nroot.part=%d\nroot.fstype=ext4\nroot.opts=%s\n",
