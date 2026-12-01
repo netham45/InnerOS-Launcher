@@ -7,6 +7,17 @@ appears when the installer includes the `arch` profile.
 Kubuntu + Kodi (HTPC) and Kubuntu + RetroArch likewise appear when the
 installer includes the `kodi` and `retroarch` profiles.
 
+## Start InnerOS with Payload Manager
+
+**Settings → Start InnerOS with Payload Manager** uses Payload Manager 0.6.x
+(0.5.x is not supported). Turning it on adds the `local/inneros-manager-autoload`
+entry and enables Payload Manager's autoload list. Turning it off removes only
+InnerOS's entry and its copy of the manager.
+
+InnerOS refreshes that copy when the manager starts, including after a launcher
+upgrade. To migrate an existing setting, start the updated launcher once so it
+can replace the old InnerOS symlink entry.
+
 ## OSTree installs
 
 When launching an OSTree install such as Bazzite, the manager mounts its
