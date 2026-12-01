@@ -23,7 +23,7 @@
             <button type="button" data-panel="settings-panel"><svg aria-hidden="true"><use href="#sliders" xlink:href="#sliders"/></svg> Settings</button>
             <button type="button" data-panel="logs-panel"><svg aria-hidden="true"><use href="#terminal" xlink:href="#terminal"/></svg> Logs</button>
             <button type="button" data-panel="import-panel"><svg aria-hidden="true"><use href="#upload" xlink:href="#upload"/></svg> Import</button>
-            <button id="new-panel" class="primary" type="button" data-panel="create-panel" hidden><svg aria-hidden="true"><use href="#plus" xlink:href="#plus"/></svg> Create</button>
+            <button id="new-panel" class="primary" type="button" data-panel="create-panel" hidden disabled><svg aria-hidden="true"><use href="#plus" xlink:href="#plus"/></svg> Create</button>
         </nav>
     </div>
 </header>
@@ -67,7 +67,7 @@
                 <h2>No installations yet</h2>
                 <p class="lead">Create a new installation or import an InnerOS archive.</p>
                 <div class="actions">
-                    <button id="empty-create" class="primary" type="button" data-panel="create-panel" hidden>Create installation</button>
+                    <button id="empty-create" class="primary" type="button" data-panel="create-panel" hidden disabled>Create installation</button>
                     <button type="button" data-panel="import-panel">Import archive</button>
                 </div>
             </div>
@@ -103,7 +103,7 @@
                         </div>
                     </div>
                 </fieldset>
-                <div class="actions"><button class="primary" type="submit">Create and start installer</button><button type="button" data-back>Cancel</button></div>
+                <div class="actions"><button class="primary" type="submit" disabled>Create and start installer</button><button type="button" data-back>Cancel</button></div>
             </form>
         </section>
         <section id="import-panel" class="panel" hidden>

@@ -4,11 +4,13 @@ const $ = id => document.getElementById(id);
 let next = 0, socket, polling, deepLinkHandled = false;
 let panel = $('installations-panel'), panelOpener, editing, snapshot;
 let noticeTimer;
+const createSubmit = $('create').querySelector('[type="submit"]');
+let managerBusy = true;
 const swapForm = $('settings-swap');
 const swapInput = swapForm.elements.swap_gib;
 const swapSubmit = swapForm.querySelector('[type="submit"]');
 const swapProgress = $('settings-swap-status');
-let savedSwap, savingSwap = false, swapBusy = true;
+let savedSwap, savingSwap = false;
 const artworkProfiles = new Map([['bazzite','Bazzite'], ['debian','Debian'], ['fedora','Fedora'], ['kubuntu','Kubuntu'], ['ubuntu','Ubuntu']]);
 const profileNames = new Map([['arch','Arch Linux'], ['kodi','Kubuntu + Kodi (HTPC)'],
     ['retroarch','Kubuntu + RetroArch'], ...artworkProfiles]);
@@ -229,6 +231,7 @@ async function loadProfiles() {
 $('create').elements.profile.onchange = profileChoice;
 $('create').onsubmit = async ev => {
     ev.preventDefault();
+    if (createSubmit.disabled) return;
     const f = ev.target, data = {...fields(f,['id','name','hostname','username','password','profile','location','disk_gib']), ...memoryValues(f)};
     data.packages = f.elements.packages.disabled ? [] : [...new Set(f.elements.packages.value.trim().split(/\s+/).filter(Boolean))];
     try {
@@ -347,8 +350,8 @@ function statusText(status) {
     return `${op.label}${name}${stage}${progress}`;
 }
 function updateSwapControls() {
-    swapInput.disabled = swapSubmit.disabled = savingSwap || swapBusy;
-    swapProgress.hidden = !savingSwap && !swapBusy;
+    swapInput.disabled = swapSubmit.disabled = savingSwap || managerBusy;
+    swapProgress.hidden = !savingSwap && !managerBusy;
 }
 async function refresh() {
     const [ls, status] = await Promise.all([api('installs'), api('status')]);
@@ -356,9 +359,10 @@ async function refresh() {
     if (banner.textContent !== text) banner.textContent = text;
     progress.hidden = !status.operation || editing?.id !== status.active || panel.id !== 'edit-panel';
     if (!progress.hidden && progress.textContent !== text) progress.textContent = text;
-    swapBusy = status.busy;
+    managerBusy = status.busy;
+    $('new-panel').disabled = $('empty-create').disabled = createSubmit.disabled = managerBusy;
     if (status.swap_gib !== savedSwap) swapInput.value = savedSwap = status.swap_gib;
-    if (swapBusy && swapProgress.textContent !== text) swapProgress.textContent = text;
+    if (managerBusy && swapProgress.textContent !== text) swapProgress.textContent = text;
     updateSwapControls();
     // Allocation progress doesn't change any card controls.
     const {operation, ...cardStatus} = status;
