@@ -45,7 +45,6 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
     path_make(launch->target,m->root,"native/bin/ps5wl-compositor.elf");
     path_make(result,m->root,"run/last_session.json");
     strcpy(launch->runtime,m->cfg.sockets);
-    launch->ssh = !install && json_object_get_boolean(field(field(c,"network"),"ssh_forward"));
     if (!image(launch->target,false)) { snprintf(error,IO_ERROR,"Compositor is missing"); return -1; }
     int ram = json_object_get_int(field(mem,"system_ram_gib"))*1024, vram = json_object_get_int(field(mem,"vram_mib"));
     char *text = launch->recipe;

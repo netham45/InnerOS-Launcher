@@ -92,7 +92,7 @@ def install_config(root, ident, size):
                 hostname='demo',timezone='Etc/UTC',user=dict(name='inneros',admin=True,ssh_authorized_keys=[]),
                 storage=dict(location='internal',dir=str(root/'disks'/ident),disk_gib=size),
                 memory=dict(system_ram_gib=5,vram_mib=4096),boot=dict(extra_cmdline='',root_part=0,root_opts=''),
-                network=dict(ssh_forward=False),dashboard=dict(title_id=None))
+                dashboard=dict(title_id=None))
 
 
 def check_migration(exe):
@@ -192,17 +192,19 @@ def check_archive(root, port):
     assert code==201 and o['id']!='sparse', (code,o)
     imported=root/'disks'/o['id']/'root.img'
     assert imported.stat().st_size == rf.stat().st_size and sparse_hash(rf)==sparse_hash(imported)
-    edit=dict(name='Grown',system_ram_gib=6,vram_mib=4608,extra_cmdline='test=1',ssh_forward=True)
+    edit=dict(name='Grown',system_ram_gib=6,vram_mib=4608,extra_cmdline='test=1')
     api = '/api/installs/'+o['id']
     yaml = root/'configs'/f"{o['id']}.yaml"
     before = json.loads(yaml.read_text())
+    assert 'network' not in before
+    yaml.write_text(json.dumps(dict(before,network=dict(ssh_forward=False))))
     boot = (root/'run/boot.json').read_bytes()
     assert request(LOCAL,port,'/api/installs')[0] == 200
     assert request(LOCAL,port,api+'/grow')[0] == 200
     status = json.loads(request(LOCAL,port,'/api/status')[2])
     assert not status['busy'] and status['phase'] == 'idle' and 'operation' not in status
     assert (root/'run/boot.json').read_bytes() == boot
-    rename = dict(edit,name='Renamed',system_ram_gib=5,vram_mib=4096,extra_cmdline='',ssh_forward=False)
+    rename = dict(edit,name='Renamed',system_ram_gib=5,vram_mib=4096,extra_cmdline='')
     assert request(LOCAL,port,api+'/edit','POST',rename,**HEAD)[0]==204
     assert json.loads(yaml.read_text()) == dict(before,name='Renamed')
     assert request(LOCAL,port,api+'/edit','POST',dict(edit,vram_mib=4610),**HEAD)[0]==409
@@ -219,7 +221,7 @@ def check_archive(root, port):
     edited = json.loads(yaml.read_text())
     assert edited['name'] == 'Grown'
     assert edited['storage']['disk_gib'] == 9 and edited['memory'] == dict(system_ram_gib=6,vram_mib=4608)
-    assert edited['boot']['extra_cmdline'] == 'test=1' and edited['network']['ssh_forward'] is True
+    assert edited['boot']['extra_cmdline'] == 'test=1' and 'network' not in edited
     assert not (imported.parent/'swap.img').exists()
     shared = root/'swap.img'
     shared_inode = shared.stat().st_ino

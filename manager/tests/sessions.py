@@ -69,7 +69,7 @@ COMPOSITOR = '''import json, os, signal, socket, time
 from pathlib import Path
 s = dict(line.split('=',1) for line in Path(os.environ['PS5WL_SESSION_CONFIG']).read_text().splitlines())
 assert s['root.fstype']=='ext4' and s['ram.donate_mib']=='5120'
-assert s['sock.dir']==os.environ['PS5WL_RUNTIME_DIR'] and os.environ['PS5WL_SSH_FORWARD']=='1'
+assert s['sock.dir']==os.environ['PS5WL_RUNTIME_DIR'] and 'PS5WL_SSH_FORWARD' not in os.environ
 def stop(sig, frame):
     reason = 'forced' if sig == signal.SIGUSR1 else 'shutdown'
     Path(s['result.path']).write_text(json.dumps({'last_session':dict(clean=True,halt_errno=0,reason=reason)}))

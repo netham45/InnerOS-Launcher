@@ -121,7 +121,7 @@ const fields = (f, names) => Object.fromEntries(names.map(name => {
     const e = f.elements[name];
     return [name, e.type === 'checkbox' ? e.checked : ['number','range'].includes(e.type) ? e.valueAsNumber : e.value];
 }));
-const editNames = ['name','extra_cmdline','ssh_forward'];
+const editNames = ['name','extra_cmdline'];
 const memoryBudgetMiB = 10752;
 function memoryValues(form) {
     const split = form.elements.memory_split;
@@ -144,15 +144,13 @@ function editValues(item) {
     return {
         name:item.name,
         system_ram_gib:item.memory.system_ram_gib, vram_mib:item.memory.vram_mib,
-        extra_cmdline:item.boot.extra_cmdline, ssh_forward:item.network.ssh_forward
+        extra_cmdline:item.boot.extra_cmdline
     };
 }
 function edit(item, opener) {
     editing = item;
     const form = $('edit'), e = form.elements, values = editValues(item);
-    for (const k of editNames) {
-        if (e[k].type === 'checkbox') e[k].checked = values[k]; else e[k].value = values[k];
-    }
+    for (const k of editNames) e[k].value = values[k];
     e.memory_split.value = values.system_ram_gib;
     displayMemory(form, values.vram_mib);
     $('disk-size').value = `${item.storage.disk_gib} GiB`;

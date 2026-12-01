@@ -36,6 +36,14 @@ The setting is stored as `mesa_cache` in `manager.yaml` and returned by
 `GET /api/settings`. Include it with `bind` and `wait_for_pc_collector` in
 `POST /api/settings` to change it; omitting it leaves the setting unchanged.
 
+## Guest network services
+
+TCP and UDP services bind the same ports on the PS5 as they request in Linux.
+Guest SSH is reachable on TCP 22 when sshd is enabled and the PS5 port is free.
+The old SSH forwarding setting is removed, including for existing installations.
+To disable or restrict SSH access, configure sshd inside Linux. Use a trusted
+network if guest services listen on wildcard addresses.
+
 ## PC log collector
 
 **Settings → Wait for the PC log collector → Save settings** makes launches wait until a PC connects with `python3 ps5/console.py logs --port 9641`. The manager still acknowledges the loader locally; the PC receives manager and Linux logs and loader progress. Full loader diagnostics remain in the PS5’s local `logs/loader-*.log` files.

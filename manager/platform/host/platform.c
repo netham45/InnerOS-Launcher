@@ -69,7 +69,7 @@ pid_t platform_compositor(const Launch *l)
     snprintf(config,sizeof(config),"PS5WL_SESSION_CONFIG=%s",l->config);
     snprintf(runtime,sizeof(runtime),"PS5WL_RUNTIME_DIR=%s",l->runtime);
     char *argv[] = {(char *)l->target,NULL};
-    char *env[] = {config,runtime,l->ssh ? "PS5WL_SSH_FORWARD=1" : "PS5WL_SSH_FORWARD=0",
+    char *env[] = {config,runtime,
         launch_cpus_env(l),
         "PS5WL_LOG_WAIT_MS=500","PATH=/usr/bin:/bin",NULL,NULL};
     if (strcmp(l->mesa_cache,IO_MESA_CACHE_DEFAULT)) {

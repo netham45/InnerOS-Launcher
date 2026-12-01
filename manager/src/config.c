@@ -209,7 +209,7 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
                 *b = field(o, "boot"), *net = field(o, "network"), *dash = field(o, "dashboard");
     if (!allowed(d, "profile release packages", error, "distro") || !allowed(u, "name admin ssh_authorized_keys", error, "user") ||
         !allowed(st, "location dir disk_gib", error, "storage") || !allowed(mem, "system_ram_gib vram_mib", error, "memory") ||
-        !allowed(b, "extra_cmdline root_part root_opts", error, "boot") || !allowed(net, "ssh_forward", error, "network") ||
+        !allowed(b, "extra_cmdline root_part root_opts", error, "boot") ||
         !allowed(dash, "title_id", error, "dashboard")) return -1;
     const char *profile = string_field(d, "profile");
     CHECK("distro.profile", profile && (!strcmp(profile,"debian") || !strcmp(profile,"ubuntu") ||
@@ -236,8 +236,13 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
     CHECK("boot.extra_cmdline", safe_text(string_field(b,"extra_cmdline"),674,true));
     CHECK("boot.root_part", range(b,"root_part",0,255));
     CHECK("boot.root_opts", safe_text(string_field(b,"root_opts"),255,true));
-    CHECK("network.ssh_forward", json_object_is_type(field(net,"ssh_forward"),json_type_boolean));
+    /* Drop the obsolete setting on load/import without invalidating saved installations. */
+    if (json_object_object_get_ex(o, "network", &net)) {
+        if (!allowed(net, "ssh_forward", error, "network")) return -1;
+        CHECK("network.ssh_forward", json_object_is_type(field(net,"ssh_forward"),json_type_boolean));
+    }
     CHECK("dashboard.title_id", is_null_or_string(dash,"title_id",&s) && (!s || (strlen(s)==9 && !strncmp(s,"INOS1",5) && digits(s+5))));
+    json_object_object_del(o, "network");
 #undef CHECK
     return 0;
 bad:
