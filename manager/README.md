@@ -2,6 +2,9 @@
 
 The manager’s web UI creates, boots, and manages Linux installations. On PS5 it listens on port 9640; open **InnerOS Linux** from the Media dashboard. Enable LAN access in Settings to connect from another device with the access code shown on the PS5.
 
+The Create wizard lists profiles from the bundled installer. Arch Linux (GNOME)
+appears when the installer includes the `arch` profile.
+
 ## Shared swap
 
 Use **Settings → Swap size (GiB) → Apply swap size** to size `/data/inneros/swap.img`. Stop any running Linux or installer session first. Enter `0` to disable swap and remove the shared image. The manager preallocates the image and shows allocation progress; if the filesystem does not support `posix_fallocate`, the manager writes zeros instead. Resizing to a nonzero size needs room for the replacement before the old image is removed.

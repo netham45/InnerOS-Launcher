@@ -28,8 +28,9 @@ assert os.environ['PS5WL_CPUS'] == 'all'
 assert os.environ['PS5WL_MESA_CACHE_NAME'] == 'installer-cold'
 header, raw = Path(s['disk.1'][:-3]).read_bytes().split(b'\\n',1)
 raw = raw[:int(header.rsplit(b' ',1)[1])]
-result = json.dumps(dict(schema_version=1,state='complete',profile='debian',config_sha256=hashlib.sha256(raw).hexdigest(),
- os_release={'ID':'debian'},boot=dict(method='direct',root='/',init='/sbin/init'))).encode()
+profile = json.loads(raw)['profile']
+result = json.dumps(dict(schema_version=1,state='complete',profile=profile,config_sha256=hashlib.sha256(raw).hexdigest(),
+ os_release={'ID':profile},boot=dict(method='direct',root='/',init='/sbin/init'))).encode()
 with open(s['disk.3'],'r+b') as f:
     f.write(b'INNEROS-RESULT-RAW 1 %d\\n'%len(result)+result)
 Path(s['result.path']).write_text('{"last_session":{"clean":true,"reason":"guest_poweroff","halt_errno":0}}')
@@ -244,6 +245,27 @@ def check_archive(root, port):
     assert not list(root.glob('swap.img*')) and json.loads((root/'manager.yaml').read_text())['swap_gib'] == 0
 
 
+def check_create(root, port, images, ident, profile, minimum):
+    form = dict(id=ident,name='New',hostname=ident,username='inneros',password='SecretPassword',profile=profile,
+                location='internal',disk_gib=minimum,system_ram_gib=5,vram_mib=4096,packages=['htop','curl'])
+    code, _, body = request(LOCAL,port,'/api/installs','POST',dict(form,disk_gib=minimum-1),**HEAD)
+    assert code == 409 and f'{profile} requires at least {minimum} GiB' in json.loads(body)['error']
+    assert request(LOCAL,port,'/api/installs','POST',form,**HEAD)[0] == 202
+    status = lambda: json.loads(request(LOCAL,port,'/api/status')[2])
+    stop = time.monotonic()+3
+    while status()['busy'] and time.monotonic()<stop: time.sleep(.04)
+    assert not status()['busy'], status()
+    state = root/f'state/{ident}.json'
+    assert json.loads(state.read_text())['state']=='complete', state.read_text()
+    disk = root/'disks'/ident
+    assert (disk/'root.img').stat().st_size==minimum*GIB and (disk/'root.img').stat().st_blocks==0
+    assert not (disk/'swap.img').exists()
+    data = verify_config(disk/'config.raw',images)
+    assert json.loads(data)['profile']==profile and b'SecretPassword' not in (root/f'configs/{ident}.yaml').read_bytes()
+    assert (disk/'result.raw').stat().st_size==1049088
+    return data
+
+
 def main(exe, helper, images):
     for pwd, salt in [('Hello world!', 'saltstring'),('a'*129,'0123456789ABCDEF'),('other','./')]:
         host = subprocess.check_output(['openssl','passwd','-6','-salt',salt,pwd],text=True).strip()
@@ -260,19 +282,13 @@ def main(exe, helper, images):
             enable_swap(root,port)
             (root/'core/lkl-core-ps5.blob').write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
             (root/'installer/provisioner.squashfs').write_bytes(b'fixture')
-            (root/'installer/profiles.json').write_text('{"profiles":{"debian":{"minimum_disk_gib":24}}}')
-            form = dict(id='new',name='New',hostname='new',username='inneros',password='SecretPassword',profile='debian',
-                        location='internal',disk_gib=24,system_ram_gib=5,vram_mib=4096,packages=['htop','curl'])
-            assert request(LOCAL,port,'/api/installs','POST',dict(form,disk_gib=23),**HEAD)[0]==409
-            assert request(LOCAL,port,'/api/installs','POST',form,**HEAD)[0]==202
-            state=root/'state/new.json'; stop=time.monotonic()+3
-            while json.loads(state.read_text())['state']=='pending' and time.monotonic()<stop: time.sleep(.04)
-            assert json.loads(state.read_text())['state']=='complete', state.read_text()
-            d=root/'disks/new'
-            assert (d/'root.img').stat().st_size==24*GIB and (d/'root.img').stat().st_blocks==0
-            assert not (d/'swap.img').exists()
-            data=verify_config(d/'config.raw',images); assert b'SecretPassword' not in (root/'configs/new.yaml').read_bytes()
-            assert (d/'result.raw').stat().st_size==1049088
+            profiles = {'debian':{'minimum_disk_gib':24}, 'arch':{'minimum_disk_gib':40}}
+            (root/'installer/profiles.json').write_text(json.dumps({'profiles':profiles}))
+            code, _, body = request(LOCAL,port,'/api/profiles')
+            assert code == 200 and json.loads(body) == profiles
+            check_create(root,port,images,'new-arch','arch',40)
+            data = check_create(root,port,images,'new','debian',24)
+            d = root/'disks/new'
             c=json.loads((root/'configs/new.yaml').read_text()); c['distro']['profile']='bazzite'
             test=root/'bz.json'; test.write_text(json.dumps(c))
             boot=dict(method='ostree',root='/ostree/deploy/inneros/deploy/abc.0',var='/ostree/deploy/inneros/var',

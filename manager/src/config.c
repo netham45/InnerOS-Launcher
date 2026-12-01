@@ -212,9 +212,11 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
         !allowed(b, "extra_cmdline root_part root_opts", error, "boot") || !allowed(net, "ssh_forward", error, "network") ||
         !allowed(dash, "title_id", error, "dashboard")) return -1;
     const char *profile = string_field(d, "profile");
-    CHECK("distro.profile", profile && (!strcmp(profile,"debian") || !strcmp(profile,"ubuntu") || !strcmp(profile,"kubuntu") || !strcmp(profile,"fedora") || !strcmp(profile,"bazzite")));
+    CHECK("distro.profile", profile && (!strcmp(profile,"debian") || !strcmp(profile,"ubuntu") ||
+          !strcmp(profile,"kubuntu") || !strcmp(profile,"fedora") || !strcmp(profile,"arch") || !strcmp(profile,"bazzite")));
     bool bz = !strcmp(profile, "bazzite");
     CHECK("distro.release", is_null_or_string(d,"release",&s) && (!s || (!bz && pattern(s,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-",64) && strspn(s,"._-") == 0)));
+    CHECK("distro.release", !s || strcmp(profile,"arch") || !strcmp(s,"rolling"));
     CHECK("distro.packages", seq(d,"packages",256,true) && (!bz || !json_object_array_length(field(d,"packages"))));
     s = string_field(u, "name");
     CHECK("user.name", pattern(s,"abcdefghijklmnopqrstuvwxyz0123456789_-",31) && ((*s >= 'a' && *s <= 'z') || *s == '_'));

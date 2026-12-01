@@ -9,7 +9,8 @@ const swapInput = swapForm.elements.swap_gib;
 const swapSubmit = swapForm.querySelector('[type="submit"]');
 const swapProgress = $('settings-swap-status');
 let savedSwap, savingSwap = false, swapBusy = true;
-const knownProfiles = new Map([['bazzite','Bazzite'], ['debian','Debian'], ['fedora','Fedora'], ['kubuntu','Kubuntu'], ['ubuntu','Ubuntu']]);
+const artworkProfiles = new Map([['bazzite','Bazzite'], ['debian','Debian'], ['fedora','Fedora'], ['kubuntu','Kubuntu'], ['ubuntu','Ubuntu']]);
+const profileNames = new Map([['arch','Arch Linux'], ...artworkProfiles]);
 async function api(path, body) {
     const opts = body === undefined ? {} : {method: 'POST', headers: {'X-InnerOS':'1','Content-Type':'application/json'}, body: JSON.stringify(body)};
     const r = await fetch('/api/' + path, opts);
@@ -256,7 +257,7 @@ $('import').onsubmit = async ev => {
     }
 };
 function profileName(profile) {
-    return knownProfiles.get(profile) || profile;
+    return profileNames.get(profile) || profile;
 }
 function card(item, status, openDetails) {
     const row = $('install-card').content.firstElementChild.cloneNode(true);
@@ -270,7 +271,7 @@ function card(item, status, openDetails) {
     row.setAttribute('aria-labelledby', title.id);
     row.querySelector('.card-title p').textContent = item.error ? 'Invalid configuration' : profileName(item.distro.profile);
     const profile = item.distro?.profile;
-    if (knownProfiles.has(profile)) row.dataset.distro = profile;
+    if (artworkProfiles.has(profile)) row.dataset.distro = profile;
     state.dataset.state = phase;
     state.textContent = {complete:'Ready', running:'Running', pending:'Not installed', failed:'Failed'}[phase] || phase;
     const warnings = [item.error || item.status?.error];
