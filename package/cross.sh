@@ -31,6 +31,7 @@ build_dep() {
         -DCMAKE_TOOLCHAIN_FILE="$sdk/toolchain/prospero.cmake" \
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
         -DCMAKE_INSTALL_PREFIX="$base" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_FLAGS_RELEASE='-O2 -DNDEBUG' \
         -DCMAKE_EXE_LINKER_FLAGS="-L$base/lib -lkernel_sys" \
         -DCMAKE_C_FLAGS='-ffunction-sections -fdata-sections' -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF "$@"
     cmake --build "$base/obj/$name" --target install --parallel "${PS5_BUILD_JOBS:-4}"
@@ -57,7 +58,7 @@ mbed=$base/source/mbedtls
 mkdir -p "$base/obj/mbed" "$base/include" "$base/lib"
 cp -r -- "$mbed/include/mbedtls" "$base/include/"
 for part in sha1 sha256 sha512 platform_util; do
-    "$sdk/bin/prospero-clang" -std=c11 -O2 -ffunction-sections -fdata-sections -fPIC \
+    "$sdk/bin/prospero-clang" -std=c11 -O2 -DNDEBUG -ffunction-sections -fdata-sections -fPIC \
         -I"$mbed/include" -I"$root/package" '-DMBEDTLS_CONFIG_FILE="mbed-config.h"' \
         -c "$mbed/library/$part.c" -o "$base/obj/mbed/$part.o"
 done
