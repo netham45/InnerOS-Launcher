@@ -4,6 +4,8 @@ The manager’s web UI creates, boots, and manages Linux installations. On PS5 i
 
 The Create wizard lists profiles from the bundled installer. Arch Linux (GNOME)
 appears when the installer includes the `arch` profile.
+Kubuntu + Kodi (HTPC) and Kubuntu + RetroArch likewise appear when the
+installer includes the `kodi` and `retroarch` profiles.
 
 ## Shared swap
 

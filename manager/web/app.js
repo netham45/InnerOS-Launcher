@@ -10,7 +10,8 @@ const swapSubmit = swapForm.querySelector('[type="submit"]');
 const swapProgress = $('settings-swap-status');
 let savedSwap, savingSwap = false, swapBusy = true;
 const artworkProfiles = new Map([['bazzite','Bazzite'], ['debian','Debian'], ['fedora','Fedora'], ['kubuntu','Kubuntu'], ['ubuntu','Ubuntu']]);
-const profileNames = new Map([['arch','Arch Linux'], ...artworkProfiles]);
+const profileNames = new Map([['arch','Arch Linux'], ['kodi','Kubuntu + Kodi (HTPC)'],
+    ['retroarch','Kubuntu + RetroArch'], ...artworkProfiles]);
 async function api(path, body) {
     const opts = body === undefined ? {} : {method: 'POST', headers: {'X-InnerOS':'1','Content-Type':'application/json'}, body: JSON.stringify(body)};
     const r = await fetch('/api/' + path, opts);

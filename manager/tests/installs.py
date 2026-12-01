@@ -282,11 +282,14 @@ def main(exe, helper, images):
             enable_swap(root,port)
             (root/'core/lkl-core-ps5.blob').write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
             (root/'installer/provisioner.squashfs').write_bytes(b'fixture')
-            profiles = {'debian':{'minimum_disk_gib':24}, 'arch':{'minimum_disk_gib':40}}
+            profiles = {name:{'minimum_disk_gib':40} for name in ('arch','kodi','retroarch')}
+            profiles['debian'] = {'minimum_disk_gib':24}
             (root/'installer/profiles.json').write_text(json.dumps({'profiles':profiles}))
             code, _, body = request(LOCAL,port,'/api/profiles')
             assert code == 200 and json.loads(body) == profiles
             check_create(root,port,images,'new-arch','arch',40)
+            check_create(root,port,images,'new-kodi','kodi',40)
+            check_create(root,port,images,'new-retroarch','retroarch',40)
             data = check_create(root,port,images,'new','debian',24)
             d = root/'disks/new'
             c=json.loads((root/'configs/new.yaml').read_text()); c['distro']['profile']='bazzite'

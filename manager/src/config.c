@@ -213,7 +213,8 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
         !allowed(dash, "title_id", error, "dashboard")) return -1;
     const char *profile = string_field(d, "profile");
     CHECK("distro.profile", profile && (!strcmp(profile,"debian") || !strcmp(profile,"ubuntu") ||
-          !strcmp(profile,"kubuntu") || !strcmp(profile,"fedora") || !strcmp(profile,"arch") || !strcmp(profile,"bazzite")));
+          !strcmp(profile,"kubuntu") || !strcmp(profile,"kodi") || !strcmp(profile,"retroarch") ||
+          !strcmp(profile,"fedora") || !strcmp(profile,"arch") || !strcmp(profile,"bazzite")));
     bool bz = !strcmp(profile, "bazzite");
     CHECK("distro.release", is_null_or_string(d,"release",&s) && (!s || (!bz && pattern(s,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-",64) && strspn(s,"._-") == 0)));
     CHECK("distro.release", !s || strcmp(profile,"arch") || !strcmp(s,"rolling"));
