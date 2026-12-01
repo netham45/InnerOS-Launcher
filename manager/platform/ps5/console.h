@@ -44,6 +44,7 @@ int ps5_elfldr(const char *path);
 int ps5_elfldr_raw(const char *path);
 /* The returned descriptor owns the manager slot until closed or process exit. */
 int ps5_manager_lock(void);
+int ps5_autoload_refresh(void);
 void ps5_notify(const char *text);
 int ps5_process_walk(int (*visit)(const struct kinfo_proc *, void *), void *context);
 #endif

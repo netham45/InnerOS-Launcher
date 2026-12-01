@@ -144,6 +144,7 @@ int platform_init(Manager *m, bool first)
     if (rc || load_shell_modules()) return -1;
     int user_rc = ps5_shell.sceUserServiceInitialize(NULL);
     ps5log("sceUserServiceInitialize rc=0x%x",user_rc);
+    if (ps5_autoload_refresh()<0) ps5log("Could not refresh Payload Manager autoload: %s",strerror(errno));
     bool registered = !platform_title(m,MAIN_TITLE,NULL,"InnerOS Linux",NULL);
     if (!first) return 0;
     bool launched = false;
