@@ -73,6 +73,7 @@ PS5_DEPS ?= $(abspath $(BUILD)/ps5-deps)
 PS5_CPP = -DINNEROS_PS5 -D_FILE_OFFSET_BITS=64 -I$(PS5_DEPS)/include -Ipackage \
           -Imanager/src -Imanager/bundle -I$(PS5_PLATFORM) -I$(PS5_VENDOR) '-DMBEDTLS_CONFIG_FILE="mbed-config.h"'
 PS5_FLAGS := -std=gnu11 -O2 -pthread -ffunction-sections -fdata-sections
+PS5_RELEASE_FLAGS := $(PS5_FLAGS) -DNDEBUG
 PS5_LINK := -Wl,--gc-sections -lkernel_sys
 PS5_CLOSE_SPRX := -lSceSystemService -lSceUserService
 PS5_MANAGER_LIBS = $(addprefix $(PS5_DEPS)/lib/,libyaml.a libjson-c.a libarchive.a libz.a libinneros-hash.a)
@@ -85,16 +86,16 @@ BUNDLE_TABLE ?= $(BUILD)/ps5/resources.c
 ps5-manager: $(BUILD)/ps5/inneros-manager.elf $(BUILD)/ps5/close.elf
 $(BUILD)/ps5/inneros-manager.elf: $(COMMON) $(HEADERS) $(ASSETS) $(PS5_MAIN) $(PS5_HEADERS) $(HBLDR) $(PS5_MANAGER_LIBS) Makefile
 	mkdir -p $(@D)
-	$(PS5_CC) $(PS5_CPP) $(PS5_FLAGS) $(filter %.c %.S,$^) $(PS5_MANAGER_LIBS) $(PS5_LINK) -o $@
+	$(PS5_CC) $(PS5_CPP) $(PS5_RELEASE_FLAGS) $(filter %.c %.S,$^) $(PS5_MANAGER_LIBS) $(PS5_LINK) -o $@
 
 $(BUILD)/ps5/close.elf: $(PS5_PLATFORM)/close.c $(CONSOLE) $(PS5_VENDOR)/ps5log.c $(PS5_HEADERS) $(HEADERS) Makefile
 	mkdir -p $(@D)
-	$(PS5_CC) $(PS5_CPP) $(PS5_FLAGS) $(filter %.c,$^) $(PS5_LINK) $(PS5_CLOSE_SPRX) -o $@
+	$(PS5_CC) $(PS5_CPP) $(PS5_RELEASE_FLAGS) $(filter %.c,$^) $(PS5_LINK) $(PS5_CLOSE_SPRX) -o $@
 
 ps5-bundle: $(BUILD)/ps5/inneros-launcher.elf
 $(BUILD)/ps5/inneros-launcher.elf: $(BUNDLE_TABLE) manager/bundle/main.c manager/bundle/extract.c $(CONSOLE) $(PS5_VENDOR)/ps5log.c $(HEADERS) $(PS5_HEADERS) manager/bundle/bundle.h Makefile
 	mkdir -p $(@D)
-	$(PS5_CC) $(PS5_CPP) $(PS5_FLAGS) $(filter %.c %.S,$^) $(PS5_LINK) -o $@
+	$(PS5_CC) $(PS5_CPP) $(PS5_RELEASE_FLAGS) $(filter %.c %.S,$^) $(PS5_LINK) -o $@
 
 .PHONY: test-b10 ps5-probe
 test-b10: $(BUILD)/host/storage-probe

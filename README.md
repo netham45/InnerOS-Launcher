@@ -38,6 +38,8 @@ The manager serves its local web interface on port **9640** by default. The host
 
 The release bundle uses exact component versions from [`deps/pins.json`](deps/pins.json). The packaging script downloads and verifies the corresponding release artifacts, builds the manager, and creates the installable launcher ELF.
 
+The launcher, embedded manager and close helper, and their PS5 C dependencies are built with `-O2 -DNDEBUG` and no `-g`. Host test builds keep debug information and assertions enabled by default.
+
 ```sh
 bash package/build.sh --tag v0.1.0
 ```
