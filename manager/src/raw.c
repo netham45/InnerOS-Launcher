@@ -137,7 +137,8 @@ int ostree_recipe(json_object *boot, char *text, size_t size, char cmdline[256])
         "xmount.1=0x401|0|overlay|overlay|/newroot|lowerdir=/cfsroot-lower::/root/ostree/repo/objects,redirect_dir=on,metacopy=on\n"
         "xmount.2=0x100|0|/root%s/etc||/newroot/etc|\n"
         "xmount.3=0x100|0|/root%s||/newroot/var|\n"
-        "xmount.4=0x100|0|/root||/newroot/sysroot|\n",root,root,var);
+        "xmount.4=0x100|0|/root||/newroot/sysroot|\n"
+        "xmount.5=0x100|0|/root/boot||/newroot/boot|\n",root,root,var);
     return n < 0 || (size_t)n >= size ? -1 : n;
 }
 

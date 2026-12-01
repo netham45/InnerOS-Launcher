@@ -7,6 +7,14 @@ appears when the installer includes the `arch` profile.
 Kubuntu + Kodi (HTPC) and Kubuntu + RetroArch likewise appear when the
 installer includes the `kodi` and `retroarch` profiles.
 
+## OSTree installs
+
+When launching an OSTree install such as Bazzite, the manager mounts its
+composefs deployment as the root overlay and binds the installed ext4 `/boot`
+onto `/boot` in that root. This exposes the install's actual kernel and
+bootloader files and keeps `/boot` writable, rather than leaving the
+composefs-provided directory read-only.
+
 ## Shared swap
 
 Use **Settings → Swap size (GiB) → Apply swap size** to size `/data/inneros/swap.img`. Stop any running Linux or installer session first. Enter `0` to disable swap and remove the shared image. The manager preallocates the image and shows allocation progress; if the filesystem does not support `posix_fallocate`, the manager writes zeros instead. Resizing to a nonzero size needs room for the replacement before the old image is removed.

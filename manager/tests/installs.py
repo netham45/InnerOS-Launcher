@@ -305,8 +305,10 @@ def main(exe, helper, images):
             subprocess.run([helper,'result',str(test),'failed'],check=True)
             raw_file(d/'result.raw','INNEROS-RESULT-RAW',bz)
             x=subprocess.check_output([helper,'result',str(test),'complete'],text=True)
-            assert 'ostree=/ostree/boot.1/inneros/abc/0\nnewroot=/newroot\n' in x and x.count('xmount.')==5
-            assert x.splitlines()[2].endswith('.ostree.cfs|erofs|/cfsroot-lower|ro') and '0x100|0|/root||/newroot/sysroot|' in x
+            assert 'ostree=/ostree/boot.1/inneros/abc/0\nnewroot=/newroot\n' in x and x.count('xmount.')==6
+            assert x.splitlines()[2].endswith('.ostree.cfs|erofs|/cfsroot-lower|ro')
+            assert '0x100|0|/root||/newroot/sysroot|\n' in x
+            assert x.endswith('xmount.5=0x100|0|/root/boot||/newroot/boot|\n')
             raw_file(d/'result.raw','INNEROS-RESULT-RAW',dict(bz,config_sha256='0'*64))
             subprocess.run([helper,'result',str(test),'failed'],check=True)
             check_archive(root,port)
