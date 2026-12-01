@@ -26,6 +26,7 @@ assert s['disk.1'].endswith('config.raw:ro') and s['disk.2'].endswith('root.img'
 assert s['cmdline.extra']=='inneros.config_raw=/dev/vdb inneros.result_raw=/dev/vdd'
 assert os.environ['PS5WL_CPUS'] == 'all'
 assert os.environ['PS5WL_MESA_CACHE_NAME'] == 'installer-cold'
+assert os.environ['PS5WL_FAILED_UNIT_DIAG'] == '1'
 header, raw = Path(s['disk.1'][:-3]).read_bytes().split(b'\\n',1)
 raw = raw[:int(header.rsplit(b' ',1)[1])]
 profile = json.loads(raw)['profile']
@@ -276,7 +277,7 @@ def main(exe, helper, images):
     with tempfile.TemporaryDirectory(prefix='inos-') as tmp:
         root = Path(tmp)
         with socket.socket() as s: s.bind((LOCAL,0)); port=s.getsockname()[1]
-        (root/'manager.yaml').write_text(json.dumps(dict(config(root,port),cpus='all',mesa_cache='installer-cold')))
+        (root/'manager.yaml').write_text(json.dumps(dict(config(root,port),cpus='all',mesa_cache='installer-cold',failed_unit_diag=True)))
         script(root/'bin/loader.elf',LOADER); script(root/'native/bin/ps5wl-compositor.elf',INSTALLER)
         proc = subprocess.Popen([exe,'--root',tmp],stderr=subprocess.PIPE)
         try:

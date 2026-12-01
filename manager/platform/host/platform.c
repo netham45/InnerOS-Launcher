@@ -71,11 +71,13 @@ pid_t platform_compositor(const Launch *l)
     char *argv[] = {(char *)l->target,NULL};
     char *env[] = {config,runtime,
         launch_cpus_env(l),
-        "PS5WL_LOG_WAIT_MS=500","PATH=/usr/bin:/bin",NULL,NULL};
+        "PS5WL_LOG_WAIT_MS=500","PATH=/usr/bin:/bin",NULL,NULL,NULL};
+    size_t n = sizeof(env)/sizeof(*env)-3;
     if (strcmp(l->mesa_cache,IO_MESA_CACHE_DEFAULT)) {
         snprintf(cache,sizeof(cache),"PS5WL_MESA_CACHE_NAME=%s",l->mesa_cache);
-        env[sizeof(env)/sizeof(*env)-2] = cache;
+        env[n++] = cache;
     }
+    if (l->failed_unit_diag) env[n] = "PS5WL_FAILED_UNIT_DIAG=1";
     pid_t p = fork();
     if (!p) { execve(l->target,argv,env); _exit(127); }
     return p;

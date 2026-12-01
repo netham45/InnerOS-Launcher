@@ -410,6 +410,7 @@ async function open() {
         f.wait_for_pc_collector.checked = cfg.streamer.wait_for_pc_collector;
         f.cpus.checked = cfg.cpus === 'all';
         f.mesa_cache.value = cfg.mesa_cache;
+        f.failed_unit_diag.checked = cfg.failed_unit_diag;
         $('autoload-setting').hidden = !cfg.autoload_available;
         $('autoload').checked = cfg.autoload;
         $('token').textContent = cfg.token;
@@ -449,7 +450,8 @@ async function saveSettings() {
     try {
         await api('settings', {bind:f.bind.checked ? '0.0.0.0' : '127.0.0.1',
             wait_for_pc_collector:f.wait_for_pc_collector.checked,
-            cpus:f.cpus.checked ? 'all' : 'game', mesa_cache:f.mesa_cache.value});
+            cpus:f.cpus.checked ? 'all' : 'game', mesa_cache:f.mesa_cache.value,
+            failed_unit_diag:f.failed_unit_diag.checked});
         notice(null, 'Settings saved.');
     } catch(e) { requestError(e); }
 }

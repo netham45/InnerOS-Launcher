@@ -20,7 +20,7 @@ typedef struct {
     char config[PATH_MAX], runtime[PATH_MAX], target[PATH_MAX];
     char recipe[8192];
     size_t size;
-    bool all_cpus;
+    bool all_cpus, failed_unit_diag;
     char mesa_cache[IO_MESA_CACHE_MAX+1];
 } Launch;
 

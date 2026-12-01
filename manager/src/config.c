@@ -323,6 +323,7 @@ int settings_save(const char *path, const Settings *c)
     json_object_object_add(o,"http",h); json_object_object_add(o,"streamer",s);
     json_object_object_add(o,"logs",l); json_object_object_add(o,"sockets",p); json_object_object_add(o,"dns",d);
     ADD(o,"autoload_offered",boolean,c->autoload_offered);
+    ADD(o,"failed_unit_diag",boolean,c->failed_unit_diag);
     ADD(o,"swap_gib",int,c->swap_gib);
     ADD(o,"cpus",string,c->all_cpus ? "all" : "game");
     ADD(o,"mesa_cache",string,c->mesa_cache);
@@ -340,7 +341,7 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
                 *d = field(o,"dns"), *a = field(d,"servers");
     const char *bind = string_field(h,"bind"), *sock = string_field(p,"dir");
     char problem[IO_ERROR];
-    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib cpus mesa_cache",problem,"manager") ||
+    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib cpus mesa_cache failed_unit_diag",problem,"manager") ||
         !allowed(h,"bind port",problem,"http") || !allowed(s,"wait_for_pc_collector wait wait_s",problem,"streamer") ||
         !allowed(l,"ring_lines max_mib",problem,"logs") || !allowed(p,"dir",problem,"sockets") ||
         !allowed(d,"servers",problem,"dns")) goto bad;
@@ -369,6 +370,9 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     bool has_mesa_cache = json_object_object_get_ex(o,"mesa_cache",&cache_value);
     const char *cache = has_mesa_cache ? mesa_cache_name(cache_value) : IO_MESA_CACHE_DEFAULT;
     CHECK("mesa_cache",cache);
+    json_object *diag;
+    bool has_diag = json_object_object_get_ex(o,"failed_unit_diag",&diag);
+    CHECK("failed_unit_diag",!has_diag || json_object_is_type(diag,json_type_boolean));
     bool migrate = json_object_object_get_ex(o,"open_browser",&legacy);
     CHECK("open_browser",!migrate || json_object_is_type(legacy,json_type_boolean));
     CHECK("dns.servers",json_object_is_type(a,json_type_array) && json_object_array_length(a) >= 1 && json_object_array_length(a) <= 8);
@@ -388,8 +392,10 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     c->autoload_offered = json_object_get_boolean(field(o,"autoload_offered"));
     c->all_cpus = all_cpus;
     strcpy(c->mesa_cache,cache);
+    c->failed_unit_diag = has_diag && json_object_get_boolean(diag);
     json_object_put(o);
-    if ((migrate || !has_cpus || !has_mesa_cache || !has_collector || has_old_wait || has_old_timeout) && settings_save(path,c)) {
+    if ((migrate || !has_cpus || !has_mesa_cache || !has_diag || !has_collector || has_old_wait || has_old_timeout) &&
+        settings_save(path,c)) {
         snprintf(problem,sizeof(problem),"Could not migrate manager settings: %s",strerror(errno));
         with_location(path,problem,error);
         return -1;

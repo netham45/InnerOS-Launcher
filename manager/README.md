@@ -36,6 +36,17 @@ The setting is stored as `mesa_cache` in `manager.yaml` and returned by
 `GET /api/settings`. Include it with `bind` and `wait_for_pc_collector` in
 `POST /api/settings` to change it; omitting it leaves the setting unchanged.
 
+## Failed-unit diagnostic report
+
+**Settings → Failed-unit diagnostic report (next runs)** is off by default.
+Enable it before a diagnostic launch to have the compositor print a one-time,
+read-only report on failing guest units to the console log. Turn it off after
+the run; the setting stays enabled until you change it.
+
+The boolean `failed_unit_diag` is stored in `manager.yaml` and returned by
+`GET /api/settings`. Include it with `bind` and `wait_for_pc_collector` in
+`POST /api/settings` to change it; omitting it leaves the setting unchanged.
+
 ## Guest network services
 
 TCP and UDP services bind the same ports on the PS5 as they request in Linux.
