@@ -417,6 +417,9 @@ static int edit(Manager *m, const char *id, json_object *cfg, json_object *form,
     add(cfg,"name",form,"name");
     add(field(cfg,"memory"),"system_ram_gib",form,"system_ram_gib"); add(field(cfg,"memory"),"vram_mib",form,"vram_mib");
     add(field(cfg,"boot"),"extra_cmdline",form,"extra_cmdline");
+    json_object *venus;
+    if (json_object_object_get_ex(form,"venus_profile",&venus))
+        json_object_object_add(cfg,"venus_profile",json_object_get(venus));
     if (install_validate(cfg,m->root,id,error)) return -1;
     if (!save_json(yaml,cfg)) return 0;
     snprintf(error,IO_ERROR,"Could not save installation configuration: %s",strerror(errno));

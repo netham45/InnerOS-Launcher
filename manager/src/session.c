@@ -292,6 +292,34 @@ static void report(Manager *m, const char *error)
 
 typedef struct { Manager *m; bool install, dashboard; char id[64]; json_object *config, *state; Launch launch; } Run;
 
+static void apply_venus_profile(const Run *r)
+{
+    Manager *m = r->m;
+    const char *profile = string_field(r->config,"venus_profile");
+    char path[PATH_MAX], line[32], msg[IO_ERROR];
+    if (path_make(path,m->root,"venus-profile")) {
+        snprintf(msg,sizeof(msg),"venus-profile: could not resolve path: %s",strerror(errno));
+    } else if (!profile) {
+        if (!unlink(path) || errno == ENOENT) {
+            log_line(m->ring,"manager","info","venus-profile: removed");
+            return;
+        }
+        snprintf(msg,sizeof(msg),"venus-profile: could not remove: %s",strerror(errno));
+    } else {
+        int len = snprintf(line,sizeof(line),"%s\n",profile);
+        if (!atomic_write(path,line,(size_t)len,0644)) {
+            snprintf(msg,sizeof(msg),"venus-profile: wrote %s",profile);
+            log_line(m->ring,"manager","info",msg);
+            return;
+        }
+        int err = errno;
+        bool stale = unlink(path) && errno != ENOENT;
+        snprintf(msg,sizeof(msg),"venus-profile: could not write (errno %d); %s",err,
+                 stale ? "could not remove stale profile" : "continuing without profile");
+    }
+    log_line(m->ring,"manager","error",msg);
+}
+
 static void *run(void *arg)
 {
     Run *r = arg;
@@ -316,6 +344,7 @@ static void *run(void *arg)
 #ifdef INNEROS_PS5
     if (r->dashboard && platform_leave_dashboard_page(error)) log_line(m->ring,"manager","error",error);
 #endif
+    apply_venus_profile(r);
     pid_t pid = platform_compositor(&r->launch);
     if (pid <= 0) {
         /* The launch can report failure while the compositor app did start

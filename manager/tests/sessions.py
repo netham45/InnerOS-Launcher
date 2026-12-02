@@ -145,6 +145,16 @@ def end_to_end(exe, root):
         (root/'core/lkl-core-ps5.blob').write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
         post = lambda p, body={}: request(LOCAL,port,'/api/'+p,'POST',body,**HEAD)[0]
         status = lambda: json.loads(request(LOCAL,port,'/api/status')[2])
+        edit = dict(name='demo',system_ram_gib=5,vram_mib=4096,extra_cmdline='')
+        edit_path = 'installs/demo/edit'
+        for invalid in (None, 1, '1 1 0', '0 1 0\0extra'):
+            assert post(edit_path,dict(edit,venus_profile=invalid)) == 409
+        assert post(edit_path,dict(edit,venus_profile=' 064\t1 00 ')) == 204
+        demo_config = root/'configs/demo.yaml'
+        assert json.loads(demo_config.read_text())['venus_profile'] == '64 1 0'
+        assert post(edit_path,edit) == 204
+        profile = root/'venus-profile'
+        profile.write_text('0 1 0\n')
         first_pid = None
         for i, ident, op, reason, message in [(1,'demo','shutdown','shutdown','Last session shut down'),
                                               (2,'other','force','forced','Last session was force-stopped'),
@@ -158,6 +168,11 @@ def end_to_end(exe, root):
             stop = time.monotonic()+3
             while not frontend.exists() and time.monotonic()<stop: time.sleep(.02)
             assert frontend.exists() and status()['phase'] == 'frontend', status()
+            if i == 1:
+                assert profile.read_bytes() == b'64 1 0\n'
+                assert profile.stat().st_mode & 0o777 == 0o644
+            else:
+                assert not profile.exists()
             assert (root/'run/session-cpus').read_text() == ('all' if i == 2 else 'game')
             recipe = (root/'run/session.conf').read_text()
             assert f'disk.0={root}/disks/{ident}/root.img:grow\n' in recipe
@@ -194,7 +209,10 @@ def end_to_end(exe, root):
             assert b'PHASE3_RESULT status=0 pid=' in local_log
             if i == 1: first_pid = record['loader_pid']
             assert first_pid == record['loader_pid']
-            if i == 2: assert post('settings/swap', {'swap_gib':0}) == 204
+            if i == 2:
+                assert post('settings/swap', {'swap_gib':0}) == 204
+                assert post(edit_path,dict(edit,venus_profile='0 0 0')) == 204
+                assert 'venus_profile' not in json.loads(demo_config.read_text())
         assert post('upgrade') == 202 and proc.wait(timeout=2) == 0
     finally:
         if proc.poll() is None:

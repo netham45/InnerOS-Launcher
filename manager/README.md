@@ -7,6 +7,22 @@ appears when the installer includes the `arch` profile.
 Kubuntu + Kodi (HTPC) and Kubuntu + RetroArch likewise appear when the
 installer includes the `kodi` and `retroarch` profiles.
 
+## Per-install Venus profiling
+
+**Edit installation → Venus profiling (diagnostic)** is off by default.
+Use `0 1 0` for PC samples only or `64 1 0` to also time every 64th batch.
+The string is `EVERY PC CONTEXT`: `EVERY` is 0 (no timing) or 2–65536,
+`PC` is 0 or 1, and `CONTEXT` is the unsigned 32-bit native renderer context
+ID (0 selects any active ring). Leave the field empty to turn it off;
+`0 0 0` also turns it off.
+
+The `venus_profile` key lives in `/data/inneros/configs/<id>.yaml`. Include
+the string field `venus_profile` in `POST /api/installs/<id>/edit` to
+change it; omitting the field leaves it unchanged. Before launching the
+compositor the manager writes `/data/inneros/venus-profile` for enabled
+installs or removes it for disabled installs. The frontend reads it at
+startup; it is not a guest setting.
+
 ## Start InnerOS with Payload Manager
 
 **Settings → Start InnerOS with Payload Manager** uses Payload Manager 0.6.x
