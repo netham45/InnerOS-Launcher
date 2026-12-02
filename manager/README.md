@@ -102,3 +102,9 @@ network if guest services listen on wildcard addresses.
 The TCP relay has no access code. Only enable it on a trusted network. The setting takes effect immediately; turning it off disconnects remote relay clients and resumes any waiting launch without a PC. Off is the default and the relay is loopback-only in that mode. The old WebSocket wait setting is removed on upgrade without enabling the LAN relay.
 
 The setting is saved as `streamer.wait_for_pc_collector` in `manager.yaml`. Send `wait_for_pc_collector` with `bind` in `POST /api/settings`.
+
+On TCP 9634, manager log records are queued separately from local logging. If
+the roughly 1 MiB queue fills, new relay records are dropped. If sending stops
+making progress for 10 seconds, the manager logs the failure locally and
+closes the connection so the PC can reconnect. The next connection reports
+how many records were dropped or left queued.

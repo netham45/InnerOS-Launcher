@@ -26,11 +26,12 @@ $(BUILD)/host/inneros-manager: $(COMMON) $(HOST) $(HEADERS) $(ASSETS)
 
 .PHONY: test-b8
 test-b8: all $(BUILD)/host/session-test
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; timeout 8 $(BUILD)/host/session-test pc-relay "$$tmp"
 	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/sessions.py $(BUILD)/host/inneros-manager $(BUILD)/host/session-test "$(KERNEL)"
 
 $(BUILD)/host/session-test: manager/tests/session_host.c $(filter-out manager/src/main.c,$(COMMON)) $(HOST) $(HEADERS) $(ASSETS)
 	mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
+	$(CC) $(CPPFLAGS) -DPC_RELAY_STALL_MS=1500 $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
 
 .PHONY: test-b11
 IMAGES ?= $(HOME)/inneros/InnerOS-Images

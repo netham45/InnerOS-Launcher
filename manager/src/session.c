@@ -121,56 +121,76 @@ static int boot_write(const char *path, const Boot *b)
 /* Keeps TCP 9634 open for the PC's loader collector while the option is on,
  * no PC is connected and no loader step owns the port. The listener accepts
  * one PC and closes, as the loader's own channel does. */
-static void set_listening(Manager *m, bool open)
-{
-    pthread_mutex_lock(&m->lock);
-    m->pc_listening = open;
-    pthread_cond_broadcast(&m->changed);
-    pthread_mutex_unlock(&m->lock);
-}
-
 static void *pc_collector_thread(void *context)
 {
     Manager *m = context;
     int listener = -1;
+    bool ready = false;
+    uint64_t handoff_until = 0;
     for (;;) {
         pthread_mutex_lock(&m->lock);
-        bool exiting = m->exiting, want = m->cfg.wait_for_pc_collector && m->pc_collector < 0 && !m->loader_running;
-        int held = m->pc_collector;
-        pthread_mutex_unlock(&m->lock);
-        if (exiting) break;
-        if (!want && listener >= 0) { close(listener); listener = -1; set_listening(m,false); }
-        if (want && listener < 0 && (listener = http_listen("0.0.0.0",LOADER_PORT)) >= 0) set_listening(m,true);
-        if (held >= 0) {
-            /* The PC answers each forwarded log line with K: drain those; EOF or an error means it went away. */
-            struct pollfd p = {held,POLLIN,0};
-            char k[256];
-            ssize_t got = 1;
-            while (poll(&p,1,0) > 0 && (got = recv(held,k,sizeof(k),MSG_DONTWAIT)) > 0) {}
-            if (got <= 0 && !(got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))) {
-                pthread_mutex_lock(&m->lock);
-                if (m->pc_collector == held) { log_pc_sink(-1); close(held); m->pc_collector = -1; }
+        bool exiting = m->exiting;
+        bool want = !exiting && m->cfg.wait_for_pc_collector && m->pc_collector < 0 && !m->loader_running;
+        if (!want && listener >= 0) {
+            close(listener); listener = -1; ready = false;
+            m->pc_listening = false;
+            pthread_cond_broadcast(&m->changed);
+        }
+        if (m->pc_relaying) {
+            int held = m->pc_collector;
+            bool idle = true, drained = false;
+            int error = exiting ? 0 : log_pc_pump(held,&idle,&drained);
+            if (m->loader_running && !drained && !error) {
+                uint64_t now = mono_ms();
+                if (!handoff_until) handoff_until = now+500;
+                if (now >= handoff_until) error = ETIMEDOUT;
+            }
+            if (error || exiting || (m->loader_running && drained)) {
+                log_pc_stop(m->ring,error);
+                if (error || exiting) {
+                    shutdown(held,SHUT_RDWR);
+                    close(held);
+                    m->pc_collector = -1;
+                }
+                handoff_until = 0;
+                m->pc_relaying = false;
+                pthread_cond_broadcast(&m->changed);
+            }
+            pthread_mutex_unlock(&m->lock);
+            if (exiting) break;
+            if (idle && !error) poll(NULL,0,20);
+            continue;
+        }
+        if (want && listener < 0 && (listener = http_listen("0.0.0.0",LOADER_PORT)) >= 0) {
+            if (fcntl(listener,F_SETFL,O_NONBLOCK) < 0) {
+                close(listener); listener = -1;
                 pthread_mutex_unlock(&m->lock);
-                log_line(m->ring,"manager","info","PC loader collector disconnected");
+                poll(NULL,0,500);
+                continue;
+            }
+            m->pc_listening = true;
+            pthread_cond_broadcast(&m->changed);
+        }
+        if (listener >= 0 && ready) {
+            int pc = accept(listener,NULL,NULL);
+            if (pc >= 0) {
+                close(listener); listener = -1; ready = false;
+                fcntl(pc,F_SETFD,FD_CLOEXEC);
+                m->pc_listening = false;
+                m->pc_collector = pc;
+                m->pc_relaying = true;
+                log_pc_start(m->ring,true);
+                log_line(m->ring,"manager","info","PC loader collector connected on TCP 9634");
+                pthread_cond_broadcast(&m->changed);
+                pthread_mutex_unlock(&m->lock);
+                continue;
             }
         }
-        if (listener < 0) { poll(NULL,0,500); continue; }
-        struct pollfd p = {listener,POLLIN,0};
-        if (poll(&p,1,500) <= 0) continue;
-        int pc = accept(listener,NULL,NULL);
-        if (pc < 0) continue;
-        close(listener); listener = -1; set_listening(m,false);
-        fcntl(pc,F_SETFD,FD_CLOEXEC);
-        struct timeval timeout = {.tv_sec = 2};
-        setsockopt(pc,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
-        pthread_mutex_lock(&m->lock);
-        m->pc_collector = pc;
-        log_pc_sink(pc);
-        pthread_cond_broadcast(&m->changed);
         pthread_mutex_unlock(&m->lock);
-        log_line(m->ring,"manager","info","PC loader collector connected on TCP 9634");
+        if (exiting) break;
+        struct pollfd p = {listener,POLLIN,0};
+        ready = poll(&p,1,500) > 0 && (p.revents & POLLIN);
     }
-    if (listener >= 0) { close(listener); set_listening(m,false); }
     return NULL;
 }
 
@@ -228,19 +248,29 @@ static int loader_step(Manager *m, bool want_pc, char error[IO_ERROR])
         m->phase = RUN_LINUX;
     }
     m->loader_running = true;
+    /* Stop enqueueing and let the sender finish the stream and consume its
+     * K replies before the loader starts using the same socket. */
+    if (m->pc_relaying) log_pc_pause();
     pthread_cond_broadcast(&m->changed);
-    while (m->pc_listening && !m->exiting) {
-        struct timespec t; clock_gettime(CLOCK_REALTIME,&t); t.tv_sec += 1;
-        pthread_cond_timedwait(&m->changed,&m->lock,&t);
-    }
+    while (m->pc_listening || m->pc_relaying) pthread_cond_wait(&m->changed,&m->lock);
     int pc = m->pc_collector; m->pc_collector = -1;
-    log_pc_sink(-1);
     pthread_mutex_unlock(&m->lock);
+    int previous_pc = pc;
+    if (pc >= 0) {
+        /* The loader step uses synchronous writes with its own deadline. */
+        fcntl(pc,F_SETFL,0);
+        struct timeval timeout = {.tv_sec = 2};
+        setsockopt(pc,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
+    }
     int rc = loader_step_owned(m,want_pc,&pc,error);
     pthread_mutex_lock(&m->lock);
     /* Keep the PC connected after the step: the session's log goes to it while
      * the resident loader holds TCP 9634. */
-    if (pc >= 0) { m->pc_collector = pc; log_pc_sink(pc); }
+    if (pc >= 0) {
+        m->pc_collector = pc;
+        m->pc_relaying = true;
+        log_pc_start(m->ring,pc != previous_pc);
+    }
     m->loader_running = false;
     pthread_cond_broadcast(&m->changed);
     pthread_mutex_unlock(&m->lock);

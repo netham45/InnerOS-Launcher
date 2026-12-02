@@ -50,6 +50,7 @@ typedef struct Manager {
     unsigned clients, viewers;
     bool log_pc_connected, log_relay_failed;
     int pc_collector;      /* the PC's loader collector, connected on TCP 9634, or -1 */
+    bool pc_relaying;      /* the collector thread still owns the connected socket */
     bool loader_running;   /* a loader step owns TCP 9634 */
     bool pc_listening;     /* the manager's own 9634 listener for the PC is open */
     bool exiting, upgrade_pending, busy;
@@ -101,7 +102,11 @@ Ring *ring_create(const char *root, unsigned max_mib);
 void ring_destroy(Ring *r);
 void log_line(Ring *r, const char *source, const char *level, const char *text);
 void log_relay_raw(const char *source, const char *text);
-void log_pc_sink(int fd);
+/* The collector and loader serialize these calls with Manager.lock. */
+void log_pc_start(Ring *r, bool fresh);
+void log_pc_pause(void);
+int log_pc_pump(int fd, bool *idle, bool *drained);
+void log_pc_stop(Ring *r, int error);
 int ring_next(Ring *r, uint64_t *seq, LogLine *line); /* 2=gap, 1=line, 0=wait */
 typedef struct { char step[9]; int error; } SwapFailure;
 bool swap_failure(const char *line, SwapFailure *swap);

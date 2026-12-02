@@ -57,40 +57,94 @@ void ring_destroy(Ring *r)
     free(r);
 }
 
-/* The PC collector connected on TCP 9634 between loader steps: every manager
- * log line goes to it, in the loader's raw-record format it already records. */
+/* TCP 9634 uses the loader's raw-record format. Only the collector thread
+ * does socket I/O; producers never hold pc_lock across a socket call. */
+#define PC_TEXT_SIZE 1200
+#ifndef PC_RELAY_STALL_MS
+#define PC_RELAY_STALL_MS 10000
+#endif
+typedef struct { size_t len; char data[64+2*PC_TEXT_SIZE]; } PcRecord;
+static PcRecord pc_queue[(1024*1024)/sizeof(PcRecord)];
+#define PC_RECORDS (sizeof(pc_queue)/sizeof(pc_queue[0]))
 static pthread_mutex_t pc_lock = PTHREAD_MUTEX_INITIALIZER;
-static int pc_sink = -1;
-static uint64_t pc_seq;
+static bool pc_open;
+static size_t pc_head, pc_queued, pc_sent;
+static uint64_t pc_seq, pc_dropped, pc_acks, pc_deadline;
 
-void log_pc_sink(int fd)
+void log_pc_pause(void)
 {
     pthread_mutex_lock(&pc_lock);
-    pc_sink = fd;
+    pc_open = false;
     pthread_mutex_unlock(&pc_lock);
 }
 
-static void pc_send(const char *text, size_t n)
+static void pc_enqueue(const char *text, size_t n)
 {
     static const char hex[] = "0123456789abcdef";
-    char b[64+2*1200];
-    if (n > 1200) n = 1200;
+    if (n > PC_TEXT_SIZE) n = PC_TEXT_SIZE;
     pthread_mutex_lock(&pc_lock);
-    if (pc_sink >= 0) {
-        int k = snprintf(b,sizeof(b),"PHASE3_ACK sys-buf off=%016" PRIx64 " len=%04zx ",pc_seq++,n);
+    if (pc_open && pc_queued == PC_RECORDS) ++pc_dropped;
+    else if (pc_open) {
+        PcRecord *record = &pc_queue[(pc_head+pc_queued) % PC_RECORDS];
+        char *b = record->data;
+        size_t k = (size_t)snprintf(b,sizeof(record->data),
+            "PHASE3_ACK sys-buf off=%016" PRIx64 " len=%04zx ",pc_seq++,n);
         for (size_t i = 0; i < n; ++i) { b[k++] = hex[(unsigned char)text[i] >> 4]; b[k++] = hex[(unsigned char)text[i] & 15]; }
         b[k++] = '\n';
-        if (fd_write(pc_sink,b,(size_t)k)) pc_sink = -1;
+        record->len = k;
+        ++pc_queued;
     }
     pthread_mutex_unlock(&pc_lock);
 }
 
+int log_pc_pump(int fd, bool *idle, bool *drained)
+{
+    *drained = false;
+    char acks[256];
+    ssize_t n = recv(fd,acks,sizeof(acks),MSG_DONTWAIT);
+    if (!n) return EPIPE;
+    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return errno;
+    for (ssize_t i = 0; i < n && pc_acks; ++i) if (acks[i] == 'K') --pc_acks;
+    *idle = n <= 0;
+
+    pthread_mutex_lock(&pc_lock);
+    PcRecord *record = pc_queued ? &pc_queue[pc_head] : NULL;
+    pthread_mutex_unlock(&pc_lock);
+    if (!record) {
+        *drained = !pc_acks;
+        return 0;
+    }
+
+    /* The head remains reserved until its final byte is sent, even if the
+     * queue wraps or another log line arrives during send(). */
+    n = send(fd,record->data+pc_sent,record->len-pc_sent,MSG_DONTWAIT | MSG_NOSIGNAL);
+    if (n <= 0) {
+        if (!n) return EPIPE;
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return errno;
+        uint64_t now = mono_ms();
+        if (!pc_deadline) pc_deadline = now+PC_RELAY_STALL_MS;
+        return now >= pc_deadline ? ETIMEDOUT : 0;
+    }
+    *idle = false;
+    pc_deadline = 0;
+    pc_sent += (size_t)n;
+    if (pc_sent == record->len) {
+        pc_sent = 0;
+        ++pc_acks;
+        pthread_mutex_lock(&pc_lock);
+        pc_head = (pc_head+1) % PC_RECORDS;
+        --pc_queued;
+        pthread_mutex_unlock(&pc_lock);
+    }
+    return 0;
+}
+
 static void persist(Ring *r, const char *source, const char *level, const char *text)
 {
-    char b[1200];
+    char b[PC_TEXT_SIZE];
     int n = snprintf(b,sizeof(b),"[%" PRIu64 " ms] %s %s: %s\n",epoch_ms(),source,level,text);
     if (n < 0 || (size_t)n >= sizeof(b)) return;
-    pc_send(b,(size_t)n);
+    pc_enqueue(b,(size_t)n);
     if (r->bytes + (unsigned)n > r->limit) {
         if (r->out >= 0) close(r->out);
         r->out = -1;
@@ -109,6 +163,45 @@ static void store(Ring *r, const char *src, const char *level, const char *text)
     snprintf(l->source,sizeof(l->source),"%s",src);
     snprintf(l->level,sizeof(l->level),"%s",level);
     strcpy(l->text,text);
+}
+
+void log_pc_start(Ring *r, bool fresh)
+{
+    pthread_mutex_lock(&r->lock);
+    pthread_mutex_lock(&pc_lock);
+    uint64_t dropped = fresh ? pc_dropped : 0;
+    if (fresh) pc_dropped = 0;
+    pc_open = true;
+    pthread_mutex_unlock(&pc_lock);
+    if (dropped) {
+        char text[128];
+        snprintf(text,sizeof(text),"PC collector relay reconnected; dropped=%" PRIu64,dropped);
+        persist(r,"manager","info",text);
+        store(r,"manager","info",text);
+    }
+    pthread_mutex_unlock(&r->lock);
+}
+
+void log_pc_stop(Ring *r, int error)
+{
+    pthread_mutex_lock(&pc_lock);
+    uint64_t dropped = pc_dropped;
+    size_t queued = pc_queued;
+    pc_open = false;
+    pc_dropped += queued;
+    pc_head = pc_queued = pc_sent = 0;
+    pc_acks = pc_deadline = 0;
+    pthread_mutex_unlock(&pc_lock);
+    if (error) {
+        char text[256];
+        snprintf(text,sizeof(text),"PC collector relay failed: %s; dropped=%" PRIu64 " queued=%zu",
+            strerror(error),dropped,queued);
+        /* Always retain the failure locally, even if manager logs are rate-limited. */
+        pthread_mutex_lock(&r->lock);
+        persist(r,"manager","error",text);
+        store(r,"manager","error",text);
+        pthread_mutex_unlock(&r->lock);
+    }
 }
 
 /* Preserve valid UTF-8, replace clipped/invalid sequences and line breaks. */
@@ -295,7 +388,7 @@ void log_relay_raw(const char *source, const char *text)
     char *b = malloc(need);
     if (!b) return;
     int size = snprintf(b,need,"[%" PRIu64 " ms] %s: %s\n",mono_ms(),source,text);
-    pc_send(b,(size_t)size);
+    pc_enqueue(b,(size_t)size);
     pthread_mutex_lock(&relay_lock);
     for (size_t i = 0; i < RELAY_SLOTS; ++i)
         if (relay_fds[i] >= 0 && !relay_dead[i] && !send_all(relay_fds[i],b,(size_t)size)) relay_dead[i] = true;

@@ -1,13 +1,125 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "session.h"
 #include <assert.h>
+#include <arpa/inet.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static void pc_wait(Manager *m, bool connected)
+{
+    uint64_t deadline = mono_ms()+3000;
+    for (;;) {
+        pthread_mutex_lock(&m->lock);
+        bool ready = connected ? m->pc_relaying : m->pc_listening && m->pc_collector < 0;
+        pthread_mutex_unlock(&m->lock);
+        if (ready) return;
+        assert(mono_ms() < deadline);
+        poll(NULL,0,10);
+    }
+}
+
+static FILE *pc_connect(Manager *m)
+{
+    pc_wait(m,false);
+    int pc = socket(AF_INET,SOCK_STREAM,0), small = 4096;
+    struct timeval timeout = {.tv_sec = 2};
+    struct sockaddr_in addr = {.sin_family=AF_INET,.sin_port=htons(LOADER_PORT),
+        .sin_addr.s_addr=htonl(INADDR_LOOPBACK)};
+    assert(pc >= 0);
+    assert(!setsockopt(pc,SOL_SOCKET,SO_RCVBUF,&small,sizeof(small)));
+    assert(!setsockopt(pc,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout)));
+    assert(!connect(pc,(struct sockaddr *)&addr,sizeof(addr)));
+    pc_wait(m,true);
+    pthread_mutex_lock(&m->lock);
+    assert(!setsockopt(m->pc_collector,SOL_SOCKET,SO_SNDBUF,&small,sizeof(small)));
+    pthread_mutex_unlock(&m->lock);
+    FILE *stream = fdopen(pc,"r");
+    assert(stream);
+    return stream;
+}
+
+static uint64_t pc_record(FILE *stream, char text[1200])
+{
+    char line[2464];
+    uint64_t off;
+    size_t len;
+    int start = 0;
+    assert(fgets(line,sizeof(line),stream));
+    assert(sscanf(line,"PHASE3_ACK sys-buf off=%16" SCNx64 " len=%4zx %n",&off,&len,&start) == 2);
+    assert(start == 49 && len < 1200 && strlen(line+start) == 2*len+1 && line[start+2*len] == '\n');
+    for (size_t i = 0; i < len; ++i) {
+        unsigned byte;
+        assert(sscanf(line+start+2*i,"%2x",&byte) == 1);
+        text[i] = (char)byte;
+    }
+    text[len] = 0;
+    assert(send(fileno(stream),"K",1,MSG_NOSIGNAL) == 1);
+    return off;
+}
+
+static void pc_relay(const char *root)
+{
+    char dir[PATH_MAX];
+    assert(!path_make(dir,root,"logs") && !mkdirs(dir,0700));
+    Manager m = {.ring = ring_create(root,8), .lock = PTHREAD_MUTEX_INITIALIZER,
+        .changed = PTHREAD_COND_INITIALIZER, .pc_collector = -1, .cfg.wait_for_pc_collector = true};
+    assert(m.ring);
+    pc_collector_serve(&m);
+    FILE *slow = pc_connect(&m);
+    char text[1200];
+    assert(pc_record(slow,text) == 0 && strstr(text,"connected on TCP 9634"));
+    memset(text,'x',1024);
+    text[1024] = 0;
+    uint64_t start = mono_ms();
+    for (int i = 0; i < 2000; ++i) log_line(m.ring,"flood","info",text);
+    assert(mono_ms()-start < 1000); /* Never wait for the socket's old 2 s send timeout. */
+    pc_wait(&m,false); /* Keep the peer open and unread until the stall timeout closes it. */
+    while (fgets(text,sizeof(text),slow)) {}
+    assert(feof(slow));
+    fclose(slow);
+
+    uint64_t dropped = 0, seq = 0;
+    size_t queued = 0;
+    unsigned failures = 0;
+    LogLine line;
+    while (ring_next(m.ring,&seq,&line) == 1) {
+        const char *prefix = "PC collector relay failed: ";
+        if (strncmp(line.text,prefix,strlen(prefix))) continue;
+        ++failures;
+        const char *reason = line.text+strlen(prefix);
+        assert(!strncmp(reason,strerror(ETIMEDOUT),strlen(strerror(ETIMEDOUT))));
+        const char *counts = strchr(reason,';');
+        assert(counts && sscanf(counts,"; dropped=%" SCNu64 " queued=%zu",&dropped,&queued) == 2);
+    }
+    assert(failures == 1 && dropped > 0 && queued > 0);
+
+    FILE *fresh = pc_connect(&m);
+    uint64_t off = pc_record(fresh,text), total = 0;
+    const char *summary = strstr(text,"PC collector relay reconnected; dropped=");
+    assert(off > 0 && summary &&
+        sscanf(summary,"PC collector relay reconnected; dropped=%" SCNu64,&total) == 1 &&
+        total == dropped+queued);
+    assert(pc_record(fresh,text) == off+1 && strstr(text,"connected on TCP 9634"));
+    log_line(m.ring,"manager","info","fresh record after reconnect");
+    assert(pc_record(fresh,text) == off+2 && strstr(text,"fresh record after reconnect"));
+    pthread_mutex_lock(&m.lock);
+    m.exiting = true;
+    while (m.pc_relaying) pthread_cond_wait(&m.changed,&m.lock);
+    pthread_mutex_unlock(&m.lock);
+    fclose(fresh);
+    ring_destroy(m.ring);
+}
 
 int main(int argc, char **argv)
 {
     signal(SIGPIPE,SIG_IGN);
+    if (argc == 3 && !strcmp(argv[1],"pc-relay")) { pc_relay(argv[2]); return 0; }
     if (argc == 1) {
         const struct {bool incomplete; pid_t recorded; Processes p; int expected;} table[] = {
             {false,0,{0},1}, {false,4,{.loader=4,.loaders=1},0},
