@@ -5,7 +5,7 @@ ARG LLVM_VERSION
 
 # The digest, snapshot date, package set, and expected LLVM version are locked
 # in env.lock.json and supplied by ps5/env/run.
-RUN printf 'Server = https://archive.archlinux.org/repos/%s/$repo/os/$arch\n' "$ARCHIVE_DATE" > /etc/pacman.d/mirrorlist \
+RUN printf 'Server = https://archive.archlinux.org/repos/%s/$repo/os/$arch\nServer = https://umea.archive.pkgbuild.com/repos/%s/$repo/os/$arch\n' "$ARCHIVE_DATE" "$ARCHIVE_DATE" > /etc/pacman.d/mirrorlist \
  && pacman -Syyuu --noconfirm \
  && pacman -S --needed --noconfirm base-devel bc clang llvm lld meson ninja cmake \
       python pkgconf git curl unzip e2fsprogs fakeroot \
