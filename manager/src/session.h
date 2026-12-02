@@ -5,6 +5,7 @@
 
 #define LOADER_PORT 9634
 #define SESSION_LOG_PORT 9530
+#define IO_RECIPE_CAPACITY 131072
 
 typedef struct {
     pid_t loader, compositor;
@@ -18,7 +19,7 @@ typedef struct {
 
 typedef struct {
     char config[PATH_MAX], runtime[PATH_MAX], target[PATH_MAX];
-    char recipe[8192];
+    char recipe[IO_RECIPE_CAPACITY];
     size_t size;
     bool all_cpus, failed_unit_diag;
     char mesa_cache[IO_MESA_CACHE_MAX+1];

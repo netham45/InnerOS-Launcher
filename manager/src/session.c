@@ -30,15 +30,30 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
     }
     json_object *b = field(c,"boot"), *mem = field(c,"memory");
     char disk[PATH_MAX], swap[PATH_MAX], result[PATH_MAX], config[PATH_MAX], raw[PATH_MAX], squash[PATH_MAX];
-    bool has_swap = !install && m->cfg.swap_gib;
+    bool has_swap = !install && m->cfg.swap_gib, striped = false;
     if (path_make(disk,dir,"root.img") || !image(disk,true) ||
         (install && (path_make(squash,m->root,"installer/provisioner.squashfs") || !image(squash,false) ||
             path_make(config,dir,"config.raw") || !image(config,false) || path_make(raw,dir,"result.raw") || !image(raw,true)))) {
         snprintf(error,IO_ERROR,"Installation disks are not accessible"); return -1;
     }
-    if (has_swap && (path_make(swap,m->root,IO_SWAP_IMAGE) || !image(swap,true))) {
-        snprintf(error,IO_ERROR,"Shared swap image is not accessible. Set Swap size to 0 in Settings to boot without swap.");
-        return -1;
+    if (!install) {
+        struct stat st;
+        if (path_make(swap,m->root,IO_SWAP_PENDING) || !lstat(swap,&st) || errno != ENOENT) {
+            snprintf(error,IO_ERROR,"Shared swap resize is incomplete. Reapply Swap size in Settings or restart the manager.");
+            return -1;
+        }
+        if (path_make(swap,m->root,IO_SWAP_DIR)) goto swap_error;
+        striped = !lstat(swap,&st);
+        if (!striped && errno != ENOENT) goto swap_error;
+        if (striped) {
+            if (!m->stripe_ok) {
+                snprintf(error,IO_ERROR,"Installed components do not support striped swap. Resize swap or set Swap size to 0 in Settings.");
+                return -1;
+            }
+            if (swap_stripes(swap,m->cfg.swap_gib)) goto swap_error;
+        } else if (has_swap && (path_make(swap,m->root,IO_SWAP_IMAGE) || !image(swap,true))) {
+            goto swap_error;
+        }
     }
     path_make(launch->config,m->root,"run/session.conf");
     path_make(launch->target,m->root,"native/bin/ps5wl-compositor.elf");
@@ -61,7 +76,20 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
         char ostree[256] = "";
         n += snprintf(text+n,capacity-(size_t)n,"disk.0=%s:grow\nroot.part=%d\nroot.fstype=ext4\nroot.opts=%s\n",
             disk,bz ? 0 : json_object_get_int(field(b,"root_part")),bz ? "" : string_field(b,"root_opts"));
-        if (ROOM && has_swap) n += snprintf(text+n,capacity-(size_t)n,"disk.1=%s:swap\n",swap);
+        if (ROOM && striped) {
+            StripeGeometry g;
+            uint64_t bytes = m->cfg.swap_gib * IO_GIB;
+            if (stripe_geometry(bytes,&g) || stripe_fds(g.count)) {
+                snprintf(error,IO_ERROR,"Not enough file descriptors for striped swap");
+                return -1;
+            }
+            n += snprintf(text+n,capacity-(size_t)n,"disk.1=");
+            if (ROOM) {
+                int set = stripe_recipe_set(text+n,capacity-(size_t)n,swap,"stripe",bytes);
+                n = set < 0 ? -1 : n+set;
+            }
+            if (ROOM) n += snprintf(text+n,capacity-(size_t)n,":swap:stripe1\n");
+        } else if (ROOM && has_swap) n += snprintf(text+n,capacity-(size_t)n,"disk.1=%s:swap\n",swap);
         if (ROOM && bz) {
             int k = ostree_recipe(field(state,"boot"),text+n,capacity-(size_t)n,ostree);
             if (k < 0 || strstr(extra,"ostree=") || strlen(ostree)+strlen(extra)+1 > 674) {
@@ -75,6 +103,9 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
 #undef ROOM
     launch->size = (size_t)n;
     return 0;
+swap_error:
+    snprintf(error,IO_ERROR,"Shared swap image is not accessible. Set Swap size to 0 in Settings to boot without swap.");
+    return -1;
 }
 
 /* Reuse a resident loader (it decides HOLD, SOFT or a full re-arm itself),

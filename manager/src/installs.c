@@ -6,6 +6,7 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -29,14 +30,18 @@ static int fs_at_syscall(long number, int dir, const char *path, long arg, int f
 }
 #endif
 
-static int open_install_dir(int parent, const char *name)
+static int open_install_file(int parent, const char *name, int flags)
 {
-    const int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
 #ifdef INNEROS_PS5
     return fs_at_syscall(SYS_openat,parent,name,flags,0);
 #else
     return openat(parent,name,flags);
 #endif
+}
+
+static int open_install_dir(int parent, const char *name)
+{
+    return open_install_file(parent,name,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 }
 
 static int stat_install_swap(int dir, struct stat *st)
@@ -71,7 +76,7 @@ static void storage_progress(Manager *m, const char *step, uint64_t done, uint64
     pthread_mutex_unlock(&m->lock);
 }
 
-static int reserve_image(int fd, uint64_t len, Manager *m)
+static int reserve_image(int fd, uint64_t len, Manager *m, uint64_t prior, uint64_t total)
 {
     static unsigned char zeros[256 * 1024];
     const uint64_t interval = UINT64_C(64) * 1024 * 1024;
@@ -95,12 +100,12 @@ static int reserve_image(int fd, uint64_t len, Manager *m)
             if (fd_write(fd,zeros,n)) return errno;
             done += n;
         }
-        storage_progress(m,"allocating swap",done,len);
+        storage_progress(m,"allocating swap",prior+done,total);
     }
     return 0;
 }
 
-int image_allocate(const char *path, uint64_t len, Manager *reserve)
+static int allocate_image(const char *path, uint64_t len, Manager *reserve, uint64_t prior, uint64_t total)
 {
     if (len > INT64_MAX) { errno = EFBIG; return -1; }
     if (reserve) {
@@ -112,10 +117,216 @@ int image_allocate(const char *path, uint64_t len, Manager *reserve)
     }
     int fd = open(path,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,0600);
     if (fd < 0) return -1;
-    int err = reserve ? reserve_image(fd,len,reserve) : (ftruncate(fd,(off_t)len) ? errno : 0);
+    int err = reserve ? reserve_image(fd,len,reserve,prior,total) : (ftruncate(fd,(off_t)len) ? errno : 0);
     if (!err && fsync(fd)) err = errno;
     if (close(fd) && !err) err = errno;
     if (err) { unlink(path); errno = err; return -1; }
+    return 0;
+}
+
+int image_allocate(const char *path, uint64_t len, Manager *reserve)
+{
+    return allocate_image(path,len,reserve,0,len);
+}
+
+static int present(const char *path)
+{
+    struct stat st;
+    return !lstat(path,&st) ? 1 : errno == ENOENT ? 0 : -1;
+}
+
+int stripe_geometry(uint64_t bytes, StripeGeometry *g)
+{
+    uint64_t stripes = bytes / IO_STRIPE_BYTES;
+    if (!stripes || bytes % IO_STRIPE_BYTES || bytes > INT64_MAX) { errno = EINVAL; return -1; }
+    uint64_t count = 1 + (bytes - 1) / IO_STRIPE_PART_MAX;
+    if (count < IO_STRIPE_MIN_PARTS) count = IO_STRIPE_MIN_PARTS;
+    if (count > stripes) { errno = EINVAL; return -1; }
+    *g = (StripeGeometry){.count=count,.base=stripes/count*IO_STRIPE_BYTES,.extra=stripes%count};
+    return 0;
+}
+
+int stripe_fds(size_t count)
+{
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_NOFILE,&limit)) return -1;
+    /* Leave room for stdio, platform services and other session disks. */
+    if (limit.rlim_cur != RLIM_INFINITY && (limit.rlim_cur < 16 || count > limit.rlim_cur-16)) {
+        errno = EMFILE; return -1;
+    }
+    return 0;
+}
+
+int stripe_recipe_set(char *text, size_t capacity, const char *dir, const char *name, uint64_t bytes)
+{
+    StripeGeometry g;
+    if (stripe_geometry(bytes,&g)) return -1;
+    if (strpbrk(dir,":|+@\r\n")) { errno = EINVAL; return -1; }
+    int used = snprintf(text,text ? capacity : 0,"%" PRIu64 "@",bytes);
+    for (size_t i = 0; i < g.count; ++i) {
+        if (used < 0 || (size_t)used >= capacity) break;
+        int n = snprintf(text ? text+used : NULL,text ? capacity-(size_t)used : 0,
+            "%s%s/%s-%zu.img",i ? "|" : "",dir,name,i);
+        if (n < 0) return -1;
+        used += n;
+    }
+    if (used < 0 || (size_t)used >= capacity) { errno = E2BIG; return -1; }
+    return used;
+}
+
+int swap_stripes(const char *path, uint64_t gib)
+{
+    StripeGeometry g;
+    if (gib > IO_MAX_SWAP_GIB) { errno = EINVAL; return -1; }
+    if (stripe_geometry(gib*IO_GIB,&g)) return -1;
+    int fd = open(path,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    DIR *dir = fdopendir(fd);
+    if (!dir) { int err = errno; close(fd); errno = err; return -1; }
+    int rc = -1;
+    for (size_t i = 0; i < g.count; ++i) {
+        char name[48];
+        snprintf(name,sizeof(name),"stripe-%zu.img",i);
+        int part = open_install_file(fd,name,O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (part < 0) goto done;
+        struct stat st;
+        int stat_rc = fstat(part,&st), err = errno;
+        close(part);
+        if (stat_rc) { errno = err; goto done; }
+        if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || (uint64_t)st.st_size != stripe_part_size(&g,i)) {
+            errno = EINVAL; goto done;
+        }
+    }
+    size_t count = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(dir);
+        if (!e) break;
+        if (strcmp(e->d_name,".") && strcmp(e->d_name,"..")) ++count;
+    }
+    if (!errno) {
+        if (count == g.count) rc = 0;
+        else errno = EINVAL;
+    }
+done:;
+    int err = errno;
+    closedir(dir);
+    errno = err;
+    return rc;
+}
+
+static int remove_swap(const char *path, bool striped)
+{
+    if (!striped) return unlink(path) && errno != ENOENT ? -1 : 0;
+    int fd = open(path,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    DIR *dir = fdopendir(fd);
+    if (!dir) { int err = errno; close(fd); errno = err; return -1; }
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(dir);
+        if (!e) break;
+        if (!strcmp(e->d_name,".") || !strcmp(e->d_name,"..")) continue;
+        if (unlink_install_file(fd,e->d_name) && errno != ENOENT) break;
+    }
+    int err = errno;
+    closedir(dir);
+    if (err) { errno = err; return -1; }
+    return rmdir(path);
+}
+
+typedef struct { char target[PATH_MAX], stage[PATH_MAX], backup[PATH_MAX]; } SwapPaths;
+
+static int swap_paths(SwapPaths *p, const char *root, const char *name)
+{
+    return path_make(p->target,root,"%s",name) || path_make(p->stage,root,"%s.new",name) ||
+        path_make(p->backup,root,"%s.old",name) ? -1 : 0;
+}
+
+static int back_up_swap(const SwapPaths *p)
+{
+    int active = present(p->target);
+    if (active <= 0) return active;
+    int backed = present(p->backup);
+    if (backed) { if (backed > 0) errno = EEXIST; return -1; }
+    return rename(p->target,p->backup);
+}
+
+/* The intent is made durable only after preallocation. With it present,
+ * recovery can finish a publication after any of the individual renames. */
+static int publish_swap(Manager *m, const char *settings, const char *pending,
+    uint64_t gib, bool striped, const char **step)
+{
+    SwapPaths stripes, legacy;
+    if (swap_paths(&stripes,m->root,IO_SWAP_DIR) || swap_paths(&legacy,m->root,IO_SWAP_IMAGE)) return -1;
+    const SwapPaths *desired = striped ? &stripes : &legacy;
+    int staged = gib ? present(desired->stage) : 0;
+    if (staged < 0) return -1;
+    if (!gib || staged) {
+        *step = "back up swap image";
+        if (back_up_swap(&stripes) || (!striped && back_up_swap(&legacy))) return -1;
+        *step = "install swap image";
+        if (staged && rename(desired->stage,desired->target)) return -1;
+    }
+    if (gib) {
+        *step = "validate swap image";
+        if (striped) {
+            if (swap_stripes(desired->target,gib)) return -1;
+        } else {
+            struct stat st;
+            if (lstat(desired->target,&st)) return -1;
+            if (!S_ISREG(st.st_mode) || (uint64_t)st.st_size != gib * IO_GIB) { errno = EINVAL; return -1; }
+        }
+    }
+    *step = "sync swap directory";
+    if (sync_parent(pending)) return -1;
+    *step = "save swap setting";
+    pthread_mutex_lock(&m->lock);
+    Settings cfg = m->cfg;
+    cfg.swap_gib = gib;
+    int saved = settings_save(settings,&cfg);
+    if (!saved) m->cfg.swap_gib = gib;
+    pthread_mutex_unlock(&m->lock);
+    if (saved) return -1;
+    *step = "remove old swap image";
+    if (remove_swap(stripes.backup,true) || remove_swap(legacy.backup,false) ||
+        (striped && remove_swap(legacy.target,false)) || sync_parent(pending) ||
+        unlink(pending) || sync_parent(pending)) return -1;
+    return 0;
+}
+
+static int resume_swap(Manager *m, const char *settings, const char *pending, const char **step)
+{
+    int exists = present(pending);
+    if (exists <= 0) return exists;
+    *step = "read swap resize intent";
+    json_object *o = json_file(pending), *value = field(o,"gib"), *mode = field(o,"striped");
+    int64_t gib = json_object_get_int64(value);
+    bool striped = json_object_get_boolean(mode);
+    bool valid = json_object_is_type(value,json_type_int) && json_object_is_type(mode,json_type_boolean) &&
+        gib >= 0 && (uint64_t)gib <= IO_MAX_SWAP_GIB && (!striped || gib > 0);
+    json_object_put(o);
+    if (!valid) { errno = EINVAL; return -1; }
+    return publish_swap(m,settings,pending,(uint64_t)gib,striped,step);
+}
+
+static int recover_swap(Manager *m, const char *settings)
+{
+    char pending[PATH_MAX];
+    const char *step;
+    if (path_make(pending,m->root,IO_SWAP_PENDING) || resume_swap(m,settings,pending,&step)) return -1;
+    for (unsigned i = 0; i < 2; ++i) {
+        bool striped = i == 0;
+        SwapPaths p;
+        if (swap_paths(&p,m->root,striped ? IO_SWAP_DIR : IO_SWAP_IMAGE) || remove_swap(p.stage,striped)) return -1;
+        int active = present(p.target), backed = present(p.backup);
+        if (active < 0 || backed < 0) return -1;
+        if (!backed) continue;
+        if (!active && m->cfg.swap_gib) {
+            if (rename(p.backup,p.target)) return -1;
+        } else if (remove_swap(p.backup,striped)) return -1;
+        if (sync_parent(p.target)) return -1;
+    }
     return 0;
 }
 
@@ -150,15 +361,16 @@ static int scan_swaps(DIR *disks, char *largest, off_t *size)
 static int migrate_swap_images(Manager *m, const char *settings)
 {
     char path[PATH_MAX], target[PATH_MAX];
-    path_make(target,m->root,IO_SWAP_IMAGE);
-    struct stat st;
-    bool missing = lstat(target,&st) != 0;
-    if (missing && errno != ENOENT) return -1;
+    if (path_make(target,m->root,IO_SWAP_DIR)) return -1;
+    int striped = present(target);
+    if (striped < 0 || path_make(target,m->root,IO_SWAP_IMAGE)) return -1;
+    int shared = present(target);
+    if (shared < 0) return -1;
     path_make(path,m->root,"disks");
     DIR *disks = opendir(path);
     if (!disks) return -1;
     int rc = -1;
-    if (missing) {
+    if (!striped && !shared) {
         char largest[64];
         off_t size = 0;
         if (scan_swaps(disks,largest,&size)) goto end;
@@ -181,7 +393,7 @@ end:;
 
 int swap_migrate(Manager *m, const char *settings)
 {
-    if (migrate_swap_images(m,settings)) return -1;
+    if (recover_swap(m,settings) || migrate_swap_images(m,settings)) return -1;
     char path[PATH_MAX], error[IO_ERROR];
     path_make(path,m->root,"configs");
     DIR *configs = opendir(path);
@@ -212,51 +424,69 @@ int swap_migrate(Manager *m, const char *settings)
     return err ? -1 : 0;
 }
 
-int swap_resize(Manager *m, const char *settings, unsigned gib, char error[IO_ERROR])
+int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ERROR])
 {
     if (operation_reserve(m,"","Resizing shared swap",error)) return -1;
     int rc = 0;
-    /* Resize operations own the session reservation; only they write this
-     * field. Other Settings writes remain available during preallocation. */
-    if (gib == m->cfg.swap_gib) goto end;
-    char target[PATH_MAX], stage[PATH_MAX], backup[PATH_MAX];
-    path_make(target,m->root,IO_SWAP_IMAGE);
-    path_make(stage,m->root,IO_SWAP_IMAGE ".new");
-    path_make(backup,m->root,IO_SWAP_IMAGE ".old");
-    bool staged = false, backed = false, installed = false;
-    const char *step;
+    char pending[PATH_MAX];
+    SwapPaths p;
+    bool striped = gib && m->stripe_ok, staged = false;
+    const char *step = "check swap size";
+    StripeGeometry g;
+    if (gib > IO_MAX_SWAP_GIB) { errno = EINVAL; goto fail; }
+    uint64_t bytes = gib * IO_GIB;
+    step = "check swap directory";
+    if (path_make(pending,m->root,IO_SWAP_PENDING) || resume_swap(m,settings,pending,&step)) goto fail;
+    if (swap_paths(&p,m->root,striped ? IO_SWAP_DIR : IO_SWAP_IMAGE)) goto fail;
+    char other[PATH_MAX];
+    if (path_make(other,m->root,striped ? IO_SWAP_IMAGE : IO_SWAP_DIR)) goto fail;
+    int active = present(p.target), alternate = present(other);
+    if (striped) {
+        step = "fit striped swap in the session recipe";
+        if (stripe_recipe_set(NULL,IO_RECIPE_CAPACITY-4096,p.target,"stripe",bytes) < 0 ||
+            stripe_geometry(bytes,&g) || stripe_fds(g.count)) goto fail;
+    }
+    if (active < 0 || alternate < 0) goto fail;
+    if (gib == m->cfg.swap_gib && !alternate &&
+        (gib ? active && (!striped || !swap_stripes(p.target,gib)) : !active)) goto end;
     if (gib) {
         step = "allocate swap image";
-        storage_progress(m,"allocating swap",0,gib*IO_GIB);
-        if (image_allocate(stage,gib*IO_GIB,m)) goto fail;
-        staged = true;
+        storage_progress(m,"allocating swap",0,bytes);
+        if (striped) {
+            if (mkdir(p.stage,0700)) goto fail;
+            staged = true;
+            if (bytes > available(p.stage)) { errno = ENOSPC; goto fail; }
+            char image[PATH_MAX];
+            uint64_t prior = 0;
+            for (size_t i = 0; i < g.count; ++i) {
+                uint64_t part = stripe_part_size(&g,i);
+                if (path_make(image,p.stage,"stripe-%zu.img",i) ||
+                    allocate_image(image,part,m,prior,bytes)) goto fail;
+                prior += part;
+            }
+            if (sync_parent(image)) goto fail;
+        } else {
+            if (image_allocate(p.stage,bytes,m)) goto fail;
+            staged = true;
+        }
     } else storage_progress(m,"removing swap",0,0);
-    step = "back up swap image";
-    if (!rename(target,backup)) backed = true;
-    else if (errno != ENOENT) goto fail;
-    if (staged) {
-        step = "install swap image";
-        if (rename(stage,target)) goto fail;
-        staged = false;
-        installed = true;
+    step = "record swap resize";
+    char intent[64];
+    int len = snprintf(intent,sizeof(intent),"{\"gib\":%" PRIu64 ",\"striped\":%s}",gib,striped ? "true" : "false");
+    int recorded = atomic_write(pending,intent,(size_t)len,0600);
+    /* A failed directory fsync may still have published the intent. */
+    if (recorded) {
+        int saved = errno;
+        if (present(pending) != 0) staged = false;
+        errno = saved;
+        goto fail;
     }
-    step = "sync swap directory";
-    if (sync_parent(target)) goto fail;
-    step = "save swap setting";
-    pthread_mutex_lock(&m->lock);
-    Settings cfg = m->cfg;
-    cfg.swap_gib = gib;
-    int saved = settings_save(settings,&cfg);
-    if (!saved) m->cfg.swap_gib = gib;
-    pthread_mutex_unlock(&m->lock);
-    if (saved) goto fail;
-    if (backed) unlink(backup);
+    staged = false;
+    if (publish_swap(m,settings,pending,gib,striped,&step)) goto fail;
     goto end;
 fail:;
     int err = errno;
-    if (staged) unlink(stage);
-    if (backed) rename(backup,target);
-    else if (installed) unlink(target);
+    if (staged) remove_swap(p.stage,striped);
     snprintf(error,IO_ERROR,"Could not %s (errno %d): %s",step,err,strerror(err));
     log_line(m->ring,"manager","error",error);
     rc = -1;

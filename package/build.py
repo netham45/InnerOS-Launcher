@@ -121,6 +121,7 @@ def pinned_resources(pins, downloads, fixture):
     # Don't propagate the download credential to compiler subprocesses.
     token = os.environ.pop('INNEROS_KERNEL_TOKEN', '') if fixture is None else ''
     private = {}
+    features = {}
     for group, (manifest, required) in ASSETS.items():
         pin = pins[group]
         if not isinstance(pin, dict) or set(pin) != {'repo', 'tag'}:
@@ -145,6 +146,11 @@ def pinned_resources(pins, downloads, fixture):
         commit = contents.get('commit')
         if not isinstance(commit, str) or not re.fullmatch('[0-9a-f]{40}', commit) or not isinstance(contents.get('files'), list):
             raise ValueError(f'{manifest}: missing commit or files')
+        if group in ('core', 'frontend'):
+            enabled = contents.get('features', [])
+            if not isinstance(enabled, list) or not all(isinstance(f, str) for f in enabled):
+                raise ValueError(f'{manifest}: expected a list of feature names')
+            features[group] = enabled
         files = {}
         for entry in contents['files']:
             if not isinstance(entry, dict) or not isinstance(entry.get('name'), str) or not FILE.fullmatch(entry['name']):
@@ -159,6 +165,9 @@ def pinned_resources(pins, downloads, fixture):
             local = directory / name
             fetch_asset(name, local, files[name], True)
             yield local, dict(name=name, path=dest, size=files[name], repo=repo, tag=tag, commit=commit)
+    local = downloads / 'component-features.json'
+    local.write_text(json.dumps(features) + '\n', encoding='utf-8')
+    yield local, dict(name=local.name, path=local.name, size=local.stat().st_size)
 
 
 def png_icon(path):

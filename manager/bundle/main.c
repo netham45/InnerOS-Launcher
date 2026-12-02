@@ -124,6 +124,14 @@ int main(void)
                                  "Could not confirm the InnerOS manager is stopped");
         goto end;
     }
+    /* Invalidate the old component capabilities before replacing any binaries.
+     * The new record is extracted after both components. */
+    const char *features = IO_ROOT "/" IO_FEATURES;
+    int cleared = unlink(features);
+    if (cleared ? errno != ENOENT : sync_parent(features)) {
+        ps5_notify("Could not clear the installed InnerOS component features");
+        goto end;
+    }
     for (const Resource *r=resources;r->name;++r) {
         if (extract_resource(IO_ROOT,r)<0) {
             char error[240]; snprintf(error,sizeof(error),"Could not extract InnerOS asset %.140s: %s",r->name,strerror(errno));

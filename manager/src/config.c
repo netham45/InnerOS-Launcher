@@ -362,7 +362,7 @@ int settings_save(const char *path, const Settings *c)
     json_object_object_add(o,"logs",l); json_object_object_add(o,"sockets",p); json_object_object_add(o,"dns",d);
     ADD(o,"autoload_offered",boolean,c->autoload_offered);
     ADD(o,"failed_unit_diag",boolean,c->failed_unit_diag);
-    ADD(o,"swap_gib",int,c->swap_gib);
+    ADD(o,"swap_gib",int64,c->swap_gib);
     ADD(o,"cpus",string,c->all_cpus ? "all" : "game");
     ADD(o,"mesa_cache",string,c->mesa_cache);
 #undef ADD
@@ -399,7 +399,7 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     CHECK("autoload_offered",json_object_is_type(field(o,"autoload_offered"),json_type_boolean));
     json_object *legacy;
     CHECK("swap_gib",!json_object_object_get_ex(o,"swap_gib",&legacy) || range(o,"swap_gib",0,IO_MAX_SWAP_GIB));
-    c->swap_gib = json_object_get_int(field(o,"swap_gib"));
+    c->swap_gib = json_object_get_int64(field(o,"swap_gib"));
     bool has_cpus = json_object_object_get_ex(o,"cpus",&legacy);
     const char *cpus = string_field(o,"cpus");
     bool all_cpus = cpus && !strcmp(cpus,"all");
