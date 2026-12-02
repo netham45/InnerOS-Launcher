@@ -147,11 +147,11 @@ def end_to_end(exe, root):
         status = lambda: json.loads(request(LOCAL,port,'/api/status')[2])
         edit = dict(name='demo',system_ram_gib=5,vram_mib=4096,extra_cmdline='')
         edit_path = 'installs/demo/edit'
-        for invalid in (None, 1, '1 1 0', '0 1 0\0extra'):
+        for invalid in (None, 1, '1 1 0', '0 1 0\0extra', '0 0 0 3'):
             assert post(edit_path,dict(edit,venus_profile=invalid)) == 409
-        assert post(edit_path,dict(edit,venus_profile=' 064\t1 00 ')) == 204
+        assert post(edit_path,dict(edit,venus_profile=' 0\t0 00 01 ')) == 204
         demo_config = root/'configs/demo.yaml'
-        assert json.loads(demo_config.read_text())['venus_profile'] == '64 1 0'
+        assert json.loads(demo_config.read_text())['venus_profile'] == '0 0 0 1'
         assert post(edit_path,edit) == 204
         profile = root/'venus-profile'
         profile.write_text('0 1 0\n')
@@ -169,8 +169,10 @@ def end_to_end(exe, root):
             while not frontend.exists() and time.monotonic()<stop: time.sleep(.02)
             assert frontend.exists() and status()['phase'] == 'frontend', status()
             if i == 1:
-                assert profile.read_bytes() == b'64 1 0\n'
+                assert profile.read_bytes() == b'0 0 0 1\n'
                 assert profile.stat().st_mode & 0o777 == 0o644
+            elif i == 3:
+                assert profile.read_bytes() == b'64 1 0\n'
             else:
                 assert not profile.exists()
             assert (root/'run/session-cpus').read_text() == ('all' if i == 2 else 'game')
@@ -211,8 +213,9 @@ def end_to_end(exe, root):
             assert first_pid == record['loader_pid']
             if i == 2:
                 assert post('settings/swap', {'swap_gib':0}) == 204
-                assert post(edit_path,dict(edit,venus_profile='0 0 0')) == 204
+                assert post(edit_path,dict(edit,venus_profile='0 0 0 0')) == 204
                 assert 'venus_profile' not in json.loads(demo_config.read_text())
+                assert post(edit_path,dict(edit,venus_profile=' 064\t1 00 0 ')) == 204
         assert post('upgrade') == 202 and proc.wait(timeout=2) == 0
     finally:
         if proc.poll() is None:

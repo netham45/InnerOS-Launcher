@@ -296,7 +296,7 @@ static void apply_venus_profile(const Run *r)
 {
     Manager *m = r->m;
     const char *profile = string_field(r->config,"venus_profile");
-    char path[PATH_MAX], line[32], msg[IO_ERROR];
+    char path[PATH_MAX], line[IO_VENUS_PROFILE_SIZE + 1], msg[IO_ERROR];
     if (path_make(path,m->root,"venus-profile")) {
         snprintf(msg,sizeof(msg),"venus-profile: could not resolve path: %s",strerror(errno));
     } else if (!profile) {

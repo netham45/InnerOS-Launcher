@@ -192,14 +192,14 @@ bool memory_valid(int64_t ram, int64_t vram)
     return ram >= 1 && ram <= 10 && vram >= 256 && vram <= 8192 && vram % 2 == 0 && ram * 1024 + vram <= 10752;
 }
 
-bool venus_profile_parse(const char *s, char profile[20])
+bool venus_profile_parse(const char *s, char profile[IO_VENUS_PROFILE_SIZE])
 {
     const char *space = " \t\n\r\v\f";
-    uint32_t values[3];
+    uint32_t values[4] = {0};
     profile[0] = '\0';
     if (!*s) return true;
     s += strspn(s,space);
-    for (size_t i = 0; i < 3; ++i) {
+    for (size_t i = 0; i < 4; ++i) {
         if (*s < '0' || *s > '9') return false;
         char *end;
         errno = 0;
@@ -207,12 +207,16 @@ bool venus_profile_parse(const char *s, char profile[20])
         if (errno == ERANGE || v > UINT32_MAX) return false;
         values[i] = (uint32_t)v;
         s = end + strspn(end,space);
-        if (i < 2 && s == end) return false;
+        if (i == 2 && !*s) break;
+        if (i < 3 && s == end) return false;
     }
-    uint32_t every = values[0], pc = values[1], context = values[2];
-    if (*s || every == 1 || every > 65536 || pc > 1) return false;
-    if (!every && !pc) return !context;
-    snprintf(profile,20,"%" PRIu32 " %" PRIu32 " %" PRIu32,every,pc,context);
+    uint32_t every = values[0], pc = values[1], context = values[2], pool = values[3];
+    if (*s || every == 1 || every > 65536 || pc > 1 || pool > 2) return false;
+    if (!every && !pc && !pool) return !context;
+    if (pool)
+        snprintf(profile,IO_VENUS_PROFILE_SIZE,"%" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32,every,pc,context,pool);
+    else
+        snprintf(profile,IO_VENUS_PROFILE_SIZE,"%" PRIu32 " %" PRIu32 " %" PRIu32,every,pc,context);
     return true;
 }
 
@@ -268,7 +272,7 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
     CHECK("dashboard.title_id", is_null_or_string(dash,"title_id",&s) && (!s || (strlen(s)==9 && !strncmp(s,"INOS1",5) && digits(s+5))));
     json_object *venus;
     if (json_object_object_get_ex(o,"venus_profile",&venus)) {
-        char normalized[20];
+        char normalized[IO_VENUS_PROFILE_SIZE];
         s = string_field(o,"venus_profile");
         CHECK("venus_profile", s && strlen(s) == (size_t)json_object_get_string_len(venus) &&
               venus_profile_parse(s,normalized));

@@ -93,8 +93,9 @@ json_object *install_yaml(const char *path, const char *root, const char *id, ch
 json_object *yaml_parse(const char *path, char error[IO_ERROR]);
 int install_validate(json_object *o, const char *root, const char *id, char error[IO_ERROR]);
 bool memory_valid(int64_t ram, int64_t vram);
+#define IO_VENUS_PROFILE_SIZE sizeof("65536 1 4294967295 2")
 /* Parse a setting into canonical decimal form; off produces an empty string. */
-bool venus_profile_parse(const char *s, char profile[20]);
+bool venus_profile_parse(const char *s, char profile[IO_VENUS_PROFILE_SIZE]);
 
 Ring *ring_create(const char *root, unsigned max_mib);
 void ring_destroy(Ring *r);

@@ -10,11 +10,16 @@ installer includes the `kodi` and `retroarch` profiles.
 ## Per-install Venus profiling
 
 **Edit installation → Venus profiling (diagnostic)** is off by default.
-Use `0 1 0` for PC samples only or `64 1 0` to also time every 64th batch.
-The string is `EVERY PC CONTEXT`: `EVERY` is 0 (no timing) or 2–65536,
+Use `0 1 0` for PC samples only, `64 1 0` to also time every 64th batch,
+or `0 0 0 1` for the pool census alone.
+
+The string is `EVERY PC CONTEXT [POOL]`: `EVERY` is 0 (no timing) or 2–65536,
 `PC` is 0 or 1, and `CONTEXT` is the unsigned 32-bit native renderer context
-ID (0 selects any active ring). Leave the field empty to turn it off;
-`0 0 0` also turns it off.
+ID (0 selects any active ring). `POOL` is optional: 0 (off), 1 (serial
+pool-width census), or 2 (experimental two workers). The manager writes
+the fourth value only if it is nonzero. Leave the field empty or enter
+all zeros to turn profiling off. A nonzero context requires at least one
+of timing, PC sampling, or pool profiling to be enabled.
 
 The `venus_profile` key lives in `/data/inneros/configs/<id>.yaml`. Include
 the string field `venus_profile` in `POST /api/installs/<id>/edit` to
