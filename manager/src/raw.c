@@ -138,7 +138,8 @@ int ostree_recipe(json_object *boot, char *text, size_t size, char cmdline[256])
         "xmount.2=0x100|0|/root%s/etc||/newroot/etc|\n"
         "xmount.3=0x100|0|/root%s||/newroot/var|\n"
         "xmount.4=0x100|0|/root||/newroot/sysroot|\n"
-        "xmount.5=0x100|0|/root/boot||/newroot/boot|\n",root,root,var);
+        "xmount.5=0x100|0|/root/boot||/newroot/boot|\n"
+        "xmount.6=0x400|0|tmpfs|tmpfs|/newroot/run|mode=0755\n",root,root,var);
     return n < 0 || (size_t)n >= size ? -1 : n;
 }
 
@@ -157,7 +158,9 @@ int provision_result(json_object *install, json_object *state, char error[IO_ERR
     const char *method = string_field(boot,"method");
     bool ver = json_object_is_type(field(r,"schema_version"),json_type_int) && json_object_get_int(field(r,"schema_version")) == 1;
     bool ok = c && ver && status && !strcmp(status,"complete") && profile && !strcmp(profile,selected) &&
-        hash && !strcmp(hash,digest) && os && *os && (!strcmp(selected,"bazzite") ? ostree_boot(boot) : method && !strcmp(method,"direct"));
+        hash && !strcmp(hash,digest) && os && *os &&
+        (method && !strcmp(method,"ostree") ? ostree_boot(boot) :
+         method && !strcmp(method,"direct") && strcmp(selected,"bazzite"));
     json_object_object_add(state,"state",json_object_new_string(ok ? "complete" : "failed"));
     if (ok) {
         json_object_object_add(state,"boot",json_object_get(boot));

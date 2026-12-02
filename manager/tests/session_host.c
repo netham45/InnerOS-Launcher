@@ -17,6 +17,20 @@ int main(int argc, char **argv)
         };
         for (size_t i=0;i<sizeof(table)/sizeof(*table);++i)
             assert(step_decision(table[i].incomplete,table[i].recorded,table[i].p)==table[i].expected);
+        const struct { const char *input, *expected; } profiles[] = {
+            {"",""}, {"0 0 0",""}, {" 0\t01  0 ","0 1 0"}, {"2 0 1","2 0 1"},
+            {"65536 1 4294967295","65536 1 4294967295"},
+            {" ",NULL}, {"0 0 1",NULL}, {"1 1 0",NULL}, {"65537 1 0",NULL},
+            {"0 2 0",NULL}, {"0 1 4294967296",NULL}, {"0 1 18446744073709551616",NULL},
+            {"-2 1 0",NULL}, {"0 +1 0",NULL}, {"0 1",NULL}, {"0 1 0 2",NULL},
+            {"0 1 0x1",NULL}, {"0,1,0",NULL}
+        };
+        for (size_t i=0;i<sizeof(profiles)/sizeof(*profiles);++i) {
+            char normalized[20];
+            const char *expected = profiles[i].expected;
+            assert(venus_profile_parse(profiles[i].input,normalized) == (expected != NULL));
+            if (expected) assert(!strcmp(normalized,expected));
+        }
         return 0;
     }
     if (argc == 4 && !strcmp(argv[1],"request")) return loader_request(argv[2],argv[3]) ? 1 : 0;

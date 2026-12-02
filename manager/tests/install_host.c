@@ -21,6 +21,7 @@ int main(int argc, char **argv)
     if (!rc && ostree_boot(field(s,"boot"))) {
         char recipe[2048], args[256];
         assert(ostree_recipe(field(s,"boot"),recipe,sizeof(recipe),args) > 0);
+        assert(strstr(recipe,"xmount.6=0x400|0|tmpfs|tmpfs|/newroot/run|mode=0755\n"));
         puts(args); fputs(recipe,stdout);
     }
     json_object_put(c); json_object_put(s);

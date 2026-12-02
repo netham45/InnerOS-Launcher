@@ -192,12 +192,36 @@ bool memory_valid(int64_t ram, int64_t vram)
     return ram >= 1 && ram <= 10 && vram >= 256 && vram <= 8192 && vram % 2 == 0 && ram * 1024 + vram <= 10752;
 }
 
+bool venus_profile_parse(const char *s, char profile[20])
+{
+    const char *space = " \t\n\r\v\f";
+    uint32_t values[3];
+    profile[0] = '\0';
+    if (!*s) return true;
+    s += strspn(s,space);
+    for (size_t i = 0; i < 3; ++i) {
+        if (*s < '0' || *s > '9') return false;
+        char *end;
+        errno = 0;
+        uintmax_t v = strtoumax(s,&end,10);
+        if (errno == ERANGE || v > UINT32_MAX) return false;
+        values[i] = (uint32_t)v;
+        s = end + strspn(end,space);
+        if (i < 2 && s == end) return false;
+    }
+    uint32_t every = values[0], pc = values[1], context = values[2];
+    if (*s || every == 1 || every > 65536 || pc > 1) return false;
+    if (!every && !pc) return !context;
+    snprintf(profile,20,"%" PRIu32 " %" PRIu32 " %" PRIu32,every,pc,context);
+    return true;
+}
+
 int install_validate(json_object *o, const char *root, const char *id, char error[IO_ERROR])
 {
     const char *k = "schema", *s;
     const char *letters = "abcdefghijklmnopqrstuvwxyz0123456789-";
 #define CHECK(key, cond) do { k = key; if (!(cond)) goto bad; } while (0)
-    if (!allowed(o, "schema id name distro hostname timezone user storage memory boot network dashboard", error, "installation")) return -1;
+    if (!allowed(o, "schema id name distro hostname timezone user storage memory boot network dashboard venus_profile", error, "installation")) return -1;
     CHECK("schema", range(o, "schema", 1, 1));
     CHECK("id", valid_id(string_field(o, "id")) && !strcmp(string_field(o, "id"), id));
     CHECK("name", safe_text(string_field(o, "name"), 96, false));
@@ -242,6 +266,16 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
         CHECK("network.ssh_forward", json_object_is_type(field(net,"ssh_forward"),json_type_boolean));
     }
     CHECK("dashboard.title_id", is_null_or_string(dash,"title_id",&s) && (!s || (strlen(s)==9 && !strncmp(s,"INOS1",5) && digits(s+5))));
+    json_object *venus;
+    if (json_object_object_get_ex(o,"venus_profile",&venus)) {
+        char normalized[20];
+        s = string_field(o,"venus_profile");
+        CHECK("venus_profile", s && strlen(s) == (size_t)json_object_get_string_len(venus) &&
+              venus_profile_parse(s,normalized));
+        if (!*normalized) json_object_object_del(o,"venus_profile");
+        else if (strcmp(s,normalized))
+            json_object_object_add(o,"venus_profile",json_object_new_string(normalized));
+    }
     json_object_object_del(o, "network");
 #undef CHECK
     return 0;

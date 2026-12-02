@@ -121,7 +121,7 @@ const fields = (f, names) => Object.fromEntries(names.map(name => {
     const e = f.elements[name];
     return [name, e.type === 'checkbox' ? e.checked : ['number','range'].includes(e.type) ? e.valueAsNumber : e.value];
 }));
-const editNames = ['name','extra_cmdline'];
+const editNames = ['name','extra_cmdline','venus_profile'];
 const memoryBudgetMiB = 10752;
 function memoryValues(form) {
     const split = form.elements.memory_split;
@@ -144,7 +144,7 @@ function editValues(item) {
     return {
         name:item.name,
         system_ram_gib:item.memory.system_ram_gib, vram_mib:item.memory.vram_mib,
-        extra_cmdline:item.boot.extra_cmdline
+        extra_cmdline:item.boot.extra_cmdline, venus_profile:item.venus_profile ?? ''
     };
 }
 function edit(item, opener) {

@@ -349,7 +349,9 @@ int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR])
         } else if (cfg && !state && !strcmp(name,"state.json")) {
             state = read_metadata(a,(uint64_t)size);
             const char *s = string_field(state,"state"), *profile = string_field(field(cfg,"distro"),"profile");
-            if (!s || strcmp(s,"complete") || (!strcmp(profile,"bazzite") && !ostree_boot(field(state,"boot")))) goto end;
+            const char *method = string_field(field(state,"boot"),"method");
+            if (!s || strcmp(s,"complete") || (method && !strcmp(method,"ostree") && !ostree_boot(field(state,"boot"))) ||
+                (!strcmp(profile,"bazzite") && !ostree_boot(field(state,"boot")))) goto end;
             json_object *filtered = json_object_new_object();
             json_object_object_add(filtered,"state",json_object_new_string("complete"));
             if (field(state,"boot")) json_object_object_add(filtered,"boot",json_object_get(field(state,"boot")));

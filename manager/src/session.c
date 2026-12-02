@@ -24,7 +24,6 @@ static bool image(const char *path, bool writeable)
 int session_recipe(Manager *m, json_object *c, json_object *state, bool install, Launch *launch, char error[IO_ERROR])
 {
     const char *dir = string_field(field(c,"storage"),"dir");
-    const char *profile = string_field(field(c,"distro"),"profile");
     const char *status = string_field(state,"state");
     if (!status || strcmp(status,install ? "pending" : "complete")) {
         snprintf(error,IO_ERROR,"Installation is not ready for this operation"); return -1;
@@ -57,7 +56,7 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
         "disk.0=%s:ro\ndisk.1=%s:ro\ndisk.2=%s\ndisk.3=%s\nroot.part=0\nroot.fstype=squashfs\n"
         "cmdline.extra=inneros.config_raw=/dev/vdb inneros.result_raw=/dev/vdd\n",squash,config,disk,raw);
     else if (ROOM) {
-        bool bz = !strcmp(profile,"bazzite");
+        bool bz = ostree_boot(field(state,"boot"));
         const char *extra = string_field(b,"extra_cmdline");
         char ostree[256] = "";
         n += snprintf(text+n,capacity-(size_t)n,"disk.0=%s:grow\nroot.part=%d\nroot.fstype=ext4\nroot.opts=%s\n",
@@ -293,6 +292,34 @@ static void report(Manager *m, const char *error)
 
 typedef struct { Manager *m; bool install, dashboard; char id[64]; json_object *config, *state; Launch launch; } Run;
 
+static void apply_venus_profile(const Run *r)
+{
+    Manager *m = r->m;
+    const char *profile = string_field(r->config,"venus_profile");
+    char path[PATH_MAX], line[32], msg[IO_ERROR];
+    if (path_make(path,m->root,"venus-profile")) {
+        snprintf(msg,sizeof(msg),"venus-profile: could not resolve path: %s",strerror(errno));
+    } else if (!profile) {
+        if (!unlink(path) || errno == ENOENT) {
+            log_line(m->ring,"manager","info","venus-profile: removed");
+            return;
+        }
+        snprintf(msg,sizeof(msg),"venus-profile: could not remove: %s",strerror(errno));
+    } else {
+        int len = snprintf(line,sizeof(line),"%s\n",profile);
+        if (!atomic_write(path,line,(size_t)len,0644)) {
+            snprintf(msg,sizeof(msg),"venus-profile: wrote %s",profile);
+            log_line(m->ring,"manager","info",msg);
+            return;
+        }
+        int err = errno;
+        bool stale = unlink(path) && errno != ENOENT;
+        snprintf(msg,sizeof(msg),"venus-profile: could not write (errno %d); %s",err,
+                 stale ? "could not remove stale profile" : "continuing without profile");
+    }
+    log_line(m->ring,"manager","error",msg);
+}
+
 static void *run(void *arg)
 {
     Run *r = arg;
@@ -317,6 +344,7 @@ static void *run(void *arg)
 #ifdef INNEROS_PS5
     if (r->dashboard && platform_leave_dashboard_page(error)) log_line(m->ring,"manager","error",error);
 #endif
+    apply_venus_profile(r);
     pid_t pid = platform_compositor(&r->launch);
     if (pid <= 0) {
         /* The launch can report failure while the compositor app did start
