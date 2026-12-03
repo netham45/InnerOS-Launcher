@@ -96,9 +96,9 @@ with (root/'discover.pid').open('x') as f: f.write(str(os.getpid()))
 mode = (root/'discovery-mode').read_text()
 if mode == 'timeout':
     signal.pause()
-else:
-    entry = (dict(state='verified', report='reference verified') if mode == 'success' else
-             dict(state='discovered', report='reference not verified'))
+elif mode != 'stale':
+    entry = (dict(state='discovered', report='reference not verified') if mode == 'unverified' else
+             dict(state='verified', report='reference verified'))
     cache = root/'core/fw/current.json'
     tmp = cache.with_suffix('.json.tmp.1')
     tmp.write_text(json.dumps(entry))
@@ -264,6 +264,27 @@ def end_to_end(exe, root):
                 assert post(edit_path,dict(edit,venus_profile=' 064\t1 00 0 ')) == 204
         assert not (root/'bin/discover.ran').exists()
         assert post('upgrade') == 202 and proc.wait(timeout=2) == 0
+        identity = root/'run/sock/loader.identity'
+        record = identity.read_bytes()
+        (root/'run/frontend-loading').unlink()
+        boot = (root/'run/boot.json').read_bytes()
+        proc = subprocess.Popen([exe,'--root',str(root)],stderr=subprocess.PIPE)
+        wait_port(port,proc)
+        for failure in ('missing', 'replaced'):
+            if failure == 'missing':
+                identity.unlink()
+            else:
+                identity.write_bytes(record)
+                replacement = root/'bin/loader.new'
+                script(replacement, LOADER + '\n# new bundle\n')
+                replacement.replace(root/'bin/loader.elf')
+            assert post('run/demo') == 202
+            stop = time.monotonic()+2
+            while status()['busy'] and time.monotonic()<stop: time.sleep(.02)
+            assert not status()['busy'] and status()['message'] == 'Reboot the PS5 to finish the InnerOS update', status()
+            assert (root/'run/boot.json').read_bytes() == boot
+            assert not (root/'run/frontend-loading').exists()
+        assert post('upgrade') == 202 and proc.wait(timeout=2) == 0
     finally:
         if proc.poll() is None:
             proc.kill(); proc.wait()
@@ -286,9 +307,10 @@ def discovery_session(exe, root, mode):
         install_fixture(root,'demo')
         cache = root/'core/fw'
         cache.mkdir()
-        old = cache/'old.json'
-        old.write_text('{"state":"failed:discovery","report":"older cache"}')
-        os.utime(old,(1,1))
+        if mode != 'success':
+            old = cache/'old.json'
+            old.write_text('{"state":"verified","report":"older cache"}')
+            os.utime(old,(1,1))
         abandoned = cache/'abandoned.json.tmp.3'
         abandoned.write_text('{"state":"verifying","report":"unfinished write"}')
         future = time.time() + 60
@@ -300,7 +322,7 @@ def discovery_session(exe, root, mode):
         deadline = time.monotonic()+3
         while status()['busy'] and not frontend.exists() and time.monotonic() < deadline: time.sleep(.02)
         record = json.loads((root/'run/boot.json').read_text())
-        count = 1 if mode == 'timeout' else 2
+        count = 2 if mode in ('success','persistent') else 1
         assert record['step'] == count
         attempts = (root/'loader-attempts').read_text().splitlines()
         assert len(attempts) == count and len(set(attempts)) == count
@@ -308,7 +330,7 @@ def discovery_session(exe, root, mode):
         log = (root/'logs/manager.log').read_text()
         assert 'Loader reported status 71: no verified firmware table' in log
         assert 'Starting discover.elf to find the firmware table' in log
-        assert ('discover.elf exited; retrying the loader' in log) == (mode != 'timeout')
+        assert ('discover.elf wrote a verified firmware table; retrying the loader' in log) == (count == 2)
         assert 'PHASE3_RESULT status=71' in next((root/'logs').glob('loader-*-1.log')).read_text()
         if mode == 'success':
             assert frontend.exists() and status()['phase'] == 'frontend', status()
@@ -324,9 +346,14 @@ def discovery_session(exe, root, mode):
             assert not frontend.exists() and not status()['busy'] and record['incomplete'], status()
             if mode == 'timeout':
                 assert status()['message'] == 'Firmware discovery timed out waiting for discover.elf to exit'
-            else:
+            elif mode == 'persistent':
                 assert 'No verified firmware table after discovery (loader status 71)' in status()['message']
-                assert 'Firmware cache current.json: state=discovered; summary=reference not verified' in log
+                assert 'Firmware cache current.json: state=verified; summary=reference verified' in log
+            else:
+                assert status()['message'] == 'discover.elf did not run or did not write a firmware table'
+                assert ('Firmware cache old.json: state=verified; summary=older cache' if mode == 'stale'
+                        else 'Firmware cache current.json: state=discovered; summary=reference not verified') in log
+            if count == 2:
                 assert 'PHASE3_RESULT status=71' in next((root/'logs').glob('loader-*-2.log')).read_text()
         assert post('upgrade') == 202 and proc.wait(timeout=2) == 0
     finally:
@@ -357,5 +384,5 @@ if __name__ == '__main__':
         replay(helper,root,'nonzero',b,'52 95' if b[-1].split(b' pid=')[1].startswith(b'95 ') else '52 94')
         replay(helper,root,'silence',a[:1],'Loader silence timeout')
         end_to_end(exe,root)
-        for mode in ('success','persistent','timeout'):
+        for mode in ('success','persistent','timeout','stale','unverified'):
             discovery_session(exe,root/mode,mode)

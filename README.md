@@ -69,7 +69,9 @@ Some tests use paths configured by `KERNEL` or `IMAGES` in the Makefile. See [`m
 
 When an installation is launched, the manager prepares the session configuration, starts or reuses the production loader, initializes the Linux core, and launches the frontend compositor with the selected root filesystem and memory settings. Session shutdown returns control to GameOS and releases the foreground environment.
 
-If the PS5 loader reports that it has no verified table for the running firmware (status 71), the manager runs `discover.elf`, waits up to two minutes for it to exit, and retries the loader once. Normal boots skip discovery. If the firmware table is still unavailable, check `logs/manager.log` for the state and summary from the newest `/data/inneros/core/fw/*.json` entry.
+If the PS5 loader reports that it has no verified table for the running firmware (status 71), the manager runs `discover.elf` and waits up to two minutes for it to exit. The manager retries the loader once only if discovery wrote a verified firmware table. Normal boots skip discovery. If the firmware table is unavailable, check `logs/manager.log` for the state and summary from the newest `/data/inneros/core/fw/*.json` entry.
+
+If an update replaces the loader while the previous copy is still running, reboot the PS5 before starting another Linux session.
 
 On PS5, the foreground profile is used to launch InnerOS. If the console has no valid foreground profile, the launcher uses the only signed-in profile if there is exactly one. If the manager asks you to select a PS5 profile, select one in GameOS and retry the launch.
 
