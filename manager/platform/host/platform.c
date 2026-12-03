@@ -62,8 +62,9 @@ int platform_load(const char *path)
     if (!p) { execl(path,path,(char *)NULL); _exit(127); }
     return p < 0 ? -1 : 0;
 }
-pid_t platform_compositor(const Launch *l)
+pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
 {
+    (void)dashboard; (void)error;
     char config[PATH_MAX+32], runtime[PATH_MAX+32];
     char cache[sizeof("PS5WL_MESA_CACHE_NAME=")+IO_MESA_CACHE_MAX];
     snprintf(config,sizeof(config),"PS5WL_SESSION_CONFIG=%s",l->config);

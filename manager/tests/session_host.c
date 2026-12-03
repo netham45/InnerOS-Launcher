@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "session.h"
+#include "../platform/ps5/user.h"
 #include <assert.h>
 #include <arpa/inet.h>
 #include <errno.h>
@@ -10,6 +11,45 @@
 #include <signal.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+static const struct {
+    int foreground_rc, list_rc;
+    int32_t foreground, users[4], expected;
+    unsigned list_calls;
+} user_cases[] = {
+    {0, 0, 0, {42,43,-1,-1}, 0, 0},
+    {0, 0, -1, {-1,0xff,-1,0x1ef31358}, 0x1ef31358, 1},
+    {0, 0, 0xff, {-1,0,-1,-1}, 0, 1},
+    {-1, 0, 42, {-1,43,-1,-1}, 43, 1},
+    {0, 0, -2, {-1,0xff,-2,INT32_MIN}, -1, 1},
+    {0, 0, -1, {42,43,-1,-1}, -1, 1},
+    {0, -1, -1, {42,-1,-1,-1}, -1, 1},
+};
+static unsigned user_case, list_calls;
+
+static int get_foreground(int32_t *user)
+{
+    *user = user_cases[user_case].foreground;
+    return user_cases[user_case].foreground_rc;
+}
+
+static int get_login_list(int32_t users[4])
+{
+    ++list_calls;
+    memcpy(users,user_cases[user_case].users,sizeof(user_cases[user_case].users));
+    return user_cases[user_case].list_rc;
+}
+
+static void test_ps5_user_selection(void)
+{
+    for (user_case = 0; user_case < sizeof(user_cases)/sizeof(*user_cases); ++user_case) {
+        int32_t foreground;
+        list_calls = 0;
+        assert(ps5_select_user(get_foreground,get_login_list,&foreground)==user_cases[user_case].expected);
+        assert(list_calls==user_cases[user_case].list_calls);
+        assert(foreground==(user_cases[user_case].foreground_rc ? -1 : user_cases[user_case].foreground));
+    }
+}
 
 static void pc_wait(Manager *m, bool connected)
 {
@@ -143,6 +183,7 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc == 1) {
+        test_ps5_user_selection();
         const struct {bool incomplete; pid_t recorded; Processes p; int expected;} table[] = {
             {false,0,{0},1}, {false,4,{.loader=4,.loaders=1},0},
             {true,0,{0},1}, {false,4,{0},1}, {false,0,{.loader=4,.loaders=1},0},

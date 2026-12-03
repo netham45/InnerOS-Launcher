@@ -36,15 +36,13 @@ int platform_init(Manager *m, bool first);
 int platform_boot_id(char id[32]);
 int platform_processes(Manager *m, Processes *p);
 int platform_load(const char *path);
-pid_t platform_compositor(const Launch *launch);
+/* On failure, the backend may supply a user-facing reason in error. */
+pid_t platform_compositor(const Launch *launch, bool dashboard, char error[IO_ERROR]);
 int platform_alive(pid_t pid);
 int platform_close(Manager *m, pid_t pid);
 int platform_title(Manager *m, const char *title, const char *id, const char *name, const char *profile);
 int platform_untitle(const char *title);
 int platform_autoload(int request); /* -1=query, 0=disable, 1=enable; returns enabled or -1 */
-#ifdef INNEROS_PS5
-int platform_leave_dashboard_page(char error[IO_ERROR]);
-#endif
 
 int loader_request(const char *blob, const char *config);
 int loader_accept_pc(Ring *ring, unsigned port, unsigned wait_ms);

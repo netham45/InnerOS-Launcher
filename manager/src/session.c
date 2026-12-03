@@ -424,11 +424,10 @@ static void *run(void *arg)
     r->launch.failed_unit_diag = m->cfg.failed_unit_diag;
     m->phase = RUN_FRONTEND;
     pthread_mutex_unlock(&m->lock);
-#ifdef INNEROS_PS5
-    if (r->dashboard && platform_leave_dashboard_page(error)) log_line(m->ring,"manager","error",error);
-#endif
     apply_venus_profile(r);
-    pid_t pid = platform_compositor(&r->launch);
+    *error = '\0';
+    pid_t pid = platform_compositor(&r->launch,r->dashboard,error);
+    if (pid <= 0 && *error) { report(m,error); goto end; }
     if (pid <= 0) {
         /* The launch can report failure while the compositor app did start
          * (for example behind the dashboard web view): follow that one. */

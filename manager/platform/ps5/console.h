@@ -28,7 +28,8 @@ extern struct Ps5Shell {
     int (*sceAppInstUtilAppInstallAll)(void *);
     int (*sceAppInstUtilAppUnInstall)(const char *);
     int (*sceUserServiceInitialize)(void *);
-    int (*sceUserServiceGetForegroundUser)(uint32_t *);
+    int (*sceUserServiceGetForegroundUser)(int32_t *);
+    int (*sceUserServiceGetLoginUserIdList)(int32_t [4]);
     int (*sceSystemServiceLaunchWebBrowser)(const char *);
     int (*sceSystemServiceLaunchApp)(const char *, char **, Ps5LaunchContext *);
     int (*sceSystemServiceGetAppIdOfRunningBigApp)(void);

@@ -16,10 +16,11 @@ along with this program; see the file COPYING. If not, see
 
 #pragma once
 
+#include <stdint.h>
 #include <unistd.h>
 
 
 pid_t hbldr_launch(const char* cwd, const char* path, int stdio, char** argv,
-		   char** envp);
+		   char** envp, uint32_t user_id);
 int hbldr_remove(void);
 

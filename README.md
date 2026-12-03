@@ -69,6 +69,8 @@ Some tests use paths configured by `KERNEL` or `IMAGES` in the Makefile. See [`m
 
 When an installation is launched, the manager prepares the session configuration, starts or reuses the production loader, initializes the Linux core, and launches the frontend compositor with the selected root filesystem and memory settings. Session shutdown returns control to GameOS and releases the foreground environment.
 
+On PS5, the foreground profile is used to launch InnerOS. If the console has no valid foreground profile, the launcher uses the only signed-in profile if there is exactly one. If the manager asks you to select a PS5 profile, select one in GameOS and retry the launch.
+
 For OSTree installations (including Bazzite), each start follows the default bootloader entry in `/boot/loader/entries`, rather than the deployment recorded at installation. Updates and rollbacks made with `rpm-ostree` take effect on the next start; `/etc` follows the selected deployment and `/var` remains shared by its stateroot. The kernel runtime writes `/run/ostree-booted` so OSTree tools can identify the running deployment.
 
 ---

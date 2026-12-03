@@ -3,6 +3,7 @@
 #include "console.h"
 #include "hbldr.h"
 #include "ps5log.h"
+#include "user.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <ps5/kernel.h>
@@ -58,6 +59,7 @@ static int load_shell_modules(void)
     if (!user) return -1;
     RESOLVE(user,sceUserServiceInitialize);
     RESOLVE(user,sceUserServiceGetForegroundUser);
+    RESOLVE(user,sceUserServiceGetLoginUserIdList);
 
     void *installer = open_shell_module("libSceAppInstUtil.sprx");
     if (!installer) return -1;
@@ -68,6 +70,19 @@ static int load_shell_modules(void)
 #undef RESOLVE
     log_line(logs,"manager","info","PS5 shell modules ready");
     return 0;
+}
+
+static const char select_profile[] = "Select a PS5 profile before launching InnerOS Linux";
+
+static int32_t resolve_launch_user(void)
+{
+    int32_t foreground;
+    int32_t user = ps5_select_user(ps5_shell.sceUserServiceGetForegroundUser,
+                                   ps5_shell.sceUserServiceGetLoginUserIdList,&foreground);
+    if (user >= 0 && user != foreground)
+        ps5log("Launch user resolved foreground=%#x -> %#x (sole logged-in user)",
+               (unsigned)foreground,(unsigned)user);
+    return user;
 }
 
 static const char *title_icon(const char *id, const char *profile)
@@ -148,12 +163,17 @@ int platform_init(Manager *m, bool first)
     bool registered = !platform_title(m,MAIN_TITLE,NULL,"InnerOS Linux",NULL);
     if (!first) return 0;
     bool launched = false;
-    Ps5LaunchContext context = {0};
-    char *argv[] = {NULL};
-    if (registered && !user_rc && !ps5_shell.sceUserServiceGetForegroundUser(&context.user_id)) {
-        int tile_rc = ps5_shell.sceSystemServiceLaunchApp(MAIN_TITLE,argv,&context);
-        ps5log("First run: launch manager tile rc=0x%x",tile_rc);
-        launched = tile_rc >= 0;
+    if (registered && !user_rc) {
+        int32_t user = resolve_launch_user();
+        if (user >= 0) {
+            Ps5LaunchContext context = {.user_id=(uint32_t)user};
+            char *argv[] = {NULL};
+            int tile_rc = ps5_shell.sceSystemServiceLaunchApp(MAIN_TITLE,argv,&context);
+            ps5log("First run: launch manager tile rc=0x%x",tile_rc);
+            launched = tile_rc >= 0;
+        } else {
+            log_line(logs,"manager","error",select_profile);
+        }
     }
     if (!launched) {
         char url[48]; snprintf(url,sizeof(url),"http://127.0.0.1:%u/",m->cfg.port);
@@ -213,7 +233,7 @@ static int webview_process(const struct kinfo_proc *p, void *data)
 typedef struct { uint32_t size, user_id; } ShellUri;
 extern int sceKernelLoadStartModule(const char *, size_t, const void *, uint32_t, void *, int *);
 
-static int navigate_home(void)
+static int navigate_home(uint32_t user)
 {
     static int (*launch)(const char *, ShellUri *);
     if (!launch) {
@@ -226,13 +246,11 @@ static int navigate_home(void)
         if (rc < 0) return rc;
         launch = (int (*)(const char *, ShellUri *))uri;
     }
-    ShellUri param = {.size=sizeof(param)};
-    int rc = ps5_shell.sceUserServiceGetForegroundUser(&param.user_id);
-    if (rc < 0) return rc;
+    ShellUri param = {.size=sizeof(param),.user_id=user};
     return launch("pshomeui:navigateToHome?bootCondition=psButton",&param);
 }
 
-int platform_leave_dashboard_page(char error[IO_ERROR])
+static int leave_dashboard_page(uint32_t user, char error[IO_ERROR])
 {
     if (ps5_shell.sceSystemServiceGetAppIdOfRunningBigApp() > 0) {
         snprintf(error,IO_ERROR,"Close the running foreground app before launching Linux");
@@ -246,7 +264,7 @@ int platform_leave_dashboard_page(char error[IO_ERROR])
     if (!views.count) return 0; /* The page is already gone. */
 
     pid_t browser = views.pid;
-    int rc = navigate_home();
+    int rc = navigate_home(user);
     ps5log("Dashboard ShellUI Home request web pid=%d rc=0x%x",browser,(unsigned)rc);
     if (rc < 0) {
         snprintf(error,IO_ERROR,"Could not close the dashboard web view (ShellUI 0x%x)",(unsigned)rc);
@@ -269,8 +287,17 @@ int platform_leave_dashboard_page(char error[IO_ERROR])
 }
 
 int platform_load(const char *path) { return ps5_elfldr(path); }
-pid_t platform_compositor(const Launch *l)
+pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
 {
+    int32_t user = resolve_launch_user();
+    if (user < 0) {
+        snprintf(error,IO_ERROR,"%s",select_profile);
+        return -1;
+    }
+    if (dashboard) {
+        char detail[IO_ERROR];
+        if (leave_dashboard_page((uint32_t)user,detail)) log_line(logs,"manager","error",detail);
+    }
     char config[PATH_MAX+32], runtime[PATH_MAX+32];
     char cache[sizeof("PS5WL_MESA_CACHE_NAME=")+IO_MESA_CACHE_MAX];
     snprintf(config,sizeof(config),"PS5WL_SESSION_CONFIG=%s",l->config);
@@ -286,7 +313,7 @@ pid_t platform_compositor(const Launch *l)
         env[n++] = cache;
     }
     if (l->failed_unit_diag) env[n] = "PS5WL_FAILED_UNIT_DIAG=1";
-    return hbldr_launch(IO_ROOT "/native",l->target,STDERR_FILENO,argv,env);
+    return hbldr_launch(IO_ROOT "/native",l->target,STDERR_FILENO,argv,env,(uint32_t)user);
 }
 int platform_alive(pid_t pid) { return pid>0 && (!kill(pid,0) || errno==EPERM); }
 int platform_close(Manager *m, pid_t pid)

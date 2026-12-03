@@ -213,19 +213,20 @@ find_pid(const char* name) {
 }
 
 
+struct BigAppLaunch {
+  char** argv;
+  uint32_t user_id;
+};
+
 /**
  *
  **/
 static void*
 bigapp_launch_thread(void* arg) {
-  char** argv = (char**)arg;
-  Ps5LaunchContext ctx = {0};
-
-  int user_rc = ps5_shell.sceUserServiceGetForegroundUser(&ctx.user_id);
-  if(user_rc) {
-    ps5log("sceUserServiceGetForegroundUser rc=0x%x", user_rc);
-    return 0;
-  }
+  struct BigAppLaunch* launch = arg;
+  char** argv = launch->argv;
+  Ps5LaunchContext ctx = {.user_id=launch->user_id};
+  free(launch);
 
   int rc = ps5_shell.sceSystemServiceLaunchApp("INOS00002", argv, &ctx);
   ps5log("sceSystemServiceLaunchApp title=INOS00002 user=%u rc=0x%x",
@@ -239,7 +240,7 @@ bigapp_launch_thread(void* arg) {
  *
  **/
 static pid_t
-bigapp_launch(char** argv) {
+bigapp_launch(char** argv, uint32_t user_id) {
   struct kevent evt = {0};
   pid_t parent = -1;
   pid_t child = -1;
@@ -265,8 +266,15 @@ bigapp_launch(char** argv) {
     return -1;
   }
 
-  int rc = pthread_create(&trd, 0, &bigapp_launch_thread, (void*)argv);
+  struct BigAppLaunch* launch = malloc(sizeof(*launch));
+  if(!launch) {
+    close(kq);
+    return -1;
+  }
+  *launch = (struct BigAppLaunch){.argv=argv, .user_id=user_id};
+  int rc = pthread_create(&trd, 0, &bigapp_launch_thread, launch);
   if(rc) {
+    free(launch);
     ps5log("pthread_create rc=%d", rc);
     close(kq);
     return -1;
@@ -444,7 +452,7 @@ bigapp_replace(pid_t pid, uint8_t* elf, const char* progname, int stdio,
 
 pid_t
 hbldr_launch(const char*cwd, const char* path, int stdio, char** argv,
-	     char** envp) {
+	     char** envp, uint32_t user_id) {
   char buf[PATH_MAX];
   uint8_t* elf;
   int app_id;
@@ -478,7 +486,7 @@ hbldr_launch(const char*cwd, const char* path, int stdio, char** argv,
     return -1;
   }
 
-  if((pid=bigapp_launch(argv)) < 0) {
+  if((pid=bigapp_launch(argv, user_id)) < 0) {
     free(elf);
     return -1;
   }
