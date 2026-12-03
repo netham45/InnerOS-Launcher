@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "root.h"
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -291,11 +290,10 @@ static bool loader_id_matches(const char *path, const char *expected, size_t n)
 #define FW_DISCOVERY_TIMEOUT_MS 120000
 #endif
 
-
 /* discover.elf rewrites core/fw/last-run.json atomically at the end of every
  * run: {"schema":1,"finished_unix":N,"pid":N,"exit":N,"key":..,"entry":..,
  * "state":..,"error":..}. A run is proven by a record finished at or after the
- * launch whose pid differs from the record seen before the launch. */
+ * launch that differs (pid or finish time) from the record seen before it. */
 typedef struct { bool present; int64_t finished; int64_t pid; } LastRun;
 
 static json_object *last_run_json(Manager *m)
@@ -378,7 +376,8 @@ static int discover_firmware(Manager *m, char error[IO_ERROR])
     }
     json_object *run = last_run_json(m);
     LastRun after = last_run_stamp(run);
-    bool ran = after.present && after.finished >= (int64_t)launched && (!before.present || after.pid != before.pid);
+    bool ran = after.present && after.finished >= (int64_t)launched &&
+               (!before.present || after.pid != before.pid || after.finished != before.finished);
     int64_t code = -1;
     int_field(run,"exit",&code);
     const char *state = string_field(run,"state");
