@@ -21,3 +21,7 @@ jobs:
         run: |
           make test-b7 test-b8 test-b11 test-b12 test-b10
           PYTHONDONTWRITEBYTECODE=1 python3 package/test.py
+      - name: Install PS5 build dependencies
+        run: sudo apt-get install -y podman
+      - name: Cross-build the PS5 launcher manager
+        run: bash package/container.sh bash -c 'bash package/cross.sh && make ps5-manager'
