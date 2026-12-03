@@ -47,11 +47,30 @@ onto `/boot` in that root. This exposes the install's actual kernel and
 bootloader files and keeps `/boot` writable, rather than leaving the
 composefs-provided directory read-only.
 
+## Root disks
+
+When the core and frontend both advertise `disk_stripe_v1`, new installations
+and imports use sparse parts in `disks/<id>/root/set-0/`. Growing a striped
+disk appends one new set for the added space; it does not rewrite old sets.
+Each set has at least eight parts, each at most 8 GiB. A set records its own
+round-robin stripe size (64 KiB, 256 KiB, or 1 MiB; new sets default to 64 KiB).
+The manager checks the parts and refuses disks that cannot fit in the boot
+recipe or within the file-descriptor budget.
+
+Existing `root.img` disks continue to boot and grow as single files. To change
+an existing disk, stop the guest and use **Edit → Convert to stripes**, or
+send `POST /api/installs/<id>/convert` with `X-InnerOS: 1`. Conversion needs
+space for a sparse copy and is deferred if space is unavailable. The original
+is kept until the replacement and configuration are committed. If interrupted,
+the same action can safely be retried. A converted disk needs a compatible
+bundle to boot; to move it to a bundle without striping, export and import it.
+Archives always contain one logical sparse `root.img`, regardless of layout.
+
 ## Shared swap
 
 Use **Settings → Swap size (GiB) → Apply swap size** to resize shared swap. Stop any running Linux or installer session first. Enter `0` to disable and remove swap. The manager shows preallocation progress over the whole swap device; if the filesystem does not support `posix_fallocate`, it writes zeros instead. Resizing to a nonzero size needs room for the replacement before the old storage is removed.
 
-When both installed components (core and frontend) advertise `disk_stripe_v1`, applying a nonzero size creates `/data/inneros/swap/stripe-*.img`, striped in 1 MiB chunks. At least eight files are used; larger devices use enough files to keep each at or below 8 GiB. An existing `/data/inneros/swap.img` still boots as-is until you apply a new size or reapply its current size. After a downgrade that does not support striping, reapply the desired size to create a single file, or set the size to `0` to boot without swap.
+When both installed components (core and frontend) advertise `disk_stripe_v1`, applying a nonzero size creates `/data/inneros/swap/stripe-*.img`. Swap uses a single set with its stripe size recorded in `swap/layout.json`, the same stripe-size options as root, and at least eight files no larger than 8 GiB each. An existing `/data/inneros/swap.img` still boots as-is until you apply a new size or reapply its current size. After a downgrade that does not support striping, reapply the desired size to create a single file, or set the size to `0` to boot without swap.
 
 All installed systems use the same swap device, one at a time. The core writes a fresh swap header at boot; the installer itself does not use swap. If the core cannot enable swap, boot fails with the swap error. To boot without it, set Swap size to `0`.
 

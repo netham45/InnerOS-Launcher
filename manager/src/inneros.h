@@ -21,7 +21,8 @@
 #define IO_SWAP_DIR "swap"
 #define IO_SWAP_PENDING IO_SWAP_DIR ".pending"
 #define IO_STRIPE_MIN_PARTS 8
-#define IO_STRIPE_BYTES UINT64_C(1048576)
+#define IO_DEFAULT_STRIPE_BYTES UINT64_C(65536)
+#define IO_SWAP_LAYOUT "layout.json"
 #define IO_STRIPE_PART_MAX (8 * IO_GIB)
 #define IO_FEATURES "component-features.json"
 #define IO_ERROR 512

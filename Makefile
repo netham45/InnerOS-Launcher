@@ -35,8 +35,8 @@ $(BUILD)/host/session-test: manager/tests/session_host.c $(filter-out manager/sr
 
 .PHONY: test-b11
 IMAGES ?= $(HOME)/inneros/InnerOS-Images
-test-b11: all $(BUILD)/host/install-test
-	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/installs.py $(BUILD)/host/inneros-manager $(BUILD)/host/install-test "$(IMAGES)"
+test-b11: all $(BUILD)/host/install-test $(BUILD)/host/session-test
+	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/installs.py $(BUILD)/host/inneros-manager $(BUILD)/host/install-test "$(IMAGES)" $(BUILD)/host/session-test
 
 $(BUILD)/host/install-test: manager/tests/install_host.c $(filter-out manager/src/main.c,$(COMMON)) $(HOST) $(HEADERS) $(ASSETS)
 	mkdir -p $(@D)

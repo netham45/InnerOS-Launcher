@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "installs.h"
+#include "root.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -23,7 +23,8 @@ static bool image(const char *path, bool writeable)
 
 int session_recipe(Manager *m, json_object *c, json_object *state, bool install, Launch *launch, char error[IO_ERROR])
 {
-    const char *dir = string_field(field(c,"storage"),"dir");
+    json_object *storage = field(c,"storage"), *sets = field(storage,IO_ROOT_SETS);
+    const char *dir = string_field(storage,"dir");
     const char *status = string_field(state,"state");
     if (!status || strcmp(status,install ? "pending" : "complete")) {
         snprintf(error,IO_ERROR,"Installation is not ready for this operation"); return -1;
@@ -31,7 +32,13 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
     json_object *b = field(c,"boot"), *mem = field(c,"memory");
     char disk[PATH_MAX], swap[PATH_MAX], result[PATH_MAX], config[PATH_MAX], raw[PATH_MAX], squash[PATH_MAX];
     bool has_swap = !install && m->cfg.swap_gib, striped = false;
-    if (path_make(disk,dir,"root.img") || !image(disk,true) ||
+    uint64_t swap_unit = 0;
+    size_t root_parts = 0;
+    if (sets && !m->stripe_ok) {
+        snprintf(error,IO_ERROR,"Installed components do not support striped root disks. Install a compatible bundle.");
+        return -1;
+    }
+    if ((!sets && (path_make(disk,dir,IO_ROOT_IMAGE) || !image(disk,true))) ||
         (install && (path_make(squash,m->root,"installer/provisioner.squashfs") || !image(squash,false) ||
             path_make(config,dir,"config.raw") || !image(config,false) || path_make(raw,dir,"result.raw") || !image(raw,true)))) {
         snprintf(error,IO_ERROR,"Installation disks are not accessible"); return -1;
@@ -50,7 +57,7 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
                 snprintf(error,IO_ERROR,"Installed components do not support striped swap. Resize swap or set Swap size to 0 in Settings.");
                 return -1;
             }
-            if (swap_stripes(swap,m->cfg.swap_gib)) goto swap_error;
+            if (swap_stripes(swap,m->cfg.swap_gib,&swap_unit)) goto swap_error;
         } else if (has_swap && (path_make(swap,m->root,IO_SWAP_IMAGE) || !image(swap,true))) {
             goto swap_error;
         }
@@ -67,25 +74,35 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
         "root.disk=0\ngpu.region_mib=%d\nram.donate_mib=%d\nram.boot_slack_mib=192\nram.adaptive=1\nvram.mib=%d\nsock.dir=%s\nresult.path=%s\n",
         vram > 4096 ? vram : 4096,ram,vram,launch->runtime,result);
 #define ROOM (n >= 0 && (size_t)n < capacity)
+    if (ROOM && install)
+        n += snprintf(text+n,capacity-(size_t)n,"disk.0=%s:ro\ndisk.1=%s:ro\n",squash,config);
+    if (ROOM) n += snprintf(text+n,capacity-(size_t)n,"disk.%d=",install ? 2 : 0);
+    if (ROOM && sets) {
+        int root_len = root_recipe(text+n,capacity-(size_t)n,dir,sets,&root_parts);
+        if (root_len < 0) {
+            if (errno == E2BIG) goto too_large;
+            snprintf(error,IO_ERROR,"Striped root disk is not accessible: %s",strerror(errno)); return -1;
+        }
+        n += root_len;
+    } else if (ROOM) n += snprintf(text+n,capacity-(size_t)n,"%s",disk);
+    if (ROOM) n += snprintf(text+n,capacity-(size_t)n,"%s%s\n",install ? "" : ":grow",sets ? ":stripe1" : "");
     if (ROOM && install) n += snprintf(text+n,capacity-(size_t)n,
-        "disk.0=%s:ro\ndisk.1=%s:ro\ndisk.2=%s\ndisk.3=%s\nroot.part=0\nroot.fstype=squashfs\n"
-        "cmdline.extra=inneros.config_raw=/dev/vdb inneros.result_raw=/dev/vdd\n",squash,config,disk,raw);
+        "disk.3=%s\nroot.part=0\nroot.fstype=squashfs\n"
+        "cmdline.extra=inneros.config_raw=/dev/vdb inneros.result_raw=/dev/vdd\n",raw);
     else if (ROOM) {
         bool bz = ostree_boot(field(state,"boot"));
         const char *extra = string_field(b,"extra_cmdline");
         char ostree[256] = "";
-        n += snprintf(text+n,capacity-(size_t)n,"disk.0=%s:grow\nroot.part=%d\nroot.fstype=ext4\nroot.opts=%s\n",
-            disk,bz ? 0 : json_object_get_int(field(b,"root_part")),bz ? "" : string_field(b,"root_opts"));
+        n += snprintf(text+n,capacity-(size_t)n,"root.part=%d\nroot.fstype=ext4\nroot.opts=%s\n",
+            bz ? 0 : json_object_get_int(field(b,"root_part")),bz ? "" : string_field(b,"root_opts"));
         if (ROOM && striped) {
             StripeGeometry g;
             uint64_t bytes = m->cfg.swap_gib * IO_GIB;
-            if (stripe_geometry(bytes,&g) || stripe_fds(g.count)) {
-                snprintf(error,IO_ERROR,"Not enough file descriptors for striped swap");
-                return -1;
-            }
+            if (stripe_geometry(bytes,swap_unit,&g)) goto swap_error;
+            root_parts += g.count;
             n += snprintf(text+n,capacity-(size_t)n,"disk.1=");
             if (ROOM) {
-                int set = stripe_recipe_set(text+n,capacity-(size_t)n,swap,"stripe",bytes);
+                int set = stripe_recipe_set(text+n,capacity-(size_t)n,swap,"stripe",bytes,swap_unit);
                 n = set < 0 ? -1 : n+set;
             }
             if (ROOM) n += snprintf(text+n,capacity-(size_t)n,":swap:stripe1\n");
@@ -99,10 +116,15 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
         }
         if (ROOM) n += snprintf(text+n,capacity-(size_t)n,"cmdline.extra=%s%s%s\n",ostree,*ostree && *extra ? " " : "",extra);
     }
-    if (!ROOM) { snprintf(error,IO_ERROR,"Session recipe is too large"); return -1; }
+    if (!ROOM) goto too_large;
 #undef ROOM
+    if (root_parts && stripe_fds(root_parts)) {
+        snprintf(error,IO_ERROR,"Not enough file descriptors for the striped session"); return -1;
+    }
     launch->size = (size_t)n;
     return 0;
+too_large:
+    snprintf(error,IO_ERROR,"Session recipe is too large"); return -1;
 swap_error:
     snprintf(error,IO_ERROR,"Shared swap image is not accessible. Set Swap size to 0 in Settings to boot without swap.");
     return -1;

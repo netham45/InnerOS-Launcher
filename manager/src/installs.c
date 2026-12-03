@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "installs.h"
+#include "root.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -135,15 +135,36 @@ static int present(const char *path)
     return !lstat(path,&st) ? 1 : errno == ENOENT ? 0 : -1;
 }
 
-int stripe_geometry(uint64_t bytes, StripeGeometry *g)
+int stripe_geometry(uint64_t bytes, uint64_t unit, StripeGeometry *g)
 {
-    uint64_t stripes = bytes / IO_STRIPE_BYTES;
-    if (!stripes || bytes % IO_STRIPE_BYTES || bytes > INT64_MAX) { errno = EINVAL; return -1; }
+    if (unit != 65536 && unit != 262144 && unit != 1048576) { errno = EINVAL; return -1; }
+    uint64_t stripes = bytes / unit;
+    if (!stripes || bytes % unit || bytes > INT64_MAX) { errno = EINVAL; return -1; }
     uint64_t count = 1 + (bytes - 1) / IO_STRIPE_PART_MAX;
     if (count < IO_STRIPE_MIN_PARTS) count = IO_STRIPE_MIN_PARTS;
     if (count > stripes) { errno = EINVAL; return -1; }
-    *g = (StripeGeometry){.count=count,.base=stripes/count*IO_STRIPE_BYTES,.extra=stripes%count};
+    *g = (StripeGeometry){.count=count,.base=stripes/count*unit,.extra=stripes%count,.unit=unit};
     return 0;
+}
+
+json_object *stripe_layout(uint64_t bytes, uint64_t stripe)
+{
+    json_object *o = json_object_new_object();
+    json_object_object_add(o,"bytes",json_object_new_int64(bytes));
+    json_object_object_add(o,"stripe",json_object_new_int64(stripe));
+    return o;
+}
+
+int stripe_read_layout(json_object *layout, uint64_t *bytes, uint64_t *stripe)
+{
+    json_object *size = field(layout,"bytes"), *unit = field(layout,"stripe");
+    if (!json_object_is_type(size,json_type_int) || !json_object_is_type(unit,json_type_int)) {
+        errno = EINVAL; return -1;
+    }
+    *bytes = (uint64_t)json_object_get_int64(size);
+    *stripe = (uint64_t)json_object_get_int64(unit);
+    StripeGeometry g;
+    return stripe_geometry(*bytes,*stripe,&g);
 }
 
 int stripe_fds(size_t count)
@@ -157,12 +178,12 @@ int stripe_fds(size_t count)
     return 0;
 }
 
-int stripe_recipe_set(char *text, size_t capacity, const char *dir, const char *name, uint64_t bytes)
+int stripe_recipe_set(char *text, size_t capacity, const char *dir, const char *name, uint64_t bytes, uint64_t unit)
 {
     StripeGeometry g;
-    if (stripe_geometry(bytes,&g)) return -1;
+    if (stripe_geometry(bytes,unit,&g)) return -1;
     if (strpbrk(dir,":|+@\r\n")) { errno = EINVAL; return -1; }
-    int used = snprintf(text,text ? capacity : 0,"%" PRIu64 "@",bytes);
+    int used = snprintf(text,text ? capacity : 0,"%" PRIu64 "/%" PRIu64 "@",bytes,unit);
     for (size_t i = 0; i < g.count; ++i) {
         if (used < 0 || (size_t)used >= capacity) break;
         int n = snprintf(text ? text+used : NULL,text ? capacity-(size_t)used : 0,
@@ -174,26 +195,23 @@ int stripe_recipe_set(char *text, size_t capacity, const char *dir, const char *
     return used;
 }
 
-int swap_stripes(const char *path, uint64_t gib)
+int stripe_validate(const char *path, const char *prefix, const StripeGeometry *g, bool manifest)
 {
-    StripeGeometry g;
-    if (gib > IO_MAX_SWAP_GIB) { errno = EINVAL; return -1; }
-    if (stripe_geometry(gib*IO_GIB,&g)) return -1;
     int fd = open(path,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return -1;
     DIR *dir = fdopendir(fd);
     if (!dir) { int err = errno; close(fd); errno = err; return -1; }
     int rc = -1;
-    for (size_t i = 0; i < g.count; ++i) {
+    for (size_t i = 0; i < g->count; ++i) {
         char name[48];
-        snprintf(name,sizeof(name),"stripe-%zu.img",i);
+        snprintf(name,sizeof(name),"%s-%zu.img",prefix,i);
         int part = open_install_file(fd,name,O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         if (part < 0) goto done;
         struct stat st;
         int stat_rc = fstat(part,&st), err = errno;
         close(part);
         if (stat_rc) { errno = err; goto done; }
-        if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || (uint64_t)st.st_size != stripe_part_size(&g,i)) {
+        if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || (uint64_t)st.st_size != stripe_part_size(g,i)) {
             errno = EINVAL; goto done;
         }
     }
@@ -205,7 +223,7 @@ int swap_stripes(const char *path, uint64_t gib)
         if (strcmp(e->d_name,".") && strcmp(e->d_name,"..")) ++count;
     }
     if (!errno) {
-        if (count == g.count) rc = 0;
+        if (count == g->count + manifest) rc = 0;
         else errno = EINVAL;
     }
 done:;
@@ -215,9 +233,27 @@ done:;
     return rc;
 }
 
-static int remove_swap(const char *path, bool striped)
+int swap_stripes(const char *path, uint64_t gib, uint64_t *stripe)
 {
-    if (!striped) return unlink(path) && errno != ENOENT ? -1 : 0;
+    struct stat st;
+    if (lstat(path,&st)) return -1;
+    if (!S_ISDIR(st.st_mode) || gib > IO_MAX_SWAP_GIB) { errno = EINVAL; return -1; }
+    char meta[PATH_MAX];
+    if (path_make(meta,path,IO_SWAP_LAYOUT)) return -1;
+    json_object *layout = json_file(meta);
+    uint64_t bytes, unit;
+    int rc = stripe_read_layout(layout,&bytes,&unit);
+    json_object_put(layout);
+    if (rc) return -1;
+    if (bytes != gib*IO_GIB) { errno = EINVAL; return -1; }
+    StripeGeometry g;
+    if (stripe_geometry(bytes,unit,&g) || stripe_validate(path,"stripe",&g,true)) return -1;
+    if (stripe) *stripe = unit;
+    return 0;
+}
+
+int stripe_remove(const char *path)
+{
     int fd = open(path,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return errno == ENOENT ? 0 : -1;
     DIR *dir = fdopendir(fd);
@@ -233,6 +269,11 @@ static int remove_swap(const char *path, bool striped)
     closedir(dir);
     if (err) { errno = err; return -1; }
     return rmdir(path);
+}
+
+static int remove_swap(const char *path, bool striped)
+{
+    return striped ? stripe_remove(path) : unlink(path) && errno != ENOENT ? -1 : 0;
 }
 
 typedef struct { char target[PATH_MAX], stage[PATH_MAX], backup[PATH_MAX]; } SwapPaths;
@@ -271,7 +312,7 @@ static int publish_swap(Manager *m, const char *settings, const char *pending,
     if (gib) {
         *step = "validate swap image";
         if (striped) {
-            if (swap_stripes(desired->target,gib)) return -1;
+            if (swap_stripes(desired->target,gib,NULL)) return -1;
         } else {
             struct stat st;
             if (lstat(desired->target,&st)) return -1;
@@ -443,12 +484,12 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
     int active = present(p.target), alternate = present(other);
     if (striped) {
         step = "fit striped swap in the session recipe";
-        if (stripe_recipe_set(NULL,IO_RECIPE_CAPACITY-4096,p.target,"stripe",bytes) < 0 ||
-            stripe_geometry(bytes,&g) || stripe_fds(g.count)) goto fail;
+        if (stripe_recipe_set(NULL,IO_RECIPE_CAPACITY-4096,p.target,"stripe",bytes,IO_DEFAULT_STRIPE_BYTES) < 0 ||
+            stripe_geometry(bytes,IO_DEFAULT_STRIPE_BYTES,&g) || stripe_fds(g.count)) goto fail;
     }
     if (active < 0 || alternate < 0) goto fail;
     if (gib == m->cfg.swap_gib && !alternate &&
-        (gib ? active && (!striped || !swap_stripes(p.target,gib)) : !active)) goto end;
+        (gib ? active && (!striped || !swap_stripes(p.target,gib,NULL)) : !active)) goto end;
     if (gib) {
         step = "allocate swap image";
         storage_progress(m,"allocating swap",0,bytes);
@@ -464,7 +505,11 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
                     allocate_image(image,part,m,prior,bytes)) goto fail;
                 prior += part;
             }
-            if (sync_parent(image)) goto fail;
+            if (path_make(image,p.stage,IO_SWAP_LAYOUT)) goto fail;
+            json_object *layout = stripe_layout(bytes,g.unit);
+            int saved = save_json(image,layout);
+            json_object_put(layout);
+            if (saved) goto fail;
         } else {
             if (image_allocate(p.stage,bytes,m)) goto fail;
             staged = true;
@@ -497,14 +542,14 @@ end:
 
 int remove_images(const char *dir)
 {
-    static const char *names[] = {"root.img","config.raw","result.raw"};
+    static const char *names[] = {IO_ROOT_IMAGE,"config.raw","result.raw"};
     int fd = open(dir,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return errno == ENOENT ? 0 : -1;
     int rc = 0;
     for (size_t i=0;i<sizeof(names)/sizeof(*names);++i)
         if (unlink_install_file(fd,names[i]) && errno != ENOENT) rc = -1;
     close(fd);
-    return rc || rmdir(dir) ? -1 : 0;
+    return rc || root_remove(dir) || rmdir(dir) ? -1 : 0;
 }
 
 static bool occupied(Manager *m, const char *id)
@@ -590,10 +635,17 @@ static int create(Manager *m, json_object *form, char id[64], char error[IO_ERRO
         snprintf(error,IO_ERROR,"%s requires at least %" PRId64 " GiB",profile,json_object_get_int64(min)); goto end;
     }
     if (occupied(m,id)) { snprintf(error,IO_ERROR,"Installation ID is already in use"); goto end; }
+    if (m->stripe_ok) {
+        json_object *st = field(cfg,"storage"), *sets = root_single_set(size);
+        json_object_object_add(st,IO_ROOT_SETS,sets);
+        if (root_check_fit(string_field(st,"dir"),sets)) {
+            snprintf(error,IO_ERROR,"Striped root disk will not fit in a session: %s",strerror(errno)); goto end;
+        }
+    }
     char stage[PATH_MAX], path[PATH_MAX]; path_make(stage,m->root,"disks/%s.new",id);
     if (mkdir(stage,0700)) { snprintf(error,IO_ERROR,"Could not stage the installation: %s",strerror(errno)); goto end; }
     json_object_object_add(state,"state",json_object_new_string("pending"));
-    if (path_make(path,stage,"root.img") || image_allocate(path,(uint64_t)size*IO_GIB,NULL) ||
+    if (root_create(stage,(uint64_t)size,m->stripe_ok) ||
         provision_config(cfg,password,stage) || commit_install(m,id,stage,cfg,state)) {
         snprintf(error,IO_ERROR,"Could not create images: %s",strerror(errno)); remove_images(stage); goto end;
     }
@@ -610,7 +662,7 @@ end:
 static int grow_image(Manager *m, const char *dir, uint64_t old_disk, uint64_t disk, json_object *cfg,
         const char *yaml, char error[IO_ERROR])
 {
-    char root[PATH_MAX]; path_make(root,dir,"root.img");
+    char root[PATH_MAX]; path_make(root,dir,IO_ROOT_IMAGE);
     uint64_t extent = (disk-old_disk)*IO_GIB;
     storage_progress(m,"extending disk",0,extent);
     int fd = -1;
@@ -676,7 +728,30 @@ static int grow(Manager *m, json_object *cfg, json_object *form, const char *yam
     }
     uint64_t old_disk = json_object_get_int64(field(storage,"disk_gib")), disk = old_disk+add_gib;
     json_object_object_add(storage,"disk_gib",json_object_new_int64(disk));
-    return grow_image(m,string_field(storage,"dir"),old_disk,disk,cfg,yaml,error);
+    const char *dir = string_field(storage,"dir");
+    if (!field(storage,IO_ROOT_SETS)) return grow_image(m,dir,old_disk,disk,cfg,yaml,error);
+    if (!m->stripe_ok) {
+        snprintf(error,IO_ERROR,"Installed components do not support striped root disks"); return -1;
+    }
+    const char *step;
+    storage_progress(m,"extending disk",0,(uint64_t)add_gib*IO_GIB);
+    if (!root_grow(dir,cfg,(uint64_t)add_gib,yaml,&step)) return 0;
+    int err = errno;
+    snprintf(error,IO_ERROR,"Could not %s (errno %d): %s",step,err,strerror(err));
+    return -1;
+}
+
+static int convert(Manager *m, json_object *cfg, const char *yaml, char error[IO_ERROR])
+{
+    if (!m->stripe_ok) {
+        snprintf(error,IO_ERROR,"Installed components do not support striped root disks"); return -1;
+    }
+    const char *step;
+    if (!root_convert(string_field(field(cfg,"storage"),"dir"),cfg,yaml,&step)) return 0;
+    int err = errno;
+    snprintf(error,IO_ERROR,"%s %s (errno %d): %s",
+        err == ENOSPC ? "Conversion deferred: could not" : "Could not",step,err,strerror(err));
+    return -1;
 }
 
 static int dashboard(Manager *m, const char *id, json_object *c, const char *yaml, char error[IO_ERROR])
@@ -759,10 +834,11 @@ bool install_api(Manager *m, Http *r)
             return true;
         }
         if (!(get && !strcmp(p,"export")) && !(post && (!strcmp(p,"edit") || !strcmp(p,"grow") ||
-            !strcmp(p,"delete") || !strcmp(p,"dashboard")))) return false;
+            !strcmp(p,"delete") || !strcmp(p,"dashboard") || !strcmp(p,"convert")))) return false;
     }
     const char *operation = importing ? "Importing" : get ? "Exporting" :
         !strcmp(p,"edit") ? "Saving" : !strcmp(p,"grow") ? "Growing" :
+        !strcmp(p,"convert") ? "Converting" :
         !strcmp(p,"dashboard") ? "Updating dashboard tile for" : "Deleting";
     if (operation_reserve(m,id,operation,error)) { api_error(r,409,error); return true; }
     if (importing) {
@@ -781,6 +857,7 @@ bool install_api(Manager *m, Http *r)
             rc = !strcmp(p,"grow") ? grow(m,c,form,yaml,error) : edit(m,id,c,form,yaml,error);
             json_object_put(form);
         } else if (c && !strcmp(p,"dashboard")) rc = dashboard(m,id,c,yaml,error);
+        else if (c && !strcmp(p,"convert")) rc = convert(m,c,yaml,error);
         else if (c) {
             const char *title = string_field(field(c,"dashboard"),"title_id");
             const char *dir = string_field(field(c,"storage"),"dir");

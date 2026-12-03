@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from contextlib import contextmanager
 import errno
 import hashlib
 import http.client
@@ -17,12 +18,15 @@ from server import config, request, wait_port
 from sessions import LOCAL, HEAD, LOADER, script
 
 GIB = 1 << 30
+STRIPE = 65536
+MIB = 1 << 20
 SWAP_API = '/api/settings/swap'
 INSTALLER = '''import hashlib, json, os
 from pathlib import Path
 s = dict(line.split('=',1) for line in Path(os.environ['PS5WL_SESSION_CONFIG']).read_text().splitlines())
 assert s['root.fstype'] == 'squashfs' and s['disk.0'].endswith('provisioner.squashfs:ro')
-assert s['disk.1'].endswith('config.raw:ro') and s['disk.2'].endswith('root.img') and s['disk.3'].endswith('result.raw')
+assert s['disk.1'].endswith('config.raw:ro') and s['disk.3'].endswith('result.raw')
+assert s['disk.2'].endswith(('/root.img', ':stripe1'))
 assert s['cmdline.extra']=='inneros.config_raw=/dev/vdb inneros.result_raw=/dev/vdd'
 assert os.environ['PS5WL_CPUS'] == 'all'
 assert os.environ['PS5WL_MESA_CACHE_NAME'] == 'installer-cold'
@@ -248,12 +252,12 @@ def check_archive(root, port):
     assert not list(root.glob('swap.img*')) and json.loads((root/'manager.yaml').read_text())['swap_gib'] == 0
 
 
-def check_create(root, port, images, ident, profile, minimum):
+def check_create(root, port, images, ident, profile, minimum, size=None):
     form = dict(id=ident,name='New',hostname=ident,username='inneros',password='SecretPassword',profile=profile,
                 location='internal',disk_gib=minimum,system_ram_gib=5,vram_mib=4096,packages=['htop','curl'])
     code, _, body = request(LOCAL,port,'/api/installs','POST',dict(form,disk_gib=minimum-1),**HEAD)
     assert code == 409 and f'{profile} requires at least {minimum} GiB' in json.loads(body)['error']
-    assert request(LOCAL,port,'/api/installs','POST',form,**HEAD)[0] == 202
+    assert request(LOCAL,port,'/api/installs','POST',dict(form,disk_gib=size or minimum),**HEAD)[0] == 202
     status = lambda: json.loads(request(LOCAL,port,'/api/status')[2])
     stop = time.monotonic()+3
     while status()['busy'] and time.monotonic()<stop: time.sleep(.04)
@@ -261,7 +265,13 @@ def check_create(root, port, images, ident, profile, minimum):
     state = root/f'state/{ident}.json'
     assert json.loads(state.read_text())['state']=='complete', state.read_text()
     disk = root/'disks'/ident
-    assert (disk/'root.img').stat().st_size==minimum*GIB and (disk/'root.img').stat().st_blocks==0
+    if size:
+        assert not (disk/'root.img').exists()
+        parts = check_set(disk/'root/set-0',size,STRIPE)
+        assert all(p.stat().st_blocks == 0 for p in parts)
+        assert f'disk.2={set_recipe(size,STRIPE,parts)}:stripe1\n' in (root/'run/session.conf').read_text()
+    else:
+        assert (disk/'root.img').stat().st_size==minimum*GIB and (disk/'root.img').stat().st_blocks==0
     assert not (disk/'swap.img').exists()
     data = verify_config(disk/'config.raw',images)
     assert json.loads(data)['profile']==profile and b'SecretPassword' not in (root/f'configs/{ident}.yaml').read_bytes()
@@ -269,11 +279,181 @@ def check_create(root, port, images, ident, profile, minimum):
     return data
 
 
-def main(exe, helper, images):
+def part_sizes(gib, stripe):
+    count = max(8,(gib+7)//8)
+    base, extra = divmod(gib*GIB//stripe,count)
+    return [(base+(i<extra))*stripe for i in range(count)]
+
+
+def check_set(directory, gib, stripe, prefix='part'):
+    parts = [directory/f'{prefix}-{i}.img' for i in range(len(part_sizes(gib,stripe)))]
+    assert {p.name for p in directory.glob('*.img')} == {p.name for p in parts}
+    assert [p.stat().st_size for p in parts] == part_sizes(gib,stripe)
+    return parts
+
+
+def set_recipe(gib, stripe, parts):
+    return f'{gib*GIB}/{stripe}@' + '|'.join(map(str,parts))
+
+
+def stage_swap(directory, gib, stripe):
+    directory.mkdir()
+    (directory/'layout.json').write_text(json.dumps(dict(bytes=gib*GIB,stripe=stripe)))
+    for i,size in enumerate(part_sizes(gib,stripe)):
+        with (directory/f'stripe-{i}.img').open('wb') as f: f.truncate(size)
+
+
+@contextmanager
+def manager(exe, root, port):
+    proc = subprocess.Popen([exe,'--root',str(root)],stderr=subprocess.PIPE)
+    try:
+        wait_port(port,proc)
+        yield
+        assert request(LOCAL,port,'/api/upgrade','POST',{},**HEAD)[0] == 202
+        assert proc.wait(timeout=2) == 0
+    finally:
+        if proc.poll() is None: proc.kill(); proc.wait()
+
+
+def check_striped_storage(exe, session_helper, images):
+    with tempfile.TemporaryDirectory(prefix='inos-stripe-') as tmp:
+        root = Path(tmp)
+        with socket.socket() as s: s.bind((LOCAL,0)); port=s.getsockname()[1]
+        (root/'manager.yaml').write_text(json.dumps(dict(config(root,port),swap_gib=1,cpus='all',
+            mesa_cache='installer-cold',failed_unit_diag=True)))
+        features = root/'component-features.json'
+        supported = ['disk_stripe_v1']
+        features.write_text(json.dumps(dict(core=supported,frontend=[])))
+        old_swap = root/'swap.img'
+        with old_swap.open('wb') as f: f.truncate(GIB)
+        script(root/'bin/loader.elf',LOADER)
+        script(root/'native/bin/ps5wl-compositor.elf',INSTALLER)
+        legacy = root/'disks/legacy'
+        legacy.mkdir(parents=True)
+        (root/'configs').mkdir()
+        (root/'state').mkdir()
+        legacy_cfg = root/'configs/legacy.yaml'
+        legacy_cfg.write_text(json.dumps(install_config(root,'legacy',1)))
+        (root/'state/legacy.json').write_text('{"state":"complete"}')
+        with (legacy/'root.img').open('wb') as f:
+            for at in (0, STRIPE-12, 8*STRIPE-12, GIB-40):
+                f.seek(at); f.write(b'written across stripes or at disk end')
+            f.truncate(GIB)
+        original = sparse_hash(legacy/'root.img')
+        status = lambda: json.loads(request(LOCAL,port,'/api/status')[2])
+        post = lambda url, body={}: request(LOCAL,port,url,'POST',body,**HEAD)
+        recipe = lambda cfg=legacy_cfg, cap=True, gib=1: subprocess.check_output(
+            [session_helper,'recipe',str(root),str(cfg),str(cap).lower(),str(gib),'run'],text=True)
+        with manager(exe,root,port):
+            assert status()['stripe_ok'] is False
+            assert f'disk.1={old_swap}:swap\n' in recipe(cap=False)
+            assert post('/api/installs/legacy/convert')[0] == 409
+        features.write_text(json.dumps(dict(core=supported,frontend=supported)))
+        try:
+            with manager(exe,root,port):
+                assert status()['stripe_ok'] is True
+                assert old_swap.exists() and f'disk.1={old_swap}:swap\n' in recipe()
+                for bad in (1.5, -1, 1 << 33):
+                    assert post(SWAP_API,{'swap_gib':bad})[0] == 400
+                assert post(SWAP_API,{'swap_gib':1})[0] == 204 and not old_swap.exists()
+                swaps = check_set(root/'swap',1,STRIPE,'stripe')
+                assert all(p.stat().st_blocks*512 >= p.stat().st_size for p in swaps)
+                assert f'disk.1={set_recipe(1,STRIPE,swaps)}:swap:stripe1\n' in recipe()
+                assert 'do not support striped swap' in recipe(cap=False)
+                with swaps[0].open('r+b') as f: f.truncate(GIB//8-1)
+                assert 'Shared swap image is not accessible' in recipe()
+                with swaps[0].open('r+b') as f: f.truncate(GIB//8)
+                assert post(SWAP_API,{'swap_gib':(1 << 33)-1})[0] == 409
+                assert (root/'swap').is_dir() and not (root/'swap.new').exists()
+                (root/'core/lkl-core-ps5.blob').write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
+                (root/'installer/provisioner.squashfs').write_bytes(b'fixture')
+                (root/'installer/profiles.json').write_text('{"profiles":{"debian":{"minimum_disk_gib":2}}}')
+                for size in (64,100,128):
+                    check_create(root,port,images,f'new-{size}','debian',2,size=size)
+
+                cfg_path = root/'configs/new-64.yaml'
+                cfg = json.loads(cfg_path.read_text())
+                cfg['storage']['root_sets'][0]['stripe'] = MIB  # same part sizes, different mapping
+                cfg_path.write_text(json.dumps(cfg))
+                sets = root/'disks/new-64/root'
+                first = check_set(sets/'set-0',64,MIB)
+                inodes = [p.stat().st_ino for p in first]
+                orphan = sets/'set-1.new'
+                orphan.mkdir()
+                (orphan/'part-0.img').write_bytes(b'interrupted grow')
+                grow = post('/api/installs/new-64/grow',{'add_gib':20})
+                assert grow[0] == 204, grow
+                assert not orphan.exists() and [p.stat().st_ino for p in first] == inodes
+                second = check_set(sets/'set-1',20,STRIPE)
+                mixed = set_recipe(64,MIB,first) + '+' + set_recipe(20,STRIPE,second)
+                assert f'disk.0={mixed}:grow:stripe1\n' in recipe(cfg_path)
+                assert 'do not support striped root disks' in recipe(cfg_path,cap=False)
+                with second[0].open('r+b') as f: f.truncate(1)
+                assert 'Striped root disk is not accessible' in recipe(cfg_path)
+
+                interrupted = legacy/'root.new/set-0'
+                interrupted.mkdir(parents=True)
+                (interrupted/'part-0.img').write_bytes(b'incomplete')
+                assert f'disk.0={legacy}/root.img:grow\n' in recipe()
+                converted = post('/api/installs/legacy/convert')
+                assert converted[0] == 204, converted
+                assert not interrupted.exists() and not (legacy/'root.img').exists()
+                parts = check_set(legacy/'root/set-0',1,STRIPE)
+                assert f'disk.0={set_recipe(1,STRIPE,parts)}:grow:stripe1\n' in recipe()
+                code,_,payload = request(LOCAL,port,'/api/installs/legacy/export')
+                assert code == 200
+                conn = http.client.HTTPConnection(LOCAL,port,timeout=3)
+                try:
+                    conn.request('POST','/api/import',payload,{'Content-Type':'application/gzip',**HEAD})
+                    reply = conn.getresponse()
+                    assert reply.status == 201
+                    saved = json.loads(reply.read())['id']
+                finally:
+                    conn.close()
+                imported = root/'disks'/saved
+                assert not (imported/'root.img').exists()
+                check_set(imported/'root/set-0',1,STRIPE)
+                code,_,payload = request(LOCAL,port,f'/api/installs/{saved}/export')
+                assert code == 200
+                with tempfile.TemporaryDirectory() as unpack:
+                    subprocess.run(['tar','-xzf','-','-C',unpack],input=payload,check=True)
+                    assert sparse_hash(Path(unpack)/'root.img') == original
+                    assert 'root_sets' not in json.loads((Path(unpack)/'config.yaml').read_text())['storage']
+                assert post(f'/api/installs/{saved}/delete')[0] == 204 and not imported.exists()
+        finally:
+            if (root/'loader.pid').exists(): os.kill(int((root/'loader.pid').read_text()),signal.SIGTERM)
+
+        # No intent: a partial stage is ignored and removed, not published.
+        (root/'swap.new').mkdir()
+        (root/'swap.new/stripe-0.img').touch()
+        with manager(exe,root,port):
+            assert not (root/'swap.new').exists()
+            check_set(root/'swap',1,STRIPE,'stripe')
+
+        # Durable intent: finish a resize interrupted after moving swap to swap.old.
+        (root/'swap').rename(root/'swap.old')
+        stage_swap(root/'swap.new',100,MIB)
+        (root/'swap.pending').write_text('{"gib":100,"striped":true}')
+        features.write_text(json.dumps(dict(core=[],frontend=supported)))
+        # Keep a legacy root to isolate the swap capability check.
+        legacy_cfg.write_text(json.dumps(install_config(root,'legacy',1)))
+        (legacy/'root.img').write_bytes(b'legacy')
+        with manager(exe,root,port):
+            assert status()['stripe_ok'] is False and status()['swap_gib'] == 100
+            assert not any(root.glob('swap.*'))
+            parts = check_set(root/'swap',100,MIB,'stripe')
+            assert [p.stat().st_size//MIB for p in parts] == [7877]*12+[7876]
+            assert f'disk.1={set_recipe(100,MIB,parts)}:swap:stripe1\n' in recipe(gib=100)
+            assert 'do not support striped swap' in recipe(cap=False,gib=100)
+            assert post(SWAP_API,{'swap_gib':0})[0] == 204 and not (root/'swap').exists()
+
+
+def main(exe, helper, images, session_helper):
     for pwd, salt in [('Hello world!', 'saltstring'),('a'*129,'0123456789ABCDEF'),('other','./')]:
         host = subprocess.check_output(['openssl','passwd','-6','-salt',salt,pwd],text=True).strip()
         assert subprocess.check_output([helper,'hash',pwd,salt],text=True).strip()==host
     check_migration(exe)
+    check_striped_storage(exe,session_helper,images)
     with tempfile.TemporaryDirectory(prefix='inos-') as tmp:
         root = Path(tmp)
         with socket.socket() as s: s.bind((LOCAL,0)); port=s.getsockname()[1]
@@ -320,4 +500,4 @@ def main(exe, helper, images):
             if (root/'loader.pid').exists(): os.kill(int((root/'loader.pid').read_text()),signal.SIGTERM)
 
 
-if __name__=='__main__': main(sys.argv[1],sys.argv[2],Path(sys.argv[3]))
+if __name__=='__main__': main(sys.argv[1],sys.argv[2],Path(sys.argv[3]),sys.argv[4])
