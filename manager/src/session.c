@@ -259,8 +259,10 @@ void pc_collector_serve(Manager *m)
     if (!pthread_create(&thread,NULL,pc_collector_thread,m)) pthread_detach(thread);
 }
 
-enum { LOADER_FW_TABLE_MISSING = 71 };
-static const char fw_cache_ready[] = "verified";
+/* Loader ack statuses for the firmware table (see the kernel loader README):
+ * 71 = no verified cache entry for the live kernel (run discover.elf once),
+ * 72-74 = the table exists but the loader could not use it (no discovery). */
+enum { LOADER_FW_TABLE_MISSING = 71, LOADER_FW_BOOT_ID = 72, LOADER_FW_RETAIN = 73, LOADER_FW_RETAINED_LOST = 74 };
 
 enum { LOADER_ID_SIZE = 160 };
 
@@ -289,67 +291,68 @@ static bool loader_id_matches(const char *path, const char *expected, size_t n)
 #define FW_DISCOVERY_TIMEOUT_MS 120000
 #endif
 
-static int timespec_cmp(struct timespec a, struct timespec b)
-{
-    if (a.tv_sec != b.tv_sec) return a.tv_sec > b.tv_sec ? 1 : -1;
-    return (a.tv_nsec > b.tv_nsec) - (a.tv_nsec < b.tv_nsec);
-}
 
-typedef struct { char name[NAME_MAX+1]; struct timespec mtime; } FirmwareCache;
+/* discover.elf rewrites core/fw/last-run.json atomically at the end of every
+ * run: {"schema":1,"finished_unix":N,"pid":N,"exit":N,"key":..,"entry":..,
+ * "state":..,"error":..}. A run is proven by a record finished at or after the
+ * launch whose pid differs from the record seen before the launch. */
+typedef struct { bool present; int64_t finished; int64_t pid; } LastRun;
 
-static int newest_firmware_cache(Manager *m, FirmwareCache *latest)
-{
-    latest->name[0] = '\0';
-    char path[PATH_MAX];
-    if (path_make(path,m->root,"core/fw")) return -1;
-    DIR *dir = opendir(path);
-    if (!dir) return errno == ENOENT ? 0 : -1;
-    int error;
-    for (;;) {
-        errno = 0;
-        struct dirent *e = readdir(dir);
-        if (!e) { error = errno; break; }
-        size_t n = strlen(e->d_name);
-        struct stat st;
-        if (n <= 5 || strcmp(e->d_name+n-5,".json") ||
-            fstatat(dirfd(dir),e->d_name,&st,AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode)) continue;
-        if (!*latest->name || timespec_cmp(st.st_mtim,latest->mtime) > 0) {
-            latest->mtime = st.st_mtim;
-            memcpy(latest->name,e->d_name,n+1);
-        }
-    }
-    closedir(dir);
-    return error ? -1 : 0;
-}
-
-static json_object *firmware_cache_json(Manager *m, const FirmwareCache *cache)
+static json_object *last_run_json(Manager *m)
 {
     char path[PATH_MAX];
     size_t size;
-    char *data = !*cache->name || path_make(path,m->root,"core/fw/%s",cache->name) ?
-                 NULL : read_small(path,32u*1024u*1024u,&size);
-    json_object *entry = data ? strict_json(data,size) : NULL;
+    char *data = path_make(path,m->root,"core/fw/last-run.json") ? NULL : read_small(path,65536,&size);
+    json_object *o = data ? strict_json(data,size) : NULL;
     free(data);
-    return entry;
+    return o;
 }
 
-static void log_firmware_cache(Manager *m, const FirmwareCache *cache, json_object *entry)
+static bool int_field(json_object *o, const char *key, int64_t *out)
 {
-    if (!*cache->name) {
-        log_line(m->ring,"manager","error","No firmware cache entry found in core/fw");
-        return;
+    json_object *v;
+    if (!o || !json_object_object_get_ex(o,key,&v) || !json_object_is_type(v,json_type_int)) return false;
+    *out = json_object_get_int64(v);
+    return true;
+}
+
+static LastRun last_run_stamp(json_object *o)
+{
+    LastRun r = {0};
+    r.present = int_field(o,"finished_unix",&r.finished) && int_field(o,"pid",&r.pid);
+    return r;
+}
+
+static void log_last_run(Manager *m, json_object *o)
+{
+    if (!o) { log_line(m->ring,"manager","error","No readable core/fw/last-run.json from discover.elf"); return; }
+    int64_t code = -1;
+    int_field(o,"exit",&code);
+    const char *state = string_field(o,"state"), *err = string_field(o,"error"), *entry_path = string_field(o,"entry");
+    const char *report = NULL;
+    json_object *entry = NULL;
+    if (entry_path && *entry_path == '/') {
+        size_t size;
+        char *data = read_small(entry_path,32u*1024u*1024u,&size);
+        entry = data ? strict_json(data,size) : NULL;
+        free(data);
+        report = string_field(entry,"report");
     }
     char msg[1025];
-    const char *state = string_field(entry,"state"), *report = string_field(entry,"report");
-    snprintf(msg,sizeof(msg),"Firmware cache %s: state=%.80s; summary=%.600s",cache->name,
-             state ? state : "unavailable",report && *report ? report : "unavailable");
+    snprintf(msg,sizeof(msg),"discover.elf exit=%jd state=%.80s error=%.200s entry=%.200s report=%.400s",(intmax_t)code,
+             state ? state : "none",err ? err : "none",entry_path ? entry_path : "none",report ? report : "none");
     log_line(m->ring,"manager","error",msg);
+    json_object_put(entry);
 }
 
 static int discover_firmware(Manager *m, char error[IO_ERROR])
 {
     const char *probe_error = "Could not check whether discover.elf is running";
     uint64_t until = mono_ms()+FW_DISCOVERY_TIMEOUT_MS;
+    json_object *prior = last_run_json(m);
+    LastRun before = last_run_stamp(prior);
+    json_object_put(prior);
+    time_t launched = time(NULL);
     Processes p;
     if (platform_processes(m,&p)) { snprintf(error,IO_ERROR,"%s",probe_error); return -1; }
     if (p.discoverers) {
@@ -365,13 +368,35 @@ static int discover_firmware(Manager *m, char error[IO_ERROR])
     }
     for (;;) {
         if (platform_processes(m,&p)) { snprintf(error,IO_ERROR,"%s",probe_error); return -1; }
-        if (!p.discoverers) return 0;
+        if (!p.discoverers) break;
         uint64_t now = mono_ms();
         if (now >= until) {
             snprintf(error,IO_ERROR,"Firmware discovery timed out waiting for discover.elf to exit");
             return -1;
         }
         poll(NULL,0,until-now < 100 ? (int)(until-now) : 100);
+    }
+    json_object *run = last_run_json(m);
+    LastRun after = last_run_stamp(run);
+    bool ran = after.present && after.finished >= (int64_t)launched && (!before.present || after.pid != before.pid);
+    int64_t code = -1;
+    int_field(run,"exit",&code);
+    const char *state = string_field(run,"state");
+    bool usable = ran && code == 0 && state && (!strcmp(state,"verified") || !strcmp(state,"discovered"));
+    if (!usable) log_last_run(m,run);
+    json_object_put(run);
+    if (!ran) { snprintf(error,IO_ERROR,"discover.elf did not run or did not finish"); return -1; }
+    if (!usable) { snprintf(error,IO_ERROR,"Firmware discovery failed. See the manager log for details."); return -1; }
+    return 0;
+}
+
+static const char *loader_status_error(int status)
+{
+    switch (status) {
+    case LOADER_FW_BOOT_ID: return "The loader could not read the PS5 boot identity (status 72). Reboot the PS5 and try again.";
+    case LOADER_FW_RETAIN: return "The loader could not keep its firmware table after setup (status 73). Reboot the PS5 and try again.";
+    case LOADER_FW_RETAINED_LOST: return "The running loader lost its firmware table (status 74). Reboot the PS5 and try again.";
+    default: return NULL;
     }
 }
 
@@ -385,7 +410,7 @@ static int loader_step_owned(Manager *m, const char *runtime, bool want_pc, int 
     Boot b;
     Processes p;
     if (boot_read(path,&b)) log_line(m->ring,"manager","error","Could not read run/boot.json; continuing");
-    if (platform_processes(m,&p)) log_line(m->ring,"manager","error","Could not list processes; starting a loader");
+    if (platform_processes(m,&p)) { snprintf(error,IO_ERROR,"Could not list PS5 processes to check for a running loader"); return -1; }
     int decision = step_decision(b.incomplete,b.pid,p);
     struct stat loader;
     bool loader_ok = image_stat(elf,false,&loader);
@@ -414,9 +439,15 @@ static int loader_step_owned(Manager *m, const char *runtime, bool want_pc, int 
         AckResult ack;
         if (loader_collect(m->ring,LOADER_PORT,pc,want_pc && *pc < 0,log,120000,120000,&ack,error)) return -1;
         if (ack.status != LOADER_FW_TABLE_MISSING) {
+            const char *known = loader_status_error(ack.status);
+            if (known) { snprintf(error,IO_ERROR,"%s",known); return -1; }
             if (ack.status) { snprintf(error,IO_ERROR,"Loader step %u returned status %d",b.step,ack.status); return -1; }
             if (decision) {
-                size_t len = loader_id(id,&b,ack.pid,&loader);
+                /* Certify only the loader this step started: it must be the one resident loader now. */
+                Processes now;
+                size_t len = 0;
+                if (!platform_processes(m,&now) && now.loaders == 1 && now.loader == ack.pid)
+                    len = loader_id(id,&b,ack.pid,&loader);
                 if (!identity_path_ok || !len || atomic_write(identity,id,len,0600))
                     log_line(m->ring,"manager","error","Could not record the resident loader identity");
             }
@@ -424,31 +455,15 @@ static int loader_step_owned(Manager *m, const char *runtime, bool want_pc, int 
             if (boot_write(path,&b)) log_line(m->ring,"manager","error","Could not write run/boot.json; continuing");
             return 0;
         }
-        FirmwareCache after;
         if (attempt) {
-            if (newest_firmware_cache(m,&after)) after.name[0] = '\0';
-            json_object *entry = firmware_cache_json(m,&after);
-            log_firmware_cache(m,&after,entry);
-            json_object_put(entry);
+            json_object *run = last_run_json(m);
+            log_last_run(m,run);
+            json_object_put(run);
             break;
         }
         log_line(m->ring,"manager","info","Loader reported status 71: no verified firmware table");
-        FirmwareCache before;
-        if (newest_firmware_cache(m,&before)) {
-            snprintf(error,IO_ERROR,"Could not inspect the firmware cache before discovery"); return -1;
-        }
         if (discover_firmware(m,error)) return -1;
-        if (newest_firmware_cache(m,&after)) after.name[0] = '\0';
-        json_object *entry = firmware_cache_json(m,&after);
-        const char *state = string_field(entry,"state");
-        bool fresh = *after.name && (!*before.name || timespec_cmp(after.mtime,before.mtime) > 0);
-        bool ready = state && !strcmp(state,fw_cache_ready);
-        if (!fresh || !ready) log_firmware_cache(m,&after,entry);
-        json_object_put(entry);
-        if (!fresh || !ready) {
-            snprintf(error,IO_ERROR,"discover.elf did not run or did not write a firmware table"); return -1;
-        }
-        log_line(m->ring,"manager","info","discover.elf wrote a verified firmware table; retrying the loader");
+        log_line(m->ring,"manager","info","discover.elf finished; retrying the loader");
         decision = 1; /* The loader exits after reporting status 71. */
     }
     snprintf(error,IO_ERROR,"No verified firmware table after discovery (loader status 71). See the manager log for details.");
