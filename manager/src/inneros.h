@@ -28,6 +28,9 @@
 #define IO_ERROR 512
 #define IO_MESA_CACHE_MAX 64
 #define IO_MESA_CACHE_DEFAULT "cache"
+#define IO_VENUS_LINEAR_DEFAULT false
+
+typedef enum { VENUS_LINEAR_UNSET, VENUS_LINEAR_OFF, VENUS_LINEAR_ON } VenusLinear;
 
 typedef struct {
     char bind[16], sockets[PATH_MAX], dns[8][46];
@@ -35,8 +38,14 @@ typedef struct {
     unsigned port, max_mib;
     unsigned dns_count;
     uint64_t swap_gib;
-    bool wait_for_pc_collector, autoload_offered, all_cpus, failed_unit_diag, venus_linear;
+    bool wait_for_pc_collector, autoload_offered, all_cpus, failed_unit_diag;
+    VenusLinear venus_linear;
 } Settings;
+
+static inline bool settings_venus_linear(const Settings *c)
+{
+    return c->venus_linear == VENUS_LINEAR_UNSET ? IO_VENUS_LINEAR_DEFAULT : c->venus_linear == VENUS_LINEAR_ON;
+}
 
 typedef struct {
     uint64_t seq, ms;

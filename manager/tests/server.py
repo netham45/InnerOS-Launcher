@@ -82,6 +82,7 @@ if __name__ == '__main__':
         bad_cache_names = [None, True, 42, '', '.', '..', 'a/b', 'a\\b', 'a b', 'é', 'x'*65]
         bad_boolean_values = [None, 0, 1, 'true', '', {}]
         launch_toggles = ('failed_unit_diag', 'venus_linear')
+        venus_linear_default = False
         for bad, expected in [(good.replace('"bind"', '"unknown"'), 'unknown key'),
                               (good.replace('"max_mib": 1', '"max_mib": 1, "max_mib": 2'), 'duplicate key'),
                               (good.replace('"max_mib": 1', '"max_mib": "1"'), 'logs.max_mib'),
@@ -130,15 +131,27 @@ if __name__ == '__main__':
             migrated = json.loads(cfg.read_text())
             assert 'open_browser' not in migrated and migrated['cpus'] == 'game'
             assert settings['mesa_cache'] == migrated['mesa_cache'] == 'cache'
-            for key in launch_toggles:
-                assert settings[key] is migrated[key] is False
+            assert settings['failed_unit_diag'] is migrated['failed_unit_diag'] is False
+            assert 'venus_linear' not in migrated
+            assert settings['venus_linear'] is venus_linear_default and settings['venus_linear_explicit'] is False
             assert settings['streamer'] == migrated['streamer'] == {'wait_for_pc_collector':False}
             change = {'bind':'0.0.0.0','wait_for_pc_collector':False}
             assert post(local,'/api/settings',dict(change,cpus='all'))[0] == 403
+
+            def check_venus_linear(effective, *, explicit):
+                saved = json.loads(cfg.read_text())
+                if explicit:
+                    assert saved['venus_linear'] is effective
+                else:
+                    assert 'venus_linear' not in saved
+                settings = json.loads(get(local,'/api/settings')[2])
+                assert settings['venus_linear'] is effective and settings['venus_linear_explicit'] is explicit
+
             for mode in ('all', 'game', 'all'):
                 assert post(local,'/api/settings',dict(change,cpus=mode),**csrf)[0] == 204
                 assert json.loads(cfg.read_text())['cpus'] == mode
                 assert json.loads(get(local,'/api/settings')[2])['cpus'] == mode
+            check_venus_linear(venus_linear_default, explicit=False)
             for value in [*bad_cpus, 'game\0all']:
                 assert post(local,'/api/settings',dict(change,cpus=value),**csrf)[0] == 400
             for name in ('x'*64, 'Cold.01_test-cache'):
@@ -147,19 +160,26 @@ if __name__ == '__main__':
                 assert json.loads(get(local,'/api/settings')[2])['mesa_cache'] == name
             for value in [*bad_cache_names, 'cache\0bad']:
                 assert post(local,'/api/settings',dict(change,mesa_cache=value),**csrf)[0] == 400
-            for key in launch_toggles:
-                for enabled in (True, False, True):
-                    assert post(local,'/api/settings',dict(change, **{key:enabled}),**csrf)[0] == 204
-                    assert json.loads(cfg.read_text())[key] is enabled
-                    assert json.loads(get(local,'/api/settings')[2])[key] is enabled
-                for value in bad_boolean_values:
-                    assert post(local,'/api/settings',dict(change, **{key:value}),**csrf)[0] == 400
+            for enabled in (True, False, True):
+                assert post(local,'/api/settings',dict(change,failed_unit_diag=enabled),**csrf)[0] == 204
+                assert json.loads(cfg.read_text())['failed_unit_diag'] is enabled
+                assert json.loads(get(local,'/api/settings')[2])['failed_unit_diag'] is enabled
+            for value in bad_boolean_values:
+                assert post(local,'/api/settings',dict(change,failed_unit_diag=value),**csrf)[0] == 400
+            assert post(local,'/api/settings',dict(change,venus_linear=True),**csrf)[0] == 204
+            check_venus_linear(True, explicit=True)
+            for value in bad_boolean_values[1:]:
+                assert post(local,'/api/settings',dict(change,venus_linear=value),**csrf)[0] == 400
+            assert post(local,'/api/settings',dict(change,venus_linear=None),**csrf)[0] == 204
+            check_venus_linear(venus_linear_default, explicit=False)
+            assert post(local,'/api/settings',dict(change,venus_linear=False),**csrf)[0] == 204
+            check_venus_linear(False, explicit=True)
             assert post(local,'/api/settings',change,**csrf)[0] == 204
             assert json.loads(cfg.read_text())['cpus'] == 'all'
             assert json.loads(cfg.read_text())['mesa_cache'] == 'Cold.01_test-cache'
-            for key in launch_toggles:
-                assert json.loads(cfg.read_text())[key] is True
-                assert json.loads(get(local,'/api/settings')[2])[key] is True
+            assert json.loads(cfg.read_text())['failed_unit_diag'] is True
+            assert json.loads(get(local,'/api/settings')[2])['failed_unit_diag'] is True
+            check_venus_linear(False, explicit=True)
             assert json.loads(get(local,'/api/status')[2])['phase'] == 'idle'
             assert startup.read_text().splitlines()[-1] == 'HTTP ready'
             assert get(local,'/api/settings',Host='evil.example')[0] == 403
@@ -181,6 +201,8 @@ if __name__ == '__main__':
             status, _, js = get(lan,'/app.js')
             assert status == 200 and b"f.cpus.checked = cfg.cpus === 'all'" in js
             assert b"cpus:f.cpus.checked ? 'all' : 'game'" in js
+            assert b'savedVenusLinear = f.venus_linear.checked = cfg.venus_linear' in js
+            assert b'if (venusLinear !== savedVenusLinear) settings.venus_linear = venusLinear' in js
             for name, image in images.items():
                 status, headers, body = get(lan,'/assets/'+name)
                 assert status == 200 and headers['Content-Type'] == 'image/png' and body == image
@@ -240,6 +262,7 @@ if __name__ == '__main__':
             assert get(lan,'/api/settings',**auth)[0] == 401
             settings = json.loads(get(local,'/api/settings')[2])
             assert settings['token'] == rotated and settings['cpus'] == 'all'
+            check_venus_linear(False, explicit=True)
             assert post(lan,'/api/login',{'token':rotated},**csrf)[0] == 204
             assert post(local,'/api/upgrade',{},**csrf)[0] == 202
             assert proc.wait(timeout=3) == 0

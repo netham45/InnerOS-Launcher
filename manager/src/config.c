@@ -365,7 +365,7 @@ int settings_save(const char *path, const Settings *c)
     json_object_object_add(o,"logs",l); json_object_object_add(o,"sockets",p); json_object_object_add(o,"dns",d);
     ADD(o,"autoload_offered",boolean,c->autoload_offered);
     ADD(o,"failed_unit_diag",boolean,c->failed_unit_diag);
-    ADD(o,"venus_linear",boolean,c->venus_linear);
+    if (c->venus_linear != VENUS_LINEAR_UNSET) ADD(o,"venus_linear",boolean,c->venus_linear == VENUS_LINEAR_ON);
     ADD(o,"swap_gib",int64,c->swap_gib);
     ADD(o,"cpus",string,c->all_cpus ? "all" : "game");
     ADD(o,"mesa_cache",string,c->mesa_cache);
@@ -438,10 +438,10 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     c->all_cpus = all_cpus;
     strcpy(c->mesa_cache,cache);
     c->failed_unit_diag = has_diag && json_object_get_boolean(diag);
-    c->venus_linear = has_venus_linear && json_object_get_boolean(venus_linear);
+    c->venus_linear = !has_venus_linear ? VENUS_LINEAR_UNSET :
+        json_object_get_boolean(venus_linear) ? VENUS_LINEAR_ON : VENUS_LINEAR_OFF;
     json_object_put(o);
-    if ((migrate || !has_cpus || !has_mesa_cache || !has_diag || !has_venus_linear ||
-         !has_collector || has_old_wait || has_old_timeout) &&
+    if ((migrate || !has_cpus || !has_mesa_cache || !has_diag || !has_collector || has_old_wait || has_old_timeout) &&
         settings_save(path,c)) {
         snprintf(problem,sizeof(problem),"Could not migrate manager settings: %s",strerror(errno));
         with_location(path,problem,error);

@@ -46,7 +46,8 @@ static void settings(Manager *m, Http *r, const char *action)
             json_object_object_add(o,"cpus",json_object_new_string(m->cfg.all_cpus ? "all" : "game"));
             json_object_object_add(o,"mesa_cache",json_object_new_string(m->cfg.mesa_cache));
             json_object_object_add(o,"failed_unit_diag",json_object_new_boolean(m->cfg.failed_unit_diag));
-            json_object_object_add(o,"venus_linear",json_object_new_boolean(m->cfg.venus_linear));
+            json_object_object_add(o,"venus_linear",json_object_new_boolean(settings_venus_linear(&m->cfg)));
+            json_object_object_add(o,"venus_linear_explicit",json_object_new_boolean(m->cfg.venus_linear != VENUS_LINEAR_UNSET));
             json_object_object_add(o,"can_rotate_token",json_object_new_boolean(r->local));
             json_object_object_add(o,"token",json_object_new_string(m->token));
             int autoload = platform_autoload(-1);
@@ -125,8 +126,9 @@ static void settings(Manager *m, Http *r, const char *action)
     }
     json_object *venus_linear;
     bool set_venus_linear = json_object_object_get_ex(o,"venus_linear",&venus_linear);
-    if (set_venus_linear && !json_object_is_type(venus_linear,json_type_boolean)) {
-        api_error(r,400,"Venus linear presentation setting must be a boolean");
+    if (set_venus_linear && !json_object_is_type(venus_linear,json_type_null) &&
+        !json_object_is_type(venus_linear,json_type_boolean)) {
+        api_error(r,400,"Venus linear presentation setting must be a boolean or null");
         json_object_put(o); return;
     }
     pthread_mutex_lock(&m->lock);
@@ -136,7 +138,9 @@ static void settings(Manager *m, Http *r, const char *action)
     if (set_cpus) cfg.all_cpus = all_cpus;
     if (cache) strcpy(cfg.mesa_cache,cache);
     if (set_diag) cfg.failed_unit_diag = json_object_get_boolean(diag);
-    if (set_venus_linear) cfg.venus_linear = json_object_get_boolean(venus_linear);
+    if (set_venus_linear)
+        cfg.venus_linear = json_object_is_type(venus_linear,json_type_null) ? VENUS_LINEAR_UNSET :
+            json_object_get_boolean(venus_linear) ? VENUS_LINEAR_ON : VENUS_LINEAR_OFF;
     int rc = settings_save(path,&cfg);
     if (!rc) {
         strcpy(m->cfg.bind,cfg.bind);
