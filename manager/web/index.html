@@ -158,6 +158,7 @@
                     <label class="setting-row"><span>Use all CPU cores<small>Linux uses all 16 CPU threads, including the ones the PS5 reserves for the system. Off: the 13 game cores only. Applies on the next launch.</small></span><input name="cpus" type="checkbox" class="switch"></label>
                     <label class="setting-row"><span>Shader cache folder<small>Use a new folder for a cold cache on the next launch. Use cache to return to the default.</small></span><input name="mesa_cache" type="text" size="12" maxlength="64" value="cache" autocapitalize="off" spellcheck="false"></label>
                     <label class="setting-row"><span>Failed-unit diagnostic report (next runs)<small>Print a one-time report on failing Linux services to the console log on each launch. Turn off after the diagnostic run.</small></span><input name="failed_unit_diag" type="checkbox" class="switch"></label>
+                    <label class="setting-row"><span>Venus linear presentation (DRI3, experimental, next runs)</span><input name="venus_linear" type="checkbox" class="switch"></label>
                     <label id="autoload-setting" class="setting-row" hidden><span>Start InnerOS with Payload Manager<small>Applies immediately and also turns on the other entries in Payload Manager’s autoload list.</small></span><input type="checkbox" id="autoload" class="switch"></label>
                 </div>
                 </form>
