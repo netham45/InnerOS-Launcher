@@ -1,17 +1,29 @@
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
-ARG ARCHIVE_DATE
+ARG LLVM_KEY_FINGERPRINT=6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
 ARG LLVM_VERSION
 
-# The digest, snapshot date, package set, and expected LLVM version are locked
-# in env.lock.json and supplied by ps5/env/run.
-RUN printf 'Server = https://archive.archlinux.org/repos/%s/$repo/os/$arch\nServer = https://umea.archive.pkgbuild.com/repos/%s/$repo/os/$arch\n' "$ARCHIVE_DATE" "$ARCHIVE_DATE" > /etc/pacman.d/mirrorlist \
- && pacman -Syyuu --noconfirm \
- && pacman -S --needed --noconfirm base-devel bc clang llvm lld meson ninja cmake \
-      python pkgconf git curl unzip e2fsprogs fakeroot \
- && test "$(clang -dumpversion)" = "$LLVM_VERSION" \
- && test "$(llvm-config --version)" = "$LLVM_VERSION" \
- && pacman -Scc --noconfirm \
- && rm -rf /var/cache/pacman/pkg/*
+RUN set -eu; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    . /etc/os-release; \
+    test "$VERSION_CODENAME" = resolute; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl gpg; \
+    export GNUPGHOME="$(mktemp -d)"; \
+    curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$GNUPGHOME/llvm.asc"; \
+    fingerprints="$(gpg --batch --with-colons --show-keys "$GNUPGHOME/llvm.asc")"; \
+    test "$(printf '%s\n' "$fingerprints" | awk -F: '$1 == "pub" { primary=1 } primary && $1 == "fpr" { print $10; primary=0 }')" = "$LLVM_KEY_FINGERPRINT"; \
+    gpg --batch --dearmor -o /usr/share/keyrings/apt-llvm.gpg "$GNUPGHOME/llvm.asc"; \
+    rm -rf "$GNUPGHOME"; \
+    printf 'deb [signed-by=/usr/share/keyrings/apt-llvm.gpg] https://apt.llvm.org/%s/ llvm-toolchain-%s-%s main\n' \
+        "$VERSION_CODENAME" "$VERSION_CODENAME" "$LLVM_VERSION" > /etc/apt/sources.list.d/llvm.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends build-essential bc \
+        "clang-$LLVM_VERSION" "llvm-$LLVM_VERSION" "llvm-$LLVM_VERSION-dev" "lld-$LLVM_VERSION" \
+        meson ninja-build cmake python3 pkgconf git unzip e2fsprogs fakeroot; \
+    apt-get clean; \
+    rm -rf /var/lib/apt/lists/*; \
+    dpkg-query -W -f='${binary:Package}\t${Version}\n' > /etc/inneros-launcher-packages.txt
 
-ENV LKLFB_PS5_BUILD_ENV=1 LLVM_CONFIG=/usr/bin/llvm-config
+ENV PATH="/usr/lib/llvm-${LLVM_VERSION}/bin:${PATH}" \
+    LKLFB_PS5_BUILD_ENV=1 LLVM_CONFIG="/usr/lib/llvm-${LLVM_VERSION}/bin/llvm-config"

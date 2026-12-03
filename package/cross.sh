@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Run in the pinned kernel PS5 build container.
+# Run in the launcher PS5 build container.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 : "${PS5_PAYLOAD_SDK:?set PS5_PAYLOAD_SDK to the pinned SDK installation}"
