@@ -3,7 +3,9 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-mkdir -p build
+scratch="$root/build/tmp"
+mkdir -p "$scratch"
+export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch" BUILDAH_TMPDIR="$scratch"
 readarray -t settings < <(python3 - <<'PY'
 from pathlib import Path
 import hashlib, json
@@ -20,9 +22,11 @@ PY
 [[ ${#settings[@]} == 8 ]]
 image=${settings[0]}
 label="org.inneros.launcher.environment"
-[[ $(podman image inspect "$image" --format '{{index .Labels "org.inneros.launcher.environment"}}' 2>/dev/null || true) == "${settings[3]}" ]] ||
-    podman build --network=host --build-arg "BASE_IMAGE=${settings[1]}" \
+if [[ $(podman image inspect "$image" --format '{{index .Labels "org.inneros.launcher.environment"}}' 2>/dev/null || true) != "${settings[3]}" ]]; then
+    install -d -m 1777 "$scratch/image-build"
+    podman build --network=host --volume "$scratch/image-build:/tmp" --build-arg "BASE_IMAGE=${settings[1]}" \
         --build-arg "LLVM_VERSION=${settings[2]}" --label "$label=${settings[3]}" --tag "$image" -f configs/Containerfile configs
+fi
 
 sdk=$(realpath -m "${PS5_PAYLOAD_SDK:-$root/build/sdk}")
 (
@@ -48,7 +52,8 @@ sdk=$(realpath -m "${PS5_PAYLOAD_SDK:-$root/build/sdk}")
 ) 9>build/sdk.lock
 
 exec podman run --rm --network=host --userns=keep-id --user "$(id -u):$(id -g)" \
-    --volume "$root:$root:rw" --volume "$sdk:$sdk:ro" --workdir "$root" \
+    --volume "$root:$root:rw" --volume "$sdk:$sdk:ro" --volume "$scratch:/tmp" --workdir "$root" \
+    --env TMPDIR --env TMP --env TEMP \
     --env "PS5_PAYLOAD_SDK=$sdk" --env "PS5_BUILD_JOBS=${PS5_BUILD_JOBS:-4}" \
     --env INNEROS_KERNEL_TOKEN \
     "$image" "$@"
