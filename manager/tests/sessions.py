@@ -71,7 +71,8 @@ root = Path(__file__).parent.parent
 attempts = root/'loader-attempts'
 with attempts.open('a') as f: f.write(f'{os.getpid()}\\n')
 count = len(attempts.read_text().splitlines())
-status = 71
+mode = (root/'discovery-mode').read_text()
+status = 72 if mode == 'status72' else 71
 if count > 1:
     assert count == 2
     pid = (root/'discover.pid').read_text()
@@ -80,7 +81,7 @@ if count > 1:
         assert not cmdline.read_bytes(), 'loader retried while discover.elf was running'
     except FileNotFoundError:
         pass
-    if (root/'discovery-mode').read_text() == 'success':
+    if mode == 'success':
         assert (root/'core/fw/current.json').is_file()
         status = 0
 with socket.socket() as server:
@@ -94,15 +95,19 @@ from pathlib import Path
 root = Path(__file__).parent.parent
 with (root/'discover.pid').open('x') as f: f.write(str(os.getpid()))
 mode = (root/'discovery-mode').read_text()
+cache = root/'core/fw/current.json'
+def publish(path, data):
+    tmp = path.with_name(path.name + '.tmp.1')
+    tmp.write_text(json.dumps(data))
+    tmp.replace(path)
 if mode == 'timeout':
     signal.pause()
 elif mode != 'stale':
-    entry = (dict(state='discovered', report='reference not verified') if mode == 'unverified' else
-             dict(state='verified', report='reference verified'))
-    cache = root/'core/fw/current.json'
-    tmp = cache.with_suffix('.json.tmp.1')
-    tmp.write_text(json.dumps(entry))
-    tmp.replace(cache)
+    state = dict(unverified='discovered', failed='failed:verify:reference').get(mode,'verified')
+    report = dict(unverified='reference not verified', failed='reference mismatch').get(mode,'reference verified')
+    publish(cache, dict(state=state, report=report))
+    publish(root/'core/fw/last-run.json', dict(schema=1, finished_unix=int(time.time()), pid=os.getpid(),
+            exit=1 if mode == 'failed' else 0, key='00', entry=str(cache), state=state, error=None))
     if mode == 'success': time.sleep(.2)
 '''
 
@@ -308,13 +313,9 @@ def discovery_session(exe, root, mode):
         cache = root/'core/fw'
         cache.mkdir()
         if mode != 'success':
-            old = cache/'old.json'
-            old.write_text('{"state":"verified","report":"older cache"}')
-            os.utime(old,(1,1))
-        abandoned = cache/'abandoned.json.tmp.3'
-        abandoned.write_text('{"state":"verifying","report":"unfinished write"}')
-        future = time.time() + 60
-        os.utime(abandoned,(future,future))
+            # A record from an earlier run must not count as proof for this one.
+            (cache/'last-run.json').write_text(json.dumps(dict(schema=1, finished_unix=1, pid=1, exit=0, key='00',
+                                                               entry=None, state='verified', error=None)))
         post = lambda p: request(LOCAL,port,'/api/'+p,'POST',{},**HEAD)[0]
         status = lambda: json.loads(request(LOCAL,port,'/api/status')[2])
         frontend = root/'run/frontend-loading'
@@ -322,15 +323,21 @@ def discovery_session(exe, root, mode):
         deadline = time.monotonic()+3
         while status()['busy'] and not frontend.exists() and time.monotonic() < deadline: time.sleep(.02)
         record = json.loads((root/'run/boot.json').read_text())
-        count = 2 if mode in ('success','persistent') else 1
+        count = 2 if mode in ('success','persistent','unverified') else 1
         assert record['step'] == count
         attempts = (root/'loader-attempts').read_text().splitlines()
         assert len(attempts) == count and len(set(attempts)) == count
-        assert (root/'discover.pid').exists()
         log = (root/'logs/manager.log').read_text()
+        if mode == 'status72':
+            assert not (root/'discover.pid').exists() and 'Starting discover.elf' not in log
+            assert status()['message'] == 'The loader could not read the PS5 boot identity (status 72). Reboot the PS5 and try again.'
+            assert not frontend.exists() and not status()['busy'] and record['incomplete'], status()
+            assert post('upgrade') == 202 and proc.wait(timeout=2) == 0
+            return
+        assert (root/'discover.pid').exists()
         assert 'Loader reported status 71: no verified firmware table' in log
         assert 'Starting discover.elf to find the firmware table' in log
-        assert ('discover.elf wrote a verified firmware table; retrying the loader' in log) == (count == 2)
+        assert ('discover.elf finished; retrying the loader' in log) == (count == 2)
         assert 'PHASE3_RESULT status=71' in next((root/'logs').glob('loader-*-1.log')).read_text()
         if mode == 'success':
             assert frontend.exists() and status()['phase'] == 'frontend', status()
@@ -346,13 +353,16 @@ def discovery_session(exe, root, mode):
             assert not frontend.exists() and not status()['busy'] and record['incomplete'], status()
             if mode == 'timeout':
                 assert status()['message'] == 'Firmware discovery timed out waiting for discover.elf to exit'
-            elif mode == 'persistent':
+            elif mode in ('persistent','unverified'):
                 assert 'No verified firmware table after discovery (loader status 71)' in status()['message']
-                assert 'Firmware cache current.json: state=verified; summary=reference verified' in log
+                state = 'verified' if mode == 'persistent' else 'discovered'
+                assert f'discover.elf exit=0 state={state}' in log, log
+            elif mode == 'stale':
+                assert status()['message'] == 'discover.elf did not run or did not finish'
+                assert 'discover.elf exit=0 state=verified error=none entry=none' in log
             else:
-                assert status()['message'] == 'discover.elf did not run or did not write a firmware table'
-                assert ('Firmware cache old.json: state=verified; summary=older cache' if mode == 'stale'
-                        else 'Firmware cache current.json: state=discovered; summary=reference not verified') in log
+                assert status()['message'] == 'Firmware discovery failed. See the manager log for details.'
+                assert 'discover.elf exit=1 state=failed:verify:reference' in log and 'report=reference mismatch' in log
             if count == 2:
                 assert 'PHASE3_RESULT status=71' in next((root/'logs').glob('loader-*-2.log')).read_text()
         assert post('upgrade') == 202 and proc.wait(timeout=2) == 0
@@ -384,5 +394,5 @@ if __name__ == '__main__':
         replay(helper,root,'nonzero',b,'52 95' if b[-1].split(b' pid=')[1].startswith(b'95 ') else '52 94')
         replay(helper,root,'silence',a[:1],'Loader silence timeout')
         end_to_end(exe,root)
-        for mode in ('success','persistent','timeout','stale','unverified'):
+        for mode in ('success','persistent','timeout','stale','unverified','failed','status72'):
             discovery_session(exe,root/mode,mode)
