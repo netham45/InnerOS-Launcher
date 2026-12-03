@@ -65,6 +65,47 @@ with socket.socket() as server:
             assert conn.recv(1) == b'K'
             conn.sendall(f'PHASE3_RESULT status=0 pid={os.getpid()} last=terminal\\n'.encode())
 '''
+DISCOVERY_LOADER = '''import os, socket
+from pathlib import Path
+root = Path(__file__).parent.parent
+attempts = root/'loader-attempts'
+with attempts.open('a') as f: f.write(f'{os.getpid()}\\n')
+count = len(attempts.read_text().splitlines())
+status = 71
+if count > 1:
+    assert count == 2
+    pid = (root/'discover.pid').read_text()
+    cmdline = Path(f'/proc/{pid}/cmdline')
+    try:
+        assert not cmdline.read_bytes(), 'loader retried while discover.elf was running'
+    except FileNotFoundError:
+        pass
+    if (root/'discovery-mode').read_text() == 'success':
+        assert (root/'core/fw/current.json').is_file()
+        status = 0
+with socket.socket() as server:
+    server.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+    server.bind(('127.0.0.1',9634)); server.listen(1)
+    with server.accept()[0] as conn:
+        conn.sendall(f'PHASE3_RESULT status={status} pid={os.getpid()} last=terminal\\n'.encode())
+'''
+DISCOVER = '''import json, os, signal, time
+from pathlib import Path
+root = Path(__file__).parent.parent
+with (root/'discover.pid').open('x') as f: f.write(str(os.getpid()))
+mode = (root/'discovery-mode').read_text()
+if mode == 'timeout':
+    signal.pause()
+else:
+    entry = (dict(state='verified', report='reference verified') if mode == 'success' else
+             dict(state='discovered', report='reference not verified'))
+    cache = root/'core/fw/current.json'
+    tmp = cache.with_suffix('.json.tmp.1')
+    tmp.write_text(json.dumps(entry))
+    tmp.replace(cache)
+    if mode == 'success': time.sleep(.2)
+'''
+
 COMPOSITOR = '''import json, os, signal, socket, time
 from pathlib import Path
 s = dict(line.split('=',1) for line in Path(os.environ['PS5WL_SESSION_CONFIG']).read_text().splitlines())
@@ -120,12 +161,26 @@ def connect_pc_while_waiting(root, lan, port, status):
     return relay_connect(lan)
 
 
+def install_fixture(root, ident):
+    dirpath = root/'disks'/ident
+    dirpath.mkdir(); (dirpath/'root.img').write_bytes(b'host-image')
+    (root/f'configs/{ident}.yaml').write_text(json.dumps(dict(schema=1,id=ident,name=ident,
+      distro=dict(profile='debian',release=None,packages=[]),hostname='demo',timezone='Etc/UTC',
+      user=dict(name='inneros',admin=True,ssh_authorized_keys=[]),
+      storage=dict(location='internal',dir=str(dirpath),disk_gib=24),
+      memory=dict(system_ram_gib=5,vram_mib=4096),boot=dict(extra_cmdline='',root_part=0,root_opts=''),
+      network=dict(ssh_forward=True),dashboard=dict(title_id='INOS10000'))))
+    (root/f'state/{ident}.json').write_text('{"state":"complete"}')
+    (root/'core/lkl-core-ps5.blob').write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
+
+
 def end_to_end(exe, root):
     with socket.socket() as s:
         s.bind((LOCAL, 0)); port = s.getsockname()[1]
     (root/'manager.yaml').write_text(json.dumps(dict(config(root,port),swap_gib=1)))
     with (root/'swap.img').open('wb') as f: f.truncate(1 << 30)
     script(root/'bin/loader.elf',LOADER)
+    script(root/'bin/discover.elf', "from pathlib import Path\nPath(__file__).with_suffix('.ran').touch()\n")
     script(root/'native/bin/ps5wl-compositor.elf',COMPOSITOR)
     proc = subprocess.Popen([exe,'--root',str(root)],stderr=subprocess.PIPE)
     try:
@@ -133,16 +188,7 @@ def end_to_end(exe, root):
         lan = lan_addr()
         expect_loopback_only(lan)
         for ident in ('demo','other'):
-            dirpath = root/'disks'/ident
-            dirpath.mkdir(); (dirpath/'root.img').write_bytes(b'host-image')
-            (root/f'configs/{ident}.yaml').write_text(json.dumps(dict(schema=1,id=ident,name=ident,
-              distro=dict(profile='debian',release=None,packages=[]),hostname='demo',timezone='Etc/UTC',
-              user=dict(name='inneros',admin=True,ssh_authorized_keys=[]),
-              storage=dict(location='internal',dir=str(dirpath),disk_gib=24),
-              memory=dict(system_ram_gib=5,vram_mib=4096),boot=dict(extra_cmdline='',root_part=0,root_opts=''),
-              network=dict(ssh_forward=True),dashboard=dict(title_id='INOS10000'))))
-            (root/f'state/{ident}.json').write_text('{"state":"complete"}')
-        (root/'core/lkl-core-ps5.blob').write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
+            install_fixture(root,ident)
         post = lambda p, body={}: request(LOCAL,port,'/api/'+p,'POST',body,**HEAD)[0]
         status = lambda: json.loads(request(LOCAL,port,'/api/status')[2])
         edit = dict(name='demo',system_ram_gib=5,vram_mib=4096,extra_cmdline='')
@@ -216,12 +262,78 @@ def end_to_end(exe, root):
                 assert post(edit_path,dict(edit,venus_profile='0 0 0 0')) == 204
                 assert 'venus_profile' not in json.loads(demo_config.read_text())
                 assert post(edit_path,dict(edit,venus_profile=' 064\t1 00 0 ')) == 204
+        assert not (root/'bin/discover.ran').exists()
         assert post('upgrade') == 202 and proc.wait(timeout=2) == 0
     finally:
         if proc.poll() is None:
             proc.kill(); proc.wait()
         pidfile = root/'loader.pid'
         if pidfile.exists(): os.kill(int(pidfile.read_text()),signal.SIGTERM)
+
+
+def discovery_session(exe, root, mode):
+    root.mkdir()
+    with socket.socket() as s:
+        s.bind((LOCAL, 0)); port = s.getsockname()[1]
+    (root/'manager.yaml').write_text(json.dumps(config(root,port)))
+    (root/'discovery-mode').write_text(mode)
+    script(root/'bin/loader.elf',DISCOVERY_LOADER)
+    script(root/'bin/discover.elf',DISCOVER)
+    script(root/'native/bin/ps5wl-compositor.elf',COMPOSITOR)
+    proc = subprocess.Popen([exe,'--root',str(root)],stderr=subprocess.PIPE)
+    try:
+        wait_port(port,proc)
+        install_fixture(root,'demo')
+        cache = root/'core/fw'
+        cache.mkdir()
+        old = cache/'old.json'
+        old.write_text('{"state":"failed:discovery","report":"older cache"}')
+        os.utime(old,(1,1))
+        abandoned = cache/'abandoned.json.tmp.3'
+        abandoned.write_text('{"state":"verifying","report":"unfinished write"}')
+        future = time.time() + 60
+        os.utime(abandoned,(future,future))
+        post = lambda p: request(LOCAL,port,'/api/'+p,'POST',{},**HEAD)[0]
+        status = lambda: json.loads(request(LOCAL,port,'/api/status')[2])
+        frontend = root/'run/frontend-loading'
+        assert post('run/demo') == 202
+        deadline = time.monotonic()+3
+        while status()['busy'] and not frontend.exists() and time.monotonic() < deadline: time.sleep(.02)
+        record = json.loads((root/'run/boot.json').read_text())
+        count = 1 if mode == 'timeout' else 2
+        assert record['step'] == count
+        attempts = (root/'loader-attempts').read_text().splitlines()
+        assert len(attempts) == count and len(set(attempts)) == count
+        assert (root/'discover.pid').exists()
+        log = (root/'logs/manager.log').read_text()
+        assert 'Loader reported status 71: no verified firmware table' in log
+        assert 'Starting discover.elf to find the firmware table' in log
+        assert ('discover.elf exited; retrying the loader' in log) == (mode != 'timeout')
+        assert 'PHASE3_RESULT status=71' in next((root/'logs').glob('loader-*-1.log')).read_text()
+        if mode == 'success':
+            assert frontend.exists() and status()['phase'] == 'frontend', status()
+            assert not record['incomplete'] and record['loader_pid'] == int(attempts[1])
+            assert 'PHASE3_RESULT status=0' in next((root/'logs').glob('loader-*-2.log')).read_text()
+            (root/'run/ready').touch()
+            while status()['phase'] != 'ready' and time.monotonic() < deadline: time.sleep(.02)
+            assert status()['phase'] == 'ready', status()
+            assert post('shutdown') == 202
+            while status()['busy'] and time.monotonic() < deadline: time.sleep(.02)
+            assert status()['message'] == 'Last session shut down', status()
+        else:
+            assert not frontend.exists() and not status()['busy'] and record['incomplete'], status()
+            if mode == 'timeout':
+                assert status()['message'] == 'Firmware discovery timed out waiting for discover.elf to exit'
+            else:
+                assert 'No verified firmware table after discovery (loader status 71)' in status()['message']
+                assert 'Firmware cache current.json: state=discovered; summary=reference not verified' in log
+                assert 'PHASE3_RESULT status=71' in next((root/'logs').glob('loader-*-2.log')).read_text()
+        assert post('upgrade') == 202 and proc.wait(timeout=2) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill(); proc.wait()
+        pidfile = root/'discover.pid'
+        if mode == 'timeout' and pidfile.exists(): os.kill(int(pidfile.read_text()),signal.SIGTERM)
 
 
 if __name__ == '__main__':
@@ -245,3 +357,5 @@ if __name__ == '__main__':
         replay(helper,root,'nonzero',b,'52 95' if b[-1].split(b' pid=')[1].startswith(b'95 ') else '52 94')
         replay(helper,root,'silence',a[:1],'Loader silence timeout')
         end_to_end(exe,root)
+        for mode in ('success','persistent','timeout'):
+            discovery_session(exe,root/mode,mode)

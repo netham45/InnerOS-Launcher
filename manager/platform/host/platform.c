@@ -4,9 +4,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+extern char **environ;
 
 int platform_init(Manager *m, bool first)
 {
@@ -30,9 +33,10 @@ int platform_boot_id(char id[32])
 int platform_processes(Manager *m, Processes *p)
 {
     *p = (Processes){0};
-    char loader[PATH_MAX], compositor[PATH_MAX];
+    char loader[PATH_MAX], compositor[PATH_MAX], discover[PATH_MAX];
     path_make(loader,m->root,"bin/loader.elf");
     path_make(compositor,m->root,"native/bin/ps5wl-compositor.elf");
+    path_make(discover,m->root,"bin/discover.elf");
     DIR *proc = opendir("/proc");
     if (!proc) return -1;
     for (struct dirent *d; (d = readdir(proc));) {
@@ -51,16 +55,20 @@ int platform_processes(Manager *m, Processes *p)
         bool c = !strcmp(b,compositor) || (second < b+len && !strcmp(second,compositor));
         if (l) { p->loader = (pid_t)atoi(d->d_name); ++p->loaders; }
         if (c) { p->compositor = (pid_t)atoi(d->d_name); ++p->compositors; }
+        if (!strcmp(b,discover) || (second < b+len && !strcmp(second,discover))) ++p->discoverers;
     }
     closedir(proc);
     return 0;
 }
 
-int platform_load(const char *path)
+int platform_load(const char *path, bool confirm_spawn)
 {
-    pid_t p = fork();
-    if (!p) { execl(path,path,(char *)NULL); _exit(127); }
-    return p < 0 ? -1 : 0;
+    (void)confirm_spawn; /* posix_spawn does not return before exec on Linux. */
+    pid_t p;
+    char *argv[] = {(char *)path,NULL};
+    int rc = posix_spawn(&p,path,NULL,NULL,argv,environ);
+    if (rc) { errno = rc; return -1; }
+    return 0;
 }
 pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
 {

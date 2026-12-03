@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "root.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -253,6 +254,82 @@ void pc_collector_serve(Manager *m)
     if (!pthread_create(&thread,NULL,pc_collector_thread,m)) pthread_detach(thread);
 }
 
+enum { LOADER_FW_TABLE_MISSING = 71 };
+
+#ifndef FW_DISCOVERY_TIMEOUT_MS
+#define FW_DISCOVERY_TIMEOUT_MS 120000
+#endif
+
+static int timespec_cmp(struct timespec a, struct timespec b)
+{
+    if (a.tv_sec != b.tv_sec) return a.tv_sec > b.tv_sec ? 1 : -1;
+    return (a.tv_nsec > b.tv_nsec) - (a.tv_nsec < b.tv_nsec);
+}
+
+static void log_firmware_cache(Manager *m, struct timespec started)
+{
+    char path[PATH_MAX], name[NAME_MAX+1] = "", msg[1025];
+    struct timespec newest = {0};
+    DIR *dir = path_make(path,m->root,"core/fw") ? NULL : opendir(path);
+    if (dir) {
+        for (struct dirent *e; (e = readdir(dir));) {
+            size_t n = strlen(e->d_name);
+            struct stat st;
+            if (n <= 5 || strcmp(e->d_name+n-5,".json") ||
+                fstatat(dirfd(dir),e->d_name,&st,AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode)) continue;
+            if (!*name || timespec_cmp(st.st_mtim,newest) > 0) {
+                newest = st.st_mtim;
+                memcpy(name,e->d_name,n+1);
+            }
+        }
+        closedir(dir);
+    }
+    if (!*name) {
+        log_line(m->ring,"manager","error","Firmware discovery left no cache entry in core/fw");
+        return;
+    }
+    if (timespec_cmp(newest,started) < 0)
+        log_line(m->ring,"manager","error","Firmware discovery did not update the newest cache entry");
+    size_t size;
+    char *data = path_make(path,m->root,"core/fw/%s",name) ? NULL : read_small(path,32u*1024u*1024u,&size);
+    json_object *entry = data ? strict_json(data,size) : NULL;
+    free(data);
+    const char *state = string_field(entry,"state"), *report = string_field(entry,"report");
+    snprintf(msg,sizeof(msg),"Firmware cache %s: state=%.80s; summary=%.600s",name,
+             state ? state : "unavailable",report && *report ? report : "unavailable");
+    log_line(m->ring,"manager","error",msg);
+    json_object_put(entry);
+}
+
+static int discover_firmware(Manager *m, char error[IO_ERROR])
+{
+    const char *probe_error = "Could not check whether discover.elf is running";
+    uint64_t until = mono_ms()+FW_DISCOVERY_TIMEOUT_MS;
+    Processes p;
+    if (platform_processes(m,&p)) { snprintf(error,IO_ERROR,"%s",probe_error); return -1; }
+    if (p.discoverers) {
+        log_line(m->ring,"manager","info","Waiting for the already running discover.elf");
+    } else {
+        char elf[PATH_MAX];
+        if (path_make(elf,m->root,"bin/discover.elf") || !image(elf,false)) {
+            snprintf(error,IO_ERROR,"Firmware discovery payload is missing or invalid. Reinstall the InnerOS bundle.");
+            return -1;
+        }
+        log_line(m->ring,"manager","info","Starting discover.elf to find the firmware table");
+        if (platform_load(elf,true)) { snprintf(error,IO_ERROR,"Could not start discover.elf: %s",strerror(errno)); return -1; }
+    }
+    for (;;) {
+        if (platform_processes(m,&p)) { snprintf(error,IO_ERROR,"%s",probe_error); return -1; }
+        if (!p.discoverers) return 0;
+        uint64_t now = mono_ms();
+        if (now >= until) {
+            snprintf(error,IO_ERROR,"Firmware discovery timed out waiting for discover.elf to exit");
+            return -1;
+        }
+        poll(NULL,0,until-now < 100 ? (int)(until-now) : 100);
+    }
+}
+
 static int loader_step_owned(Manager *m, bool want_pc, int *pc, char error[IO_ERROR])
 {
     char path[PATH_MAX], blob[PATH_MAX], request[PATH_MAX], elf[PATH_MAX], log[PATH_MAX];
@@ -265,21 +342,38 @@ static int loader_step_owned(Manager *m, bool want_pc, int *pc, char error[IO_ER
     if (boot_read(path,&b)) log_line(m->ring,"manager","error","Could not read run/boot.json; continuing");
     if (platform_processes(m,&p)) log_line(m->ring,"manager","error","Could not list processes; starting a loader");
     int decision = step_decision(b.incomplete,b.pid,p);
-    if (loader_request(blob,request) || (decision && !image(elf,false))) {
-        snprintf(error,IO_ERROR,"Core or loader asset missing or invalid: %s",strerror(errno)); return -1;
+    if (loader_request(blob,request)) {
+        snprintf(error,IO_ERROR,"Core asset missing or invalid: %s",strerror(errno)); return -1;
     }
-    b.incomplete = true; ++b.step;
-    if (boot_write(path,&b)) log_line(m->ring,"manager","error","Could not write run/boot.json; continuing");
-    if (decision && platform_load(elf)) {
-        snprintf(error,IO_ERROR,"Could not start the loader"); return -1;
+    struct timespec discovery_started = {0};
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        if (decision && !image(elf,false)) {
+            snprintf(error,IO_ERROR,"Loader asset missing or invalid"); return -1;
+        }
+        b.incomplete = true; ++b.step;
+        if (boot_write(path,&b)) log_line(m->ring,"manager","error","Could not write run/boot.json; continuing");
+        if (decision && platform_load(elf,false)) {
+            snprintf(error,IO_ERROR,"Could not start the loader"); return -1;
+        }
+        path_make(log,m->root,"logs/loader-%s-%u.log",b.id,b.step);
+        AckResult ack;
+        if (loader_collect(m->ring,LOADER_PORT,pc,want_pc && *pc < 0,log,120000,120000,&ack,error)) return -1;
+        if (ack.status != LOADER_FW_TABLE_MISSING) {
+            if (ack.status) { snprintf(error,IO_ERROR,"Loader step %u returned status %d",b.step,ack.status); return -1; }
+            b.pid = ack.pid; b.incomplete = false;
+            if (boot_write(path,&b)) log_line(m->ring,"manager","error","Could not write run/boot.json; continuing");
+            return 0;
+        }
+        if (attempt) break;
+        log_line(m->ring,"manager","info","Loader reported status 71: no verified firmware table");
+        clock_gettime(CLOCK_REALTIME,&discovery_started);
+        if (discover_firmware(m,error)) return -1;
+        log_line(m->ring,"manager","info","discover.elf exited; retrying the loader");
+        decision = 1; /* The loader exits after reporting status 71. */
     }
-    path_make(log,m->root,"logs/loader-%s-%u.log",b.id,b.step);
-    AckResult ack;
-    if (loader_collect(m->ring,LOADER_PORT,pc,want_pc && *pc < 0,log,120000,120000,&ack,error)) return -1;
-    if (ack.status) { snprintf(error,IO_ERROR,"Loader step %u returned status %d",b.step,ack.status); return -1; }
-    b.pid = ack.pid; b.incomplete = false;
-    if (boot_write(path,&b)) log_line(m->ring,"manager","error","Could not write run/boot.json; continuing");
-    return 0;
+    log_firmware_cache(m,discovery_started);
+    snprintf(error,IO_ERROR,"No verified firmware table after discovery (loader status 71). See the manager log for details.");
+    return -1;
 }
 
 /* "Wait for the PC log collector": while no loader step runs, the manager
