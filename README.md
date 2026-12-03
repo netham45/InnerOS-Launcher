@@ -52,7 +52,7 @@ bash package/build.sh --tag v0.1.0
 
 Output is written under `build/package/`, including `inneros-launcher.elf` and `bundle-contents.json`. On a version tag, [GitHub Actions](.github/workflows/release.yml) runs the same packaging process and publishes the release.
 
-The bundle contains the kernel core, its production module loader, the compositor and runtime libraries, the Linux provisioner, and the manager. The runtime files are installed under `/data/inneros` on the PS5.
+The bundle contains the kernel core, its production module loader and firmware discovery payload, the compositor and runtime libraries, the Linux provisioner, and the manager. The runtime files are installed under `/data/inneros` on the PS5.
 
 ### Run tests
 
@@ -68,6 +68,8 @@ Some tests use paths configured by `KERNEL` or `IMAGES` in the Makefile. See [`m
 ### Session startup
 
 When an installation is launched, the manager prepares the session configuration, starts or reuses the production loader, initializes the Linux core, and launches the frontend compositor with the selected root filesystem and memory settings. Session shutdown returns control to GameOS and releases the foreground environment.
+
+If the PS5 loader reports that it has no verified table for the running firmware (status 71), the manager runs `discover.elf`, waits up to two minutes for it to exit, and retries the loader once. Normal boots skip discovery. If the firmware table is still unavailable, check `logs/manager.log` for the state and summary from the newest `/data/inneros/core/fw/*.json` entry.
 
 On PS5, the foreground profile is used to launch InnerOS. If the console has no valid foreground profile, the launcher uses the only signed-in profile if there is exactly one. If the manager asks you to select a PS5 profile, select one in GameOS and retry the launch.
 

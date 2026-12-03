@@ -23,7 +23,7 @@ FILE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}', re.ASCII)
 REPO = re.compile(r'[A-Za-z0-9][-A-Za-z0-9]*/[A-Za-z0-9][-A-Za-z0-9_.]*', re.ASCII)
 ASSETS = {
     'core': ('core.manifest.json', {'lkl-core-ps5.blob': 'core/lkl-core-ps5.blob'}),
-    'loader': ('loader.manifest.json', {'loader.elf': 'bin/loader.elf'}),
+    'loader': ('loader.manifest.json', {'loader.elf': 'bin/loader.elf', 'discover.elf': 'bin/discover.elf'}),
     'frontend': ('frontend.manifest.json', {
         'ps5wl-compositor.elf': 'native/bin/ps5wl-compositor.elf',
         **{name: 'native/lib/' + name for name in ('libvulkan.so.1', 'libEGL.so.1', 'libGL.so.1', 'libgallium-26.2.0.so')},
