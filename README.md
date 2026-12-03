@@ -38,6 +38,12 @@ The manager serves its local web interface on port **9640** by default. The host
 
 The release bundle uses exact component versions from [`deps/pins.json`](deps/pins.json). The packaging script downloads and verifies the corresponding release artifacts, builds the manager, and creates the installable launcher ELF.
 
+Packaging runs in a rootless Podman image based on Ubuntu 26.04 LTS. The
+image installs packages from the standard Ubuntu mirrors and LLVM 23 from
+the signed apt.llvm.org repository. The base digest is in
+[`configs/env.lock.json`](configs/env.lock.json); the image records the
+installed package versions in `/etc/inneros-launcher-packages.txt`.
+
 The launcher, embedded manager and close helper, and their PS5 C dependencies are built with `-O2 -DNDEBUG` and no `-g`. Host test builds keep debug information and assertions enabled by default.
 
 ```sh
