@@ -108,6 +108,16 @@ The boolean `failed_unit_diag` is stored in `manager.yaml` and returned by
 `GET /api/settings`. Include it with `bind` and `wait_for_pc_collector` in
 `POST /api/settings` to change it; omitting it leaves the setting unchanged.
 
+## Venus linear presentation
+
+**Settings → Venus linear presentation (DRI3, experimental, next runs)** is off
+by default. Enable it for a DRI3 test to pass `PS5WL_VENUS_LINEAR=1` to the
+foreground compositor on subsequent launches. Turn it off after testing.
+
+The boolean `venus_linear` is stored in `manager.yaml` and returned by
+`GET /api/settings`. Include it with `bind` and `wait_for_pc_collector` in
+`POST /api/settings` to change it; omitting it leaves the setting unchanged.
+
 ## Guest network services
 
 TCP and UDP services bind the same ports on the PS5 as they request in Linux.

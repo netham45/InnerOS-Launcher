@@ -31,6 +31,7 @@ assert s['cmdline.extra']=='inneros.config_raw=/dev/vdb inneros.result_raw=/dev/
 assert os.environ['PS5WL_CPUS'] == 'all'
 assert os.environ['PS5WL_MESA_CACHE_NAME'] == 'installer-cold'
 assert os.environ['PS5WL_FAILED_UNIT_DIAG'] == '1'
+assert os.environ['PS5WL_VENUS_LINEAR'] == '1'
 header, raw = Path(s['disk.1'][:-3]).read_bytes().split(b'\\n',1)
 raw = raw[:int(header.rsplit(b' ',1)[1])]
 profile = json.loads(raw)['profile']
@@ -320,7 +321,7 @@ def check_striped_storage(exe, session_helper, images):
         root = Path(tmp)
         with socket.socket() as s: s.bind((LOCAL,0)); port=s.getsockname()[1]
         (root/'manager.yaml').write_text(json.dumps(dict(config(root,port),swap_gib=1,cpus='all',
-            mesa_cache='installer-cold',failed_unit_diag=True)))
+            mesa_cache='installer-cold',failed_unit_diag=True,venus_linear=True)))
         features = root/'component-features.json'
         supported = ['disk_stripe_v1']
         features.write_text(json.dumps(dict(core=supported,frontend=[])))
@@ -457,7 +458,8 @@ def main(exe, helper, images, session_helper):
     with tempfile.TemporaryDirectory(prefix='inos-') as tmp:
         root = Path(tmp)
         with socket.socket() as s: s.bind((LOCAL,0)); port=s.getsockname()[1]
-        (root/'manager.yaml').write_text(json.dumps(dict(config(root,port),cpus='all',mesa_cache='installer-cold',failed_unit_diag=True)))
+        (root/'manager.yaml').write_text(json.dumps(dict(config(root,port),cpus='all',mesa_cache='installer-cold',
+            failed_unit_diag=True,venus_linear=True)))
         script(root/'bin/loader.elf',LOADER); script(root/'native/bin/ps5wl-compositor.elf',INSTALLER)
         proc = subprocess.Popen([exe,'--root',tmp],stderr=subprocess.PIPE)
         try:
