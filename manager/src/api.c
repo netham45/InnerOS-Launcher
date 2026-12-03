@@ -42,7 +42,7 @@ static void settings(Manager *m, Http *r, const char *action)
         char error[IO_ERROR];
         json_object *o = yaml_parse(path,error);
         if (o) {
-            json_object_object_add(o,"swap_gib",json_object_new_int(m->cfg.swap_gib));
+            json_object_object_add(o,"swap_gib",json_object_new_int64(m->cfg.swap_gib));
             json_object_object_add(o,"cpus",json_object_new_string(m->cfg.all_cpus ? "all" : "game"));
             json_object_object_add(o,"mesa_cache",json_object_new_string(m->cfg.mesa_cache));
             json_object_object_add(o,"failed_unit_diag",json_object_new_boolean(m->cfg.failed_unit_diag));
@@ -91,7 +91,7 @@ static void settings(Manager *m, Http *r, const char *action)
         json_object_put(o);
         if (!valid) { api_error(r,400,"Enter a non-negative whole number of GiB for swap"); return; }
         char error[IO_ERROR];
-        if (swap_resize(m,path,(unsigned)gib,error)) api_error(r,409,error);
+        if (swap_resize(m,path,(uint64_t)gib,error)) api_error(r,409,error);
         else http_send(r,204,"application/json",NULL,0,NULL);
         return;
     }
@@ -174,7 +174,8 @@ void api_dispatch(Manager *m, Http *r)
         pthread_mutex_lock(&m->lock);
         json_object *o = json_object_new_object();
         json_object_object_add(o,"busy",json_object_new_boolean(m->busy));
-        json_object_object_add(o,"swap_gib",json_object_new_int(m->cfg.swap_gib));
+        json_object_object_add(o,"swap_gib",json_object_new_int64(m->cfg.swap_gib));
+        json_object_object_add(o,"stripe_ok",json_object_new_boolean(m->stripe_ok));
         json_object_object_add(o,"active",json_object_new_string(m->active));
         json_object_object_add(o,"pid",json_object_new_int(m->compositor));
         static const char *const phases[] = {"idle","collector","linux","frontend","ready"};

@@ -116,10 +116,32 @@ static void pc_relay(const char *root)
     ring_destroy(m.ring);
 }
 
+static void print_recipe(const char *root, const char *config, bool capable, const char *gib, bool install)
+{
+    Manager m = {0};
+    strcpy(m.root,root);
+    m.stripe_ok = capable;
+    m.cfg.swap_gib = strtoumax(gib,NULL,10);
+    Launch launch = {0};
+    char error[IO_ERROR];
+    json_object *c = json_file(config), *state = json_object_new_object();
+    assert(c && state);
+    json_object_object_add(state,"state",json_object_new_string(install ? "pending" : "complete"));
+    int rc = session_recipe(&m,c,state,install,&launch,error);
+    json_object_put(c);
+    json_object_put(state);
+    if (!rc) fputs(launch.recipe,stdout);
+    else puts(error);
+}
+
 int main(int argc, char **argv)
 {
     signal(SIGPIPE,SIG_IGN);
     if (argc == 3 && !strcmp(argv[1],"pc-relay")) { pc_relay(argv[2]); return 0; }
+    if (argc == 7 && !strcmp(argv[1],"recipe")) {
+        print_recipe(argv[2],argv[3],!strcmp(argv[4],"true"),argv[5],!strcmp(argv[6],"install"));
+        return 0;
+    }
     if (argc == 1) {
         const struct {bool incomplete; pid_t recorded; Processes p; int expected;} table[] = {
             {false,0,{0},1}, {false,4,{.loader=4,.loaders=1},0},

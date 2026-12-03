@@ -13,7 +13,20 @@ bool ostree_boot(json_object *boot);
 int ostree_recipe(json_object *boot, char *text, size_t size, char cmdline[256]);
 int image_allocate(const char *path, uint64_t len, Manager *reserve);
 int swap_migrate(Manager *m, const char *settings);
-int swap_resize(Manager *m, const char *settings, unsigned gib, char error[IO_ERROR]);
+int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ERROR]);
+int swap_stripes(const char *dir, uint64_t gib, uint64_t *stripe);
+typedef struct { size_t count, extra; uint64_t base, unit; } StripeGeometry;
+int stripe_geometry(uint64_t bytes, uint64_t unit, StripeGeometry *g);
+static inline uint64_t stripe_part_size(const StripeGeometry *g, size_t part)
+{
+    return g->base + (part < g->extra ? g->unit : 0);
+}
+int stripe_fds(size_t count);
+int stripe_recipe_set(char *text, size_t capacity, const char *dir, const char *name, uint64_t bytes, uint64_t unit);
+int stripe_validate(const char *dir, const char *prefix, const StripeGeometry *g, bool manifest);
+json_object *stripe_layout(uint64_t bytes, uint64_t stripe);
+int stripe_read_layout(json_object *layout, uint64_t *bytes, uint64_t *stripe);
+int stripe_remove(const char *dir);
 uint64_t available(const char *path);
 int remove_images(const char *path);
 int commit_install(Manager *m, const char *id, const char *stage, json_object *cfg, json_object *state);

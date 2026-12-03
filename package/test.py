@@ -34,7 +34,10 @@ def configure(root):
             files.append(dict(name=name,size=len(data)))
             expected.append(dict(name=name,path=dest,size=len(data),repo=repo,tag=tag,commit='a'*40))
         files.append(dict(name='SHA256SUMS',size=123))  # informational, never embedded or fetched
-        (src/manifest).write_text(json.dumps(dict(repo=repo,commit='a'*40,files=files,build_inputs={})))
+        contents = dict(repo=repo,commit='a'*40,files=files,build_inputs={})
+        if key == 'core':
+            contents['features'] = ['disk_stripe_v1']
+        (src/manifest).write_text(json.dumps(contents))
     return pins,release,expected
 
 
@@ -43,6 +46,9 @@ def run_fixtures(root):
     out=root/'output'
     cmd=['bash','package/build.sh','--dry-run','--pins',str(pins),'--fixture-dir',str(releases),'--out',str(out)]
     subprocess.run(cmd,cwd=ROOT,check=True,timeout=3)
+    feature_data = (out/'downloads/component-features.json').read_bytes()
+    assert json.loads(feature_data) == {'core':['disk_stripe_v1'], 'frontend':[]}
+    expected.append(dict(name='component-features.json',path='component-features.json',size=len(feature_data)))
     assert json.loads((out/'bundle-contents.json').read_text())=={'resources':expected}
     src=(out/'resources.c').read_text()
     assert src.count('.incbin')==len(expected) and 'SHA256SUMS' not in src

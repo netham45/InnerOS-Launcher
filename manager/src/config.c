@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "inneros.h"
+#include "root.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <inttypes.h>
@@ -236,7 +236,7 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
     json_object *d = field(o, "distro"), *u = field(o, "user"), *st = field(o, "storage"), *mem = field(o, "memory"),
                 *b = field(o, "boot"), *net = field(o, "network"), *dash = field(o, "dashboard");
     if (!allowed(d, "profile release packages", error, "distro") || !allowed(u, "name admin ssh_authorized_keys", error, "user") ||
-        !allowed(st, "location dir disk_gib", error, "storage") || !allowed(mem, "system_ram_gib vram_mib", error, "memory") ||
+        !allowed(st, "location dir disk_gib " IO_ROOT_SETS, error, "storage") || !allowed(mem, "system_ram_gib vram_mib", error, "memory") ||
         !allowed(b, "extra_cmdline root_part root_opts", error, "boot") ||
         !allowed(dash, "title_id", error, "dashboard")) return -1;
     const char *profile = string_field(d, "profile");
@@ -259,6 +259,9 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
     s = string_field(st,"dir");
     CHECK("storage.dir", s && !path_make(dir,root,"disks/%s",id) && !strcmp(s,dir));
     CHECK("storage.disk_gib", range(st,"disk_gib",1,INT64_MAX / IO_GIB));
+    json_object *sets;
+    CHECK("storage." IO_ROOT_SETS, !json_object_object_get_ex(st,IO_ROOT_SETS,&sets) ||
+        root_sets_valid(sets,json_object_get_int64(field(st,"disk_gib"))));
     CHECK("memory", range(mem,"system_ram_gib",1,10) && range(mem,"vram_mib",256,8192) &&
         memory_valid(json_object_get_int64(field(mem,"system_ram_gib")),json_object_get_int64(field(mem,"vram_mib"))));
     CHECK("boot.extra_cmdline", safe_text(string_field(b,"extra_cmdline"),674,true));
@@ -362,7 +365,7 @@ int settings_save(const char *path, const Settings *c)
     json_object_object_add(o,"logs",l); json_object_object_add(o,"sockets",p); json_object_object_add(o,"dns",d);
     ADD(o,"autoload_offered",boolean,c->autoload_offered);
     ADD(o,"failed_unit_diag",boolean,c->failed_unit_diag);
-    ADD(o,"swap_gib",int,c->swap_gib);
+    ADD(o,"swap_gib",int64,c->swap_gib);
     ADD(o,"cpus",string,c->all_cpus ? "all" : "game");
     ADD(o,"mesa_cache",string,c->mesa_cache);
 #undef ADD
@@ -399,7 +402,7 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     CHECK("autoload_offered",json_object_is_type(field(o,"autoload_offered"),json_type_boolean));
     json_object *legacy;
     CHECK("swap_gib",!json_object_object_get_ex(o,"swap_gib",&legacy) || range(o,"swap_gib",0,IO_MAX_SWAP_GIB));
-    c->swap_gib = json_object_get_int(field(o,"swap_gib"));
+    c->swap_gib = json_object_get_int64(field(o,"swap_gib"));
     bool has_cpus = json_object_object_get_ex(o,"cpus",&legacy);
     const char *cpus = string_field(o,"cpus");
     bool all_cpus = cpus && !strcmp(cpus,"all");

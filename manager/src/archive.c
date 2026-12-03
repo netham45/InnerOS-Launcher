@@ -1,13 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "installs.h"
+#include "root.h"
 #include <archive.h>
 #include <archive_entry.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -17,14 +15,15 @@
 
 typedef struct { uint64_t at, size; } Extent;
 typedef struct {
-    int fd;
+    RootDisk *disk;
     uint64_t size, data;
     Extent *ext;
     size_t count, capacity;
 } Sparse;
 
-static int extent(Sparse *s, uint64_t at, uint64_t size)
+static int extent(void *ctx, uint64_t at, uint64_t size)
 {
+    Sparse *s = ctx;
     if (s->count && s->ext[s->count-1].at+s->ext[s->count-1].size == at) {
         s->ext[s->count-1].size += size;
     } else {
@@ -41,50 +40,6 @@ static int extent(Sparse *s, uint64_t at, uint64_t size)
     return 0;
 }
 
-static int scan_sparse(Sparse *s, unsigned char *b)
-{
-#if defined(SEEK_DATA) && defined(SEEK_HOLE)
-    for (uint64_t at=0;at<s->size;) {
-        off_t data = lseek(s->fd,(off_t)at,SEEK_DATA);
-        if (data < 0) {
-            if (errno == ENXIO) return 0;
-            if (errno == EINVAL || errno == ENOTSUP || errno == ENOSYS) break;
-            return -1;
-        }
-        off_t hole = lseek(s->fd,data,SEEK_HOLE);
-        if (hole < 0 && (errno == EINVAL || errno == ENOTSUP || errno == ENOSYS)) break;
-        if (hole <= data || (uint64_t)data < at || (uint64_t)hole > s->size) { errno = EIO; return -1; }
-        if (extent(s,(uint64_t)data,(uint64_t)(hole-data))) return -1;
-        at = (uint64_t)hole;
-        if (at == s->size) return 0;
-    }
-    s->data = 0; s->count = 0;
-#endif
-    if (lseek(s->fd,0,SEEK_SET) < 0) return -1;
-    const unsigned char zero[4096] = {0};
-    for (uint64_t at=0;at<s->size;) {
-        size_t n = s->size-at>BLOCK ? BLOCK : (size_t)(s->size-at);
-        if (fd_read(s->fd,b,n)) return -1;
-        for (size_t j=0;j<n;) {
-            size_t size = n-j > sizeof(zero) ? sizeof(zero) : n-j;
-            if (memcmp(b+j,zero,size) && extent(s,at+j,size)) return -1;
-            j += size;
-        }
-        at += n;
-    }
-    return 0;
-}
-
-static int sparse_open(Sparse *s, const char *dir, const char *name, uint64_t size, unsigned char *buf)
-{
-    char path[PATH_MAX]; path_make(path,dir,"%s",name);
-    s->fd = open(path,O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (s->fd < 0) return -1;
-    struct stat st;
-    if (fstat(s->fd,&st) || !S_ISREG(st.st_mode) || st.st_size < 0 || (uint64_t)st.st_size != size) { errno = EINVAL; return -1; }
-    s->size = size;
-    return scan_sparse(s,buf);
-}
 
 static int gz(gzFile f, const void *p, size_t size)
 {
@@ -163,11 +118,11 @@ static int tar_sparse(gzFile f, const char *name, Sparse *s, unsigned char *buf)
     n = (size_t)snprintf(line,sizeof(line),"%" PRIu64 "\n0\n",s->size);
     if (gz(f,line,n) || padding(f,map)) return -1;
     for (size_t i=0;i<s->count;++i) {
-        if (lseek(s->fd,(off_t)s->ext[i].at,SEEK_SET)<0) return -1;
+        uint64_t at = s->ext[i].at;
         for (uint64_t left=s->ext[i].size;left;) {
             size_t bytes = left>BLOCK ? BLOCK : (size_t)left;
-            if (fd_read(s->fd,buf,bytes) || gz(f,buf,bytes)) return -1;
-            left -= bytes;
+            if (root_read(s->disk,at,buf,bytes) || gz(f,buf,bytes)) return -1;
+            at += bytes; left -= bytes;
         }
     }
     return padding(f,wire);
@@ -178,7 +133,7 @@ int export_install(Manager *m, Http *r, const char *id, char error[IO_ERROR])
     char path[PATH_MAX], extra[144];
     path_make(path,m->root,"configs/%s.yaml",id);
     json_object *cfg = install_yaml(path,m->root,id,error), *state = NULL, *clean = NULL;
-    Sparse disk = {.fd=-1};
+    Sparse disk = {0};
     unsigned char *buf = NULL;
     int rc = 1;
     if (!cfg) goto done;
@@ -187,11 +142,13 @@ int export_install(Manager *m, Http *r, const char *id, char error[IO_ERROR])
     if (!status || strcmp(status,"complete")) { snprintf(error,IO_ERROR,"Only completed installations can be exported"); goto done; }
     json_object *st = field(cfg,"storage");
     const char *dir = string_field(st,"dir");
-    uint64_t disk_size = json_object_get_int64(field(st,"disk_gib"))*IO_GIB;
+    disk.size = json_object_get_int64(field(st,"disk_gib"))*IO_GIB;
     buf = malloc(BLOCK);
-    if (!buf || sparse_open(&disk,dir,"root.img",disk_size,buf)) {
+    if (!buf || !(disk.disk = root_open(dir,field(st,IO_ROOT_SETS),disk.size,false)) ||
+        root_scan(disk.disk,buf,BLOCK,extent,&disk)) {
         snprintf(error,IO_ERROR,"Could not map root image: %s",strerror(errno)); goto done;
     }
+    json_object_object_del(st,IO_ROOT_SETS);
     clean = json_object_new_object();
     json_object_object_add(clean,"state",json_object_new_string("complete"));
     if (field(state,"boot")) json_object_object_add(clean,"boot",json_object_get(field(state,"boot")));
@@ -207,12 +164,12 @@ int export_install(Manager *m, Http *r, const char *id, char error[IO_ERROR])
         const char *s = json_object_to_json_string_ext(clean,JSON_C_TO_STRING_PLAIN|JSON_C_TO_STRING_NOSLASHESCAPE);
         static const unsigned char eof[1024];
         if (!tar_data(g,"config.yaml",c,strlen(c),'0') && !tar_data(g,"state.json",s,strlen(s),'0') &&
-            !tar_sparse(g,"root.img",&disk,buf) && !gz(g,eof,sizeof(eof))) rc = 0;
+            !tar_sparse(g,IO_ROOT_IMAGE,&disk,buf) && !gz(g,eof,sizeof(eof))) rc = 0;
     }
     if (gzclose(g) != Z_OK) rc = -1;
     if (rc) log_line(m->ring,"manager","warn","Export stream interrupted");
 done:
-    if (disk.fd >= 0) close(disk.fd);
+    root_close(disk.disk);
     free(disk.ext); free(buf);
     json_object_put(cfg); json_object_put(state); json_object_put(clean);
     return rc;
@@ -261,12 +218,11 @@ static json_object *read_metadata(struct archive *a, uint64_t size)
     return o;
 }
 
-static int read_image(struct archive *a, const char *stage, const char *name, uint64_t size)
+static int read_image(struct archive *a, const char *stage, json_object *sets, uint64_t size)
 {
-    char path[PATH_MAX]; path_make(path,stage,"%s",name);
-    if (image_allocate(path,size,NULL)) return -1;
-    int fd = open(path,O_WRONLY|O_NOFOLLOW|O_CLOEXEC);
-    if (fd < 0) return -1;
+    if (root_create(stage,size/IO_GIB,sets != NULL)) return -1;
+    RootDisk *disk = root_open(stage,sets,size,true);
+    if (!disk) return -1;
     const void *buf;
     size_t n;
     la_int64_t off;
@@ -275,12 +231,12 @@ static int read_image(struct archive *a, const char *stage, const char *name, ui
     while ((rc=archive_read_data_block(a,&buf,&n,&off))==ARCHIVE_OK) {
         if (off<0 || (uint64_t)off<prev || (uint64_t)off>size || n>size-(uint64_t)off) { errno=EINVAL; break; }
         if (n > remaining) { errno = ENOSPC; break; }
-        if (lseek(fd,off,SEEK_SET)<0 || fd_write(fd,buf,n)) break;
+        if (root_write(disk,(uint64_t)off,buf,n)) break;
         prev = (uint64_t)off+n;
         remaining -= n;
     }
-    int ok = rc==ARCHIVE_EOF && !fsync(fd) ? 0 : -1;
-    if (close(fd) && !ok) ok = -1;
+    int ok = rc==ARCHIVE_EOF && !root_sync(disk) ? 0 : -1;
+    root_close(disk);
     return ok;
 }
 
@@ -310,7 +266,7 @@ int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR])
     if (!mkdtemp(stage)) { snprintf(error,IO_ERROR,"Cannot create import staging directory"); return -1; }
     Upload *u = calloc(1,sizeof(*u));
     struct archive *a = archive_read_new();
-    json_object *cfg = NULL, *state = NULL;
+    json_object *cfg = NULL, *state = NULL, *sets = NULL;
     bool initialized=false, disk=false, complete=false;
     uint64_t disk_size=0, legacy_swap_size=0;
     const char *why = "Invalid InnerOS archive";
@@ -344,8 +300,14 @@ int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR])
             json_object_object_add(cfg,"id",json_object_new_string(id));
             json_object_object_add(st,"dir",json_object_new_string(path));
             json_object_object_add(dash,"title_id",NULL);
+            json_object_object_del(st,IO_ROOT_SETS);
             if (install_validate(cfg,m->root,id,error)) { why = NULL; goto end; }
             disk_size = json_object_get_int64(field(st,"disk_gib"))*IO_GIB;
+            if (m->stripe_ok) {
+                sets = root_single_set(disk_size/IO_GIB);
+                json_object_object_add(st,IO_ROOT_SETS,sets);
+                if (root_check_fit(path,sets)) { why = "Imported striped disk will not fit in a session"; goto end; }
+            }
         } else if (cfg && !state && !strcmp(name,"state.json")) {
             state = read_metadata(a,(uint64_t)size);
             const char *s = string_field(state,"state"), *profile = string_field(field(cfg,"distro"),"profile");
@@ -357,8 +319,8 @@ int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR])
             if (field(state,"boot")) json_object_object_add(filtered,"boot",json_object_get(field(state,"boot")));
             if (field(state,"os_release")) json_object_object_add(filtered,"os_release",json_object_get(field(state,"os_release")));
             json_object_put(state); state=filtered;
-        } else if (state && !disk && !strcmp(name,"root.img") && (uint64_t)size==disk_size) {
-            if (read_image(a,stage,name,disk_size)) { why = "Could not write the imported root image (disk may be full)"; goto end; }
+        } else if (state && !disk && !strcmp(name,IO_ROOT_IMAGE) && (uint64_t)size==disk_size) {
+            if (read_image(a,stage,sets,disk_size)) { why = "Could not write the imported root image (disk may be full)"; goto end; }
             disk = true;
         } else if (disk && legacy_swap_size && !strcmp(name,IO_SWAP_IMAGE) && (uint64_t)size==legacy_swap_size) {
             if (archive_read_data_skip(a) != ARCHIVE_OK) goto end;

@@ -6,6 +6,7 @@ let panel = $('installations-panel'), panelOpener, editing, snapshot;
 let noticeTimer;
 const createSubmit = $('create').querySelector('[type="submit"]');
 let managerBusy = true;
+let stripeOK = false, converting = false;
 const swapForm = $('settings-swap');
 const swapInput = swapForm.elements.swap_gib;
 const swapSubmit = swapForm.querySelector('[type="submit"]');
@@ -154,6 +155,7 @@ function edit(item, opener) {
     e.memory_split.value = values.system_ram_gib;
     displayMemory(form, values.vram_mib);
     $('disk-size').value = `${item.storage.disk_gib} GiB`;
+    updateConvert();
     $('edit-name').textContent = item.name;
     closeGrow();
     $('edit-save-status').hidden = true;
@@ -172,6 +174,26 @@ $('edit').onsubmit = async ev => {
         notice(null, 'Installation saved.');
     } catch(e) { requestError(e); }
     finally { submit.textContent = label; submit.disabled = false; }
+};
+function updateConvert() {
+    const convert = $('convert-disk');
+    convert.hidden = !stripeOK || !editing || !!editing.storage.root_sets;
+    convert.disabled = managerBusy || converting;
+}
+$('convert-disk').onclick = async () => {
+    const item = editing;
+    converting = true;
+    updateConvert();
+    try {
+        await api(archivePath(item,'convert'), {});
+        const saved = (await refresh()).find(i => i.id === item.id);
+        if (editing === item && panel.id === 'edit-panel' && saved) {
+            editing = saved;
+            $('grow-open').focus();
+        }
+        notice(null, 'Disk converted to stripes.');
+    } catch (e) { requestError(e); }
+    finally { converting = false; updateConvert(); }
 };
 function closeGrow() {
     $('grow-form').hidden = true;
@@ -358,6 +380,8 @@ async function refresh() {
     progress.hidden = !status.operation || editing?.id !== status.active || panel.id !== 'edit-panel';
     if (!progress.hidden && progress.textContent !== text) progress.textContent = text;
     managerBusy = status.busy;
+    stripeOK = status.stripe_ok;
+    updateConvert();
     $('new-panel').disabled = $('empty-create').disabled = createSubmit.disabled = managerBusy;
     if (status.swap_gib !== savedSwap) swapInput.value = savedSwap = status.swap_gib;
     if (managerBusy && swapProgress.textContent !== text) swapProgress.textContent = text;

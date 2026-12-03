@@ -18,6 +18,13 @@
 #define IO_GIB (UINT64_C(1) << 30)
 #define IO_MAX_SWAP_GIB (INT64_MAX / IO_GIB)
 #define IO_SWAP_IMAGE "swap.img"
+#define IO_SWAP_DIR "swap"
+#define IO_SWAP_PENDING IO_SWAP_DIR ".pending"
+#define IO_STRIPE_MIN_PARTS 8
+#define IO_DEFAULT_STRIPE_BYTES UINT64_C(65536)
+#define IO_SWAP_LAYOUT "layout.json"
+#define IO_STRIPE_PART_MAX (8 * IO_GIB)
+#define IO_FEATURES "component-features.json"
 #define IO_ERROR 512
 #define IO_MESA_CACHE_MAX 64
 #define IO_MESA_CACHE_DEFAULT "cache"
@@ -27,7 +34,7 @@ typedef struct {
     char mesa_cache[IO_MESA_CACHE_MAX+1];
     unsigned port, max_mib;
     unsigned dns_count;
-    unsigned swap_gib;
+    uint64_t swap_gib;
     bool wait_for_pc_collector, autoload_offered, all_cpus, failed_unit_diag;
 } Settings;
 
@@ -44,6 +51,7 @@ typedef struct Manager {
     uint64_t code_retry_at;
     unsigned code_failures;
     Settings cfg;
+    bool stripe_ok;
     Ring *ring;
     pthread_mutex_t lock;
     pthread_cond_t changed;
