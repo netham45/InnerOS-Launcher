@@ -1,6 +1,6 @@
 {
-  "core": {"repo": "netham45/InnerOS-Kernel", "tag": "v0.1.63"},
-  "loader": {"repo": "netham45/InnerOS-Kernel", "tag": "v0.1.63"},
-  "frontend": {"repo": "netham45/InnerOS-Frontend", "tag": "v0.1.47"},
+  "core": {"repo": "netham45/InnerOS-Kernel", "tag": "v0.1.65"},
+  "loader": {"repo": "netham45/InnerOS-Kernel", "tag": "v0.1.65"},
+  "frontend": {"repo": "netham45/InnerOS-Frontend", "tag": "v0.1.50"},
   "provisioner": {"repo": "netham45/InnerOS-Images", "tag": "v0.1.4"}
 }
