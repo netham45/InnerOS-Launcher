@@ -1,6 +1,6 @@
 {
-  "core": {"repo": "netham45/InnerOS-Kernel", "tag": "v0.1.62-fwdisc.4"},
-  "loader": {"repo": "netham45/InnerOS-Kernel", "tag": "v0.1.62-fwdisc.4"},
-  "frontend": {"repo": "netham45/InnerOS-Frontend", "tag": "v0.1.44-fwdisc.4"},
+  "core": {"repo": "netham45/InnerOS-Kernel", "tag": "v0.1.62-fwdisc.5"},
+  "loader": {"repo": "netham45/InnerOS-Kernel", "tag": "v0.1.62-fwdisc.5"},
+  "frontend": {"repo": "netham45/InnerOS-Frontend", "tag": "v0.1.44-fwdisc.5"},
   "provisioner": {"repo": "netham45/InnerOS-Images", "tag": "v0.1.4"}
 }
