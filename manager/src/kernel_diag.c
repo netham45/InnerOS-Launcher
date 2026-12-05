@@ -158,7 +158,6 @@ int kernel_diag_export(struct archive *a, struct archive_entry *e,
         hash256_end(&hash,digest);
         for (unsigned j=0; j<32; j++) snprintf(digests[segment]+2*j,3,"%02x",digest[j]);
     }
-    EVP_MD_CTX_free(hash);
     json_object *o = layout_json(l,digests);
     int rc = json_member(a,e,"kernel/layout.json",o);
     json_object_put(o);
