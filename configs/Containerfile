@@ -2,6 +2,7 @@ ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 ARG LLVM_KEY_FINGERPRINT=6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
 ARG LLVM_VERSION
+ARG LLVM_KEY_FILE
 
 RUN set -eu; \
     export DEBIAN_FRONTEND=noninteractive; \
@@ -10,7 +11,7 @@ RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates curl gpg; \
     export GNUPGHOME="$(mktemp -d)"; \
-    curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$GNUPGHOME/llvm.asc"; \
+    cp "/sources/$LLVM_KEY_FILE" "$GNUPGHOME/llvm.asc"; \
     fingerprints="$(gpg --batch --with-colons --show-keys "$GNUPGHOME/llvm.asc")"; \
     test "$(printf '%s\n' "$fingerprints" | awk -F: '$1 == "pub" { primary=1 } primary && $1 == "fpr" { print $10; primary=0 }')" = "$LLVM_KEY_FINGERPRINT"; \
     gpg --batch --dearmor -o /usr/share/keyrings/apt-llvm.gpg "$GNUPGHOME/llvm.asc"; \

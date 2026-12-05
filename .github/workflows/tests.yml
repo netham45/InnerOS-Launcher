@@ -24,5 +24,10 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 package/test.py
       - name: Install PS5 build dependencies
         run: sudo apt-get install -y --no-install-recommends podman uidmap
+      - name: Cache the pinned cross-build archives
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: build/ps5-sources
+          key: launcher-sources-v1-${{ hashFiles('configs/deps.lock', 'configs/sdk.lock.json', 'configs/env.lock.json') }}
       - name: Cross-build the PS5 launcher manager
         run: bash package/container.sh bash -c 'bash package/cross.sh && make ps5-manager'

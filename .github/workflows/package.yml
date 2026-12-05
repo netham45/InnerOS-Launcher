@@ -26,6 +26,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends podman uidmap
+      - name: Cache the pinned cross-build archives
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: build/ps5-sources
+          key: launcher-sources-v1-${{ hashFiles('configs/deps.lock', 'configs/sdk.lock.json', 'configs/env.lock.json') }}
       - name: Package pinned component releases
         env:
           # Optional read token for pinned releases.

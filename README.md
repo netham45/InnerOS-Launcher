@@ -44,6 +44,12 @@ the signed apt.llvm.org repository. The base digest is in
 [`configs/env.lock.json`](configs/env.lock.json); the image records the
 installed package versions in `/etc/inneros-launcher-packages.txt`.
 
+The runner prefetches the sources locked in [`configs/deps.lock`](configs/deps.lock)
+and uses the `deps-cache` pre-release first for the SDK and LLVM key as well.
+All archive hashes are checked against the pins, including restored caches;
+only a missing mirror asset falls back to upstream. To rotate a pin, upload
+the new versioned asset and update `SHA256SUMS` without removing older assets.
+
 The launcher, embedded manager and close helper, and their PS5 C dependencies are built with `-O2 -DNDEBUG` and no `-g`. Host test builds keep debug information and assertions enabled by default.
 
 ```sh

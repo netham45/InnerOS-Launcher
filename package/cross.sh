@@ -3,6 +3,8 @@
 # Run in the launcher PS5 build container.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+# shellcheck source=package/source-cache.sh
+source "$root/package/source-cache.sh"
 : "${PS5_PAYLOAD_SDK:?set PS5_PAYLOAD_SDK to the pinned SDK installation}"
 sdk=$(realpath -- "$PS5_PAYLOAD_SDK")
 base=$(realpath -m -- "${INNEROS_PS5_DEPS:-$root/build/ps5-deps}")
@@ -10,18 +12,14 @@ archives=$(realpath -m -- "${INNEROS_PS5_SOURCES:-$root/build/ps5-sources}")
 mkdir -p "$base" "$archives"
 
 source_tree() {
-    local name=$1 repo=$2 tag=$3 archive dst
-    archive=$archives/$name.tar.gz
+    local name=$1 archive=$archives/$2 url=$3 sha=$4 dst
     dst=$base/source/$name
-    if [[ ! -f $archive ]]; then
-        curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' \
-            "https://github.com/$repo/archive/refs/tags/$tag.tar.gz" -o "$archive.new"
-        mv -- "$archive.new" "$archive"
-    fi
-    if [[ ! -f $dst/.extracted ]]; then
-        mkdir -p "$dst"
-        tar -xzf "$archive" --strip-components=1 -C "$dst"
-        touch "$dst/.extracted"
+    fetch_pinned "$archive" "$url" "$sha" || return
+    if [[ ! -f $dst/.extracted || $(<"$dst/.extracted") != "$sha" ]]; then
+        rm -rf -- "$dst" || return
+        mkdir -p "$dst" || return
+        tar -xzf "$archive" --strip-components=1 -C "$dst" || return
+        printf '%s\n' "$sha" > "$dst/.extracted"
     fi
 }
 
@@ -37,11 +35,7 @@ build_dep() {
     cmake --build "$base/obj/$name" --target install --parallel "${PS5_BUILD_JOBS:-4}"
 }
 
-source_tree yaml yaml/libyaml 0.2.5
-source_tree json-c json-c/json-c json-c-0.18-20240915
-source_tree zlib madler/zlib v1.3.1
-source_tree libarchive libarchive/libarchive v3.8.2
-source_tree mbedtls Mbed-TLS/mbedtls mbedtls-3.6.4
+for_cross_sources source_tree
 # The Prospero SDK supplies the math entry points through libc.
 mkdir -p "$base/lib"
 "$sdk/bin/prospero-ar" rcs "$base/lib/libm.a"
