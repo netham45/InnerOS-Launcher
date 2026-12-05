@@ -8,7 +8,8 @@ permissions:
 
 jobs:
   tests:
-    runs-on: [self-hosted, local-ubuntu]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -22,6 +23,6 @@ jobs:
           make test-b7 test-b8 test-b11 test-b12 test-b10
           PYTHONDONTWRITEBYTECODE=1 python3 package/test.py
       - name: Install PS5 build dependencies
-        run: sudo apt-get install -y podman
+        run: sudo apt-get install -y --no-install-recommends podman uidmap
       - name: Cross-build the PS5 launcher manager
         run: bash package/container.sh bash -c 'bash package/cross.sh && make ps5-manager'

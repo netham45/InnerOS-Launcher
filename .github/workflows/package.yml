@@ -1,5 +1,6 @@
 name: Package InnerOS Launcher
 on:
+  workflow_dispatch:
   workflow_call:
     secrets:
       INNEROS_KERNEL_TOKEN:
@@ -10,7 +11,8 @@ permissions:
 
 jobs:
   package:
-    runs-on: [self-hosted, local-ubuntu]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -23,12 +25,15 @@ jobs:
       - name: Install packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y podman
+          sudo apt-get install -y --no-install-recommends podman uidmap
       - name: Package pinned component releases
         env:
-          # Fine-grained PAT with Contents: read on InnerOS-Kernel and InnerOS-Images.
+          # Optional read token for pinned releases.
           INNEROS_KERNEL_TOKEN: ${{ secrets.INNEROS_KERNEL_TOKEN }}
-        run: bash package/build.sh --tag "$GITHUB_REF_NAME"
+        run: |
+          options=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then options+=(--tag "$GITHUB_REF_NAME"); fi
+          bash package/build.sh "${options[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: inneros-launcher
