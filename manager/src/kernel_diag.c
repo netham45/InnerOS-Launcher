@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "kernel_diag.h"
+#include "digest.h"
 #include <elf.h>
 #include <inttypes.h>
-#include <openssl/evp.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -131,40 +131,31 @@ int kernel_diag_export(struct archive *a, struct archive_entry *e,
     if (archive_write_header(a,e) != ARCHIVE_OK ||
         archive_write_data(a,header,sizeof(header)) != sizeof(header)) return -1;
 
-    EVP_MD_CTX *hash = EVP_MD_CTX_new();
-    if (!hash) return error_member(a,e,l,"SHA-256 initialization failed",0);
     unsigned char page[KPAGE];
     char digests[2][65] = {{0}};
     for (unsigned segment=0; segment<2; segment++) {
         uint64_t begin = segment ? l->text_bytes : 0;
         uint64_t end = segment ? l->image_bytes : l->text_bytes;
-        if (EVP_DigestInit_ex(hash,EVP_sha256(),NULL) != 1) {
-            EVP_MD_CTX_free(hash);
-            return error_member(a,e,l,"SHA-256 initialization failed",0);
-        }
+        Hash256 hash;
+        hash256_init(&hash);
         for (uint64_t offset=begin; offset<end; offset+=KPAGE) {
             uint64_t addr = l->base+offset;
             if (read_page(addr,page,sizeof(page),context)) {
-                EVP_MD_CTX_free(hash);
+                unsigned char discarded[32];
+                hash256_end(&hash,discarded);
                 /* archive_write_header for error.json pads the incomplete ELF;
                  * error.json explicitly declares that image unusable. */
                 return error_member(a,e,l,"Kernel page read failed; kernel.elf is invalid",addr);
             }
-            if (EVP_DigestUpdate(hash,page,sizeof(page)) != 1) {
-                EVP_MD_CTX_free(hash);
-                return error_member(a,e,l,"SHA-256 update failed",addr);
-            }
+            hash256_add(&hash,page,sizeof(page));
             if (archive_write_data(a,page,sizeof(page)) != sizeof(page)) {
-                EVP_MD_CTX_free(hash);
+                unsigned char discarded[32];
+                hash256_end(&hash,discarded);
                 return -1;
             }
         }
-        unsigned char digest[EVP_MAX_MD_SIZE];
-        unsigned len=0;
-        if (EVP_DigestFinal_ex(hash,digest,&len) != 1 || len != 32) {
-            EVP_MD_CTX_free(hash);
-            return error_member(a,e,l,"SHA-256 finalization failed",0);
-        }
+        unsigned char digest[32];
+        hash256_end(&hash,digest);
         for (unsigned j=0; j<32; j++) snprintf(digests[segment]+2*j,3,"%02x",digest[j]);
     }
     EVP_MD_CTX_free(hash);
