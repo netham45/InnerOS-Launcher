@@ -518,6 +518,43 @@ $('autoload').onchange = ev => {
     if (checked && !confirm('Enable the Payload Manager autoload list, including InnerOS?')) ev.target.checked = false;
     else autoload(checked, !checked);
 };
+let diagnosticsUrl;
+$('diagnostics-download').onclick = async ev => {
+    const warning = $('diagnostics-warning').textContent;
+    if (!confirm(warning + '\n\nDownload developer diagnostics?')) return;
+    const button = ev.currentTarget;
+    button.disabled = true;
+    notice(null, 'Preparing developer diagnostics…');
+    if (diagnosticsUrl) URL.revokeObjectURL(diagnosticsUrl);
+    diagnosticsUrl = null;
+    try {
+        const r = await fetch('/api/settings/diagnostics', {method:'POST', headers:{'X-InnerOS':'1'}});
+        if (!r.ok) {
+            const reply = await r.json();
+            throw Object.assign(new Error(reply.error), {status:r.status});
+        }
+        // The manager caps the archive. Wait for the complete response so a
+        // failed stream shows an error rather than saving a partial download.
+        const url = URL.createObjectURL(await r.blob());
+        diagnosticsUrl = url;
+        const a = document.createElement('a');
+        a.href = url; a.download = 'inneros-diagnostics.tar.gz';
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => {
+            if (diagnosticsUrl === url) {
+                URL.revokeObjectURL(url);
+                diagnosticsUrl = null;
+            }
+        }, 60000);
+        notice(null, 'Developer diagnostics download requested.');
+    } catch(e) {
+        requestError(e.status ? e : new Error('Could not download developer diagnostics.'));
+    } finally {
+        button.disabled = false;
+    }
+};
 $('rotate').onclick = async () => {
     if (!confirm('Generate a new access code? Other devices will have to connect again.')) return;
     try { $('token').textContent = (await api('settings/token', {})).token; notice(null, 'New access code generated.'); }

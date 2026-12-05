@@ -267,6 +267,21 @@ int ring_next(Ring *r, uint64_t *seq, LogLine *line)
     return result;
 }
 
+size_t ring_snapshot(Ring *r, char out[IO_RING * IO_RING_RECORD])
+{
+    size_t size = 0;
+    pthread_mutex_lock(&r->lock);
+    uint64_t first = r->next > IO_RING ? r->next-IO_RING : 1;
+    for (uint64_t i=first; i<r->next; ++i) {
+        const LogLine *l = &r->lines[(i-1) % IO_RING];
+        /* The fixed maximum field widths fit well inside IO_RING_RECORD. */
+        size += (size_t)snprintf(out+size,IO_RING_RECORD,"[%" PRIu64 " ms] #%" PRIu64 " %s %s: %s\n",
+                                 l->ms,l->seq,l->source,l->level,l->text);
+    }
+    pthread_mutex_unlock(&r->lock);
+    return size;
+}
+
 bool swap_failure(const char *line, SwapFailure *swap)
 {
     if (!line || !swap) return false;

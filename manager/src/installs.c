@@ -30,7 +30,7 @@ static int fs_at_syscall(long number, int dir, const char *path, long arg, int f
 }
 #endif
 
-static int open_install_file(int parent, const char *name, int flags)
+int fs_openat(int parent, const char *name, int flags)
 {
 #ifdef INNEROS_PS5
     return fs_at_syscall(SYS_openat,parent,name,flags,0);
@@ -41,7 +41,7 @@ static int open_install_file(int parent, const char *name, int flags)
 
 static int open_install_dir(int parent, const char *name)
 {
-    return open_install_file(parent,name,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    return fs_openat(parent,name,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 }
 
 static int stat_install_swap(int dir, struct stat *st)
@@ -205,11 +205,10 @@ int stripe_validate(const char *path, const char *prefix, const StripeGeometry *
     for (size_t i = 0; i < g->count; ++i) {
         char name[48];
         snprintf(name,sizeof(name),"%s-%zu.img",prefix,i);
-        int part = open_install_file(fd,name,O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        int part = fs_openat(fd,name,O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         if (part < 0) goto done;
         struct stat st;
         int stat_rc = fstat(part,&st), err = errno;
-        close(part);
         if (stat_rc) { errno = err; goto done; }
         if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || (uint64_t)st.st_size != stripe_part_size(g,i)) {
             errno = EINVAL; goto done;

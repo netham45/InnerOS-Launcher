@@ -170,6 +170,14 @@
                 <div class="actions"><button type="submit" disabled>Apply swap size</button></div>
                 <p id="settings-swap-status" class="lead" role="status" hidden></p>
             </form>
+            <section class="code-row" aria-labelledby="diagnostics-title">
+                <div>
+                    <h2 id="diagnostics-title">Developer diagnostics</h2>
+                    <p>Download manager and session logs, system and bundle information, and redacted manager settings.</p>
+                    <p id="diagnostics-warning">This archive may contain sensitive data. <strong>NEVER share it publicly.</strong></p>
+                </div>
+                <button id="diagnostics-download" type="button" aria-describedby="diagnostics-warning">Download diagnostics</button>
+            </section>
             <section class="code-row" aria-labelledby="access-code">
                 <div><h2 id="access-code">Access code</h2><p>Use this code to connect from another device on your network.</p></div>
                 <code id="token"></code>

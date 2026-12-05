@@ -24,6 +24,10 @@ $(BUILD)/host/inneros-manager: $(COMMON) $(HOST) $(HEADERS) $(ASSETS)
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(COMMON) $(HOST) manager/web/assets.S $(HOST_LIBS) -o $@
 
+.PHONY: test-diagnostics
+test-diagnostics: all
+	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/diagnostics.py $(BUILD)/host/inneros-manager
+
 .PHONY: test-b8
 test-b8: all $(BUILD)/host/session-test
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; timeout 8 $(BUILD)/host/session-test pc-relay "$$tmp"

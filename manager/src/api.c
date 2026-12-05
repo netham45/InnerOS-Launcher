@@ -168,6 +168,7 @@ void api_dispatch(Manager *m, Http *r)
     if (post && !strcmp(p,"/api/settings/token")) { settings(m,r,"rotate"); return; }
     if (post && !strcmp(p,"/api/settings/autoload")) { settings(m,r,"autoload"); return; }
     if (post && !strcmp(p,"/api/settings/swap")) { settings(m,r,"swap"); return; }
+    if (post && !strcmp(p,"/api/settings/diagnostics")) { export_diagnostics(m,r); return; }
     char error[IO_ERROR];
     if (post && !strncmp(p,"/api/run/",9)) {
         json_object *args = r->local && r->remaining ? http_json(r) : NULL;

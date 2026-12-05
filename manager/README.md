@@ -122,6 +122,22 @@ explicitly, either `true` or `false` persists even if the default changes.
 `POST /api/settings`, send `true` or `false` to set it, or `null` to return to
 the built-in default. Omitting it leaves the choice unchanged.
 
+## Developer diagnostics
+
+**Settings → Developer diagnostics → Download diagnostics** downloads a
+`tar.gz` containing the in-memory manager log ring, persisted logs (including
+loader and frontend diagnostics), boot and last-session results, system and
+installed bundle versions, and a snapshot of effective manager settings.
+Authentication files, guest disks, passwords and password hashes, and raw
+session configuration are not included. The access code is redacted.
+
+**The archive may contain sensitive data. NEVER share it publicly.** Review it
+before sending it to a trusted developer privately. The manager streams the
+archive and refuses exports above 64 MiB of on-disk diagnostics or 128 files.
+If it reports a size error, remove old diagnostics you no longer need and retry.
+The API is `POST /api/settings/diagnostics` with `X-InnerOS: 1` and the normal
+manager session. Older bundles may not have installed component metadata.
+
 ## Guest network services
 
 TCP and UDP services bind the same ports on the PS5 as they request in Linux.

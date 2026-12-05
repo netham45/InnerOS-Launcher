@@ -350,7 +350,8 @@ const char *mesa_cache_name(json_object *value)
     return name;
 }
 
-int settings_save(const char *path, const Settings *c)
+/* Serialize only typed manager settings, not the source file or authentication state. */
+json_object *settings_json(const Settings *c)
 {
     json_object *o = json_object_new_object(), *h = json_object_new_object(), *s = json_object_new_object(),
         *l = json_object_new_object(), *p = json_object_new_object(), *d = json_object_new_object(), *a = json_object_new_array();
@@ -370,6 +371,12 @@ int settings_save(const char *path, const Settings *c)
     ADD(o,"cpus",string,c->all_cpus ? "all" : "game");
     ADD(o,"mesa_cache",string,c->mesa_cache);
 #undef ADD
+    return o;
+}
+
+int settings_save(const char *path, const Settings *c)
+{
+    json_object *o = settings_json(c);
     int rc = save_json(path,o);
     json_object_put(o);
     return rc;

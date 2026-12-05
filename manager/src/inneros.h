@@ -84,6 +84,7 @@ int mkdirs(const char *path, mode_t mode);
 int mkdirs_report(const char *path, mode_t mode, void (*report)(const char *op, const char *path, int rc, int error));
 int fd_write(int fd, const void *p, size_t n);
 int fd_read(int fd, void *p, size_t n);
+int fs_openat(int dir, const char *path, int flags);
 int atomic_write(const char *path, const void *data, size_t n, mode_t mode);
 int sync_parent(const char *path);
 uint64_t mono_ms(void);
@@ -106,6 +107,7 @@ bool secret_equal(const char *a, const char *b, size_t n);
 
 int settings_load(const char *path, Settings *cfg, char error[IO_ERROR]);
 int settings_save(const char *path, const Settings *cfg);
+json_object *settings_json(const Settings *cfg);
 const char *mesa_cache_name(json_object *value);
 json_object *install_yaml(const char *path, const char *root, const char *id, char error[IO_ERROR]);
 json_object *yaml_parse(const char *path, char error[IO_ERROR]);
@@ -115,6 +117,8 @@ bool memory_valid(int64_t ram, int64_t vram);
 /* Parse a setting into canonical decimal form; off produces an empty string. */
 bool venus_profile_parse(const char *s, char profile[IO_VENUS_PROFILE_SIZE]);
 
+#define IO_RING_RECORD 1152
+size_t ring_snapshot(Ring *r, char out[IO_RING * IO_RING_RECORD]);
 Ring *ring_create(const char *root, unsigned max_mib);
 void ring_destroy(Ring *r);
 void log_line(Ring *r, const char *source, const char *level, const char *text);
@@ -150,4 +154,5 @@ int http_head(Http *r, unsigned status, const char *type, uint64_t length, const
 void api_json(Http *r, unsigned status, json_object *o);
 void api_error(Http *r, unsigned status, const char *error);
 void api_dispatch(Manager *m, Http *r);
+void export_diagnostics(Manager *m, Http *r);
 #endif
