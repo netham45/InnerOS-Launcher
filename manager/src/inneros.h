@@ -131,7 +131,10 @@ void log_pc_stop(Ring *r, int error);
 int ring_next(Ring *r, uint64_t *seq, LogLine *line); /* 2=gap, 1=line, 0=wait */
 typedef struct { char step[9]; int error; } SwapFailure;
 bool swap_failure(const char *line, SwapFailure *swap);
-void log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap);
+/* Nonnegative wait status, or a negative errno if it was unavailable. */
+int log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap);
+uint64_t log_flight_run(Manager *m);
+void log_flight_recover(Manager *m, uint64_t previous_run);
 void log_serve(Manager *m);
 void pc_collector_serve(Manager *m);
 

@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -426,6 +427,7 @@ static void *run(void *arg)
     m->phase = RUN_FRONTEND;
     pthread_mutex_unlock(&m->lock);
     apply_venus_profile(r);
+    uint64_t old_flight = log_flight_run(m);
     *error = '\0';
     pid_t pid = platform_compositor(&r->launch,r->dashboard,error);
     if (pid <= 0 && *error) { report(m,error); goto end; }
@@ -443,9 +445,20 @@ static void *run(void *arg)
     m->compositor = pid;
     pthread_mutex_unlock(&m->lock);
     SwapFailure swap = {0};
-    log_follow(m,SESSION_LOG_PORT,pid,&swap);
+    int wait_status = log_follow(m,SESSION_LOG_PORT,pid,&swap);
     json_object *reply = json_file(result), *last = field(reply,"last_session");
     if (!json_object_is_type(last,json_type_object)) {
+        char detail[128];
+        if (wait_status < 0)
+            snprintf(detail,sizeof(detail),"Compositor pid=%d exit status unavailable (errno=%d)",pid,-wait_status);
+        else if (WIFSIGNALED(wait_status))
+            snprintf(detail,sizeof(detail),"Compositor pid=%d terminated by signal %d (wait status=0x%x)",pid,WTERMSIG(wait_status),wait_status);
+        else if (WIFEXITED(wait_status))
+            snprintf(detail,sizeof(detail),"Compositor pid=%d exited %d (wait status=0x%x)",pid,WEXITSTATUS(wait_status),wait_status);
+        else
+            snprintf(detail,sizeof(detail),"Compositor pid=%d wait status=0x%x",pid,wait_status);
+        log_line(m->ring,"manager","error",detail);
+        log_flight_recover(m,old_flight);
         report(m,"Compositor did not write a session result"); json_object_put(reply); goto end;
     }
     const char *reason = string_field(last,"reason");

@@ -11,6 +11,10 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#if defined(INNEROS_PS5) || defined(__FreeBSD__)
+#include <sys/event.h>
+#endif
 #include <unistd.h>
 
 #define SOURCES 16
@@ -311,15 +315,57 @@ static bool ingest(Ring *r, char *b, SwapFailure *swap)
     return !strcmp(source,"compositor") && !strncmp(text,"session: guest booted (",sizeof("session: guest booted (")-1);
 }
 
-void log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
+#if defined(INNEROS_PS5) || defined(__FreeBSD__)
+static int process_exit_status(int watch)
+{
+    struct kevent event;
+    const struct timespec zero = {0};
+    int n = kevent(watch,NULL,0,&event,1,&zero);
+    if (n < 0) return -errno;
+    if (!n) return -EAGAIN;
+    if (event.flags & EV_ERROR) return -(int)event.data;
+    return event.fflags & NOTE_EXIT ? (int)event.data : -EAGAIN;
+}
+#endif
+
+int log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
 {
     int fd = -1;
     char line[1025], buf[4096];
     size_t used = 0;
     bool clipped = false;
     bool ready = false;
+    int status = -ECHILD;
+#if defined(INNEROS_PS5) || defined(__FreeBSD__)
+    /* GameOS starts the BigApp, so waitpid() cannot reap it in the manager.
+     * The FreeBSD process exit event carries the same encoded status. */
+    int watch = kqueue();
+    if (watch >= 0) {
+        struct kevent exit_event;
+        EV_SET(&exit_event,pid,EVFILT_PROC,EV_ADD | EV_ONESHOT,NOTE_EXIT,0,NULL);
+        if (fcntl(watch,F_SETFD,FD_CLOEXEC) < 0 ||
+            kevent(watch,&exit_event,1,NULL,0,NULL) < 0) {
+            status = -errno;
+            close(watch);
+            watch = -1;
+        }
+    } else status = -errno;
+#endif
     uint64_t grace = mono_ms()+500;
-    while (kill(pid,0) == 0 || mono_ms() < grace) {
+    for (;;) {
+#if defined(INNEROS_PS5) || defined(__FreeBSD__)
+        if (watch >= 0) {
+            status = process_exit_status(watch);
+            if (status >= 0) break;
+        }
+#else
+        int result;
+        if (waitpid(pid,&result,WNOHANG) == pid) {
+            status = result;
+            break;
+        }
+#endif
+        if (kill(pid,0) < 0 && errno != EPERM && mono_ms() >= grace) break;
         if (fd < 0) {
             fd = loop_connect(port,100);
             if (fd < 0) { poll(NULL,0,100); continue; }
@@ -346,6 +392,14 @@ void log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
         }
     }
     if (fd >= 0) close(fd);
+#if defined(INNEROS_PS5) || defined(__FreeBSD__)
+    if (watch >= 0) {
+        /* The process can exit between the previous event read and kill(). */
+        if (status < 0) status = process_exit_status(watch);
+        close(watch);
+    }
+#endif
+    return status;
 }
 
 /* Every client of the 9641 forwarder gets the same stream: ring lines from

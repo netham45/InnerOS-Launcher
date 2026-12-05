@@ -19,6 +19,8 @@ The PS5 configuration runs as a foreground game session, with a Linux desktop, g
 
 The launcher brings together release artifacts from [InnerOS-Kernel](https://github.com/netham45/InnerOS-Kernel), [InnerOS-Frontend](https://github.com/netham45/InnerOS-Frontend), and [InnerOS-Images](https://github.com/netham45/InnerOS-Images). Its manager handles configuration, provisioner sessions, Linux startup, logging, and the foreground compositor. The web interface lets users create, import, configure, launch, and manage Linux installations.
 
+If the compositor exits without writing a session result, the manager log includes its process exit status when available and recovers recent, checksummed lines and fatal records from that compositor run's on-disk flight recorder.
+
 ---
 
 ## Technical Usage

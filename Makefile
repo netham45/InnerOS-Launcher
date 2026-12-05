@@ -62,7 +62,7 @@ $(BUILD)/host/ps5log.o: $(PS5_VENDOR)/ps5log.c $(PS5_VENDOR)/ps5log.h
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(filter-out -Werror,$(CFLAGS)) -c $< -o $@
 
-$(BUILD)/host/log-test: manager/tests/log_host.c manager/src/log.c manager/src/common.c $(HEADERS) $(PS5_VENDOR)/ps5log.h $(BUILD)/host/ps5log.o
+$(BUILD)/host/log-test: manager/tests/log_host.c manager/src/log.c manager/src/flight_tail.c manager/src/common.c $(HEADERS) $(PS5_VENDOR)/ps5log.h $(BUILD)/host/ps5log.o
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -I$(PS5_VENDOR) $(filter %.c %.o,$^) $(HOST_LIBS) -o $@
 

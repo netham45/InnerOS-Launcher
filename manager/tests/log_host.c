@@ -2,6 +2,7 @@
 #include "inneros.h"
 #include "ps5log.h"
 #include <assert.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,6 +10,7 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <zlib.h>
 
 int http_listen(const char *ip, unsigned port)
 {
@@ -17,6 +19,60 @@ int http_listen(const char *ip, unsigned port)
     assert(fd >= 0 && inet_pton(AF_INET,ip,&a.sin_addr)==1);
     assert(!bind(fd,(struct sockaddr *)&a,sizeof(a)) && !listen(fd,4));
     return fd;
+}
+
+static void put_le(unsigned char *p, uint64_t value, unsigned size)
+{
+    for (unsigned i = 0; i < size; ++i) p[i] = (unsigned char)(value >> (8*i));
+}
+
+static void flight_record(int fd, off_t off, unsigned magic, uint32_t seq,
+                          unsigned run, const char *line, bool torn)
+{
+    unsigned char b[128] = {0};
+    size_t prefix = run ? 16 : 0, len = strlen(line)+prefix;
+    assert(len <= sizeof(b)-12);
+    if (run) put_le(b+12+8,run,8);
+    memcpy(b+12+prefix,line,len-prefix);
+    put_le(b,magic,2); put_le(b+2,len,2); put_le(b+4,seq,4);
+    put_le(b+8,crc32(crc32(0,b+2,6),b+12,len) ^ torn,4);
+    assert(pwrite(fd,b,len+12,off) == (ssize_t)(len+12));
+}
+
+static void test_flight(Manager *m, const char *root, uint64_t *seq)
+{
+    enum { HDR = 4096, RING = 16*1024*1024, SLOT = 4096 };
+    char path[PATH_MAX];
+    assert(strlen(root) < sizeof(m->root));
+    strcpy(m->root,root);
+    assert(!path_make(path,root,"log") && !mkdirs(path,0700));
+    assert(!path_make(path,root,"log/flight.bin"));
+    int fd = open(path,O_CREAT | O_RDWR | O_TRUNC,0600);
+    assert(fd >= 0 && !ftruncate(fd,HDR+RING+16*SLOT));
+    unsigned char header[80] = "PS5FLT01";
+    put_le(header+8,HDR,4); put_le(header+12,RING,4);
+    put_le(header+16,16,4); put_le(header+20,SLOT,4);
+    put_le(header+48,300,8); put_le(header+64,2,8);
+    assert(pwrite(fd,header,sizeof(header),0) == (ssize_t)sizeof(header));
+    /* A higher monotonic time from a prior console boot is not this run. */
+    flight_record(fd,HDR+RING-512,0xf17e,UINT32_MAX-2,0,"[900 ms] prior run\n",false);
+    flight_record(fd,HDR+RING-256,0xf17e,UINT32_MAX-1,0,"[300 ms] flight: run 2 starts, x\n",false);
+    flight_record(fd,HDR+RING-120,0xf17e,UINT32_MAX,0,"[301 ms] last before wrap\n",false);
+    flight_record(fd,HDR,0xf17e,0,0,"[302 ms] across wrap\n",false);
+    flight_record(fd,HDR+256,0xf17e,1,0,"[303 ms] incomplete\n",true);
+    flight_record(fd,HDR+RING,0xf17d,0,1,"old fatal\n",false);
+    flight_record(fd,HDR+RING+SLOT,0xf17d,0,2,"current fatal\n",false);
+    flight_record(fd,HDR+RING+2*SLOT,0xf17d,1,2,"torn fatal\n",true);
+    close(fd);
+    LogLine l;
+    assert(log_flight_run(m) == 2);
+    log_flight_recover(m,2);
+    assert(ring_next(m->ring,seq,&l) == 0);
+    log_flight_recover(m,1);
+    for (const char *lines[] = {"[300 ms] flight: run 2 starts, x","[301 ms] last before wrap",
+                                 "[302 ms] across wrap","current fatal",NULL}, **p = lines; *p; ++p)
+        assert(ring_next(m->ring,seq,&l) == 1 && !strcmp(l.source,"compositor-flight") && !strcmp(l.text,*p));
+    assert(ring_next(m->ring,seq,&l) == 0);
 }
 
 int main(int argc, char **argv)
@@ -56,7 +112,7 @@ int main(int argc, char **argv)
         while (ring_next(m.ring,&seq,&l) == 1) { ++count; if (strstr(l.text,"rate-limited") && !strstr(l.text,"rate-limited 0 ")) limited=true; }
         assert(count < 400 && limited);
     }
-    signal(SIGCHLD,SIG_IGN);
+    signal(SIGCHLD,SIG_DFL);
     int mirror[2];
     assert(!pipe(mirror));
     pid_t pid = fork();
@@ -69,10 +125,11 @@ int main(int argc, char **argv)
         ps5log("logger test line");
         ps5log_ring("logger TCP-only line");
         ps5log_flush_wait(400);
-        _exit(0);
+        _exit(27);
     }
     close(mirror[1]);
-    log_follow(&m,19530,pid,NULL);
+    int status = log_follow(&m,19530,pid,NULL);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 27);
     assert(ring_next(m.ring,&seq,&l) == 1 && !strcmp(l.text,"logger test line"));
     assert(ring_next(m.ring,&seq,&l) == 1 && !strcmp(l.text,"logger TCP-only line"));
     char copied[256];
@@ -83,6 +140,15 @@ int main(int argc, char **argv)
     copied[used] = 0;
     assert(strstr(copied,"logger test line") && !strstr(copied,"logger TCP-only line"));
     close(mirror[0]);
+    pid = fork();
+    assert(pid >= 0);
+    if (!pid) {
+        raise(SIGTERM);
+        _exit(1);
+    }
+    status = log_follow(&m,19530,pid,NULL);
+    assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM);
+    test_flight(&m,argv[1],&seq);
     ring_destroy(m.ring);
     return 0;
 }
