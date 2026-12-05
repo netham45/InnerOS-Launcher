@@ -52,12 +52,23 @@ def run_fixtures(root):
     assert json.loads((out/'bundle-contents.json').read_text())=={'resources':expected}
     src=(out/'resources.c').read_text()
     assert src.count('.incbin')==len(expected) and 'SHA256SUMS' not in src
+    assert any(line.lstrip().startswith('{"bin/discover.elf",') and line.endswith('0755},')
+               for line in src.splitlines())
     assert src.count('.pushsection .rodata.inneros_assets,')==len(expected)
     assert not (out/'inneros-launcher.elf').exists()
-    first = expected[0]
-    (releases/first['repo']/first['tag']/first['name']).write_bytes(b'wrong size')
+    discover = next(asset for asset in expected if asset['name'] == 'discover.elf')
+    payload = releases/discover['repo']/discover['tag']/discover['name']
+    data = payload.read_bytes()
+    payload.write_bytes(b'wrong size')
     p=subprocess.run(cmd,cwd=ROOT,capture_output=True,text=True,timeout=3)
     assert p.returncode==1 and 'wrong asset size' in p.stderr
+    manifest = releases/'example/loader/v0.0.1/loader.manifest.json'
+    contents = json.loads(manifest.read_text())
+    contents['files'] = [entry for entry in contents['files'] if entry['name'] != 'discover.elf']
+    manifest.write_text(json.dumps(contents))
+    payload.write_bytes(data)
+    p=subprocess.run(cmd,cwd=ROOT,capture_output=True,text=True,timeout=3)
+    assert p.returncode==1 and 'missing runtime asset discover.elf' in p.stderr
 
 
 def check_tiles(root):

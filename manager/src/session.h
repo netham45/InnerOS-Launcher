@@ -9,7 +9,7 @@
 
 typedef struct {
     pid_t loader, compositor;
-    unsigned loaders, compositors;
+    unsigned loaders, compositors, discoverers;
 } Processes;
 
 typedef struct {
@@ -35,7 +35,8 @@ int operation_reserve(Manager *m, const char *id, const char *operation, char er
 int platform_init(Manager *m, bool first);
 int platform_boot_id(char id[32]);
 int platform_processes(Manager *m, Processes *p);
-int platform_load(const char *path);
+/* confirm_spawn lets the caller check the process list immediately after success. */
+int platform_load(const char *path, bool confirm_spawn);
 /* On failure, the backend may supply a user-facing reason in error. */
 pid_t platform_compositor(const Launch *launch, bool dashboard, char error[IO_ERROR]);
 int platform_alive(pid_t pid);

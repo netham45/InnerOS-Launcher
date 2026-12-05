@@ -11,7 +11,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-int ps5_elfldr(const char *path)
+int ps5_elfldr(const char *path, bool confirm_spawn)
 {
     char uri[PATH_MAX+24];
     if (*path != '/' || strpbrk(path,"\r\n?#") ||
@@ -21,8 +21,22 @@ int ps5_elfldr(const char *path)
     struct timeval timeout = {.tv_sec=2};
     setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
     int rc = fd_write(fd,uri,strlen(uri));
-    if (!rc) shutdown(fd,SHUT_WR);
+    if (!rc && shutdown(fd,SHUT_WR) && confirm_spawn) rc = -1;
+    if (!rc && confirm_spawn) {
+        /* With pipe=0 elfldr closes the socket when it finishes handling
+         * the launch, rather than forwarding the payload's output. */
+        struct timeval spawn_timeout = {.tv_sec=5};
+        rc = setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&spawn_timeout,sizeof(spawn_timeout));
+        if (!rc) {
+            char reply;
+            ssize_t n = read(fd,&reply,1);
+            if (n > 0) errno = EIO;
+            rc = n ? -1 : 0;
+        }
+    }
+    int saved = errno;
     close(fd);
+    errno = saved;
     return rc;
 }
 

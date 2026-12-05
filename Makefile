@@ -20,7 +20,8 @@ KERNEL ?= $(HOME)/lkl-kernel
 STORM := $(KERNEL)/artifacts/ps5-loader-review/r4s4r20-evidence/9530-continuous-retry.log
 .PHONY: all test-b7
 all: $(BUILD)/host/inneros-manager
-$(BUILD)/host/inneros-manager: $(COMMON) $(HOST) $(HEADERS) $(ASSETS)
+$(BUILD)/host/session-manager: CPPFLAGS += -DFW_DISCOVERY_TIMEOUT_MS=750
+$(BUILD)/host/inneros-manager $(BUILD)/host/session-manager: $(COMMON) $(HOST) $(HEADERS) $(ASSETS)
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(COMMON) $(HOST) manager/web/assets.S $(HOST_LIBS) -o $@
 
@@ -34,9 +35,9 @@ $(BUILD)/host/diag-kernel-test: manager/tests/diag_kernel_host.c manager/src/ker
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) manager/tests/diag_kernel_host.c manager/src/kernel_diag.c -larchive -ljson-c -lcrypto -o $@
 
 .PHONY: test-b8
-test-b8: all $(BUILD)/host/session-test
+test-b8: $(BUILD)/host/session-manager $(BUILD)/host/session-test
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; timeout 8 $(BUILD)/host/session-test pc-relay "$$tmp"
-	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/sessions.py $(BUILD)/host/inneros-manager $(BUILD)/host/session-test "$(KERNEL)"
+	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/sessions.py $(BUILD)/host/session-manager $(BUILD)/host/session-test "$(KERNEL)"
 
 $(BUILD)/host/session-test: manager/tests/session_host.c $(filter-out manager/src/main.c,$(COMMON)) $(HOST) $(HEADERS) $(ASSETS) $(PS5_PLATFORM)/user.h
 	mkdir -p $(@D)

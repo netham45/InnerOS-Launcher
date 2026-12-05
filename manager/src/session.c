@@ -11,14 +11,19 @@
 #include <time.h>
 #include <unistd.h>
 
-static bool image(const char *path, bool writeable)
+static bool image_stat(const char *path, bool writeable, struct stat *st)
 {
     int fd = open(path,(writeable ? O_RDWR : O_RDONLY) | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return false;
-    struct stat st;
-    bool ok = !fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_size > 0;
+    bool ok = !fstat(fd,st) && S_ISREG(st->st_mode) && st->st_size > 0;
     close(fd);
     return ok;
+}
+
+static bool image(const char *path, bool writeable)
+{
+    struct stat st;
+    return image_stat(path,writeable,&st);
 }
 
 int session_recipe(Manager *m, json_object *c, json_object *state, bool install, Launch *launch, char error[IO_ERROR])
@@ -253,9 +258,150 @@ void pc_collector_serve(Manager *m)
     if (!pthread_create(&thread,NULL,pc_collector_thread,m)) pthread_detach(thread);
 }
 
-static int loader_step_owned(Manager *m, bool want_pc, int *pc, char error[IO_ERROR])
+/* Loader ack statuses for the firmware table (see the kernel loader README):
+ * 71 = no verified cache entry for the live kernel (run discover.elf once),
+ * 72-74 = the table exists but the loader could not use it (no discovery). */
+enum { LOADER_FW_TABLE_MISSING = 71, LOADER_FW_BOOT_ID = 72, LOADER_FW_RETAIN = 73, LOADER_FW_RETAINED_LOST = 74 };
+
+enum { LOADER_ID_SIZE = 160 };
+
+static size_t loader_id(char id[LOADER_ID_SIZE], const Boot *b, pid_t pid, const struct stat *st)
 {
-    char path[PATH_MAX], blob[PATH_MAX], request[PATH_MAX], elf[PATH_MAX], log[PATH_MAX];
+    if (!*b->id) return 0;
+    int n = snprintf(id,LOADER_ID_SIZE,"%s %d %jd %jd %jd\n",b->id,(int)pid,
+                     (intmax_t)st->st_size,(intmax_t)st->st_mtim.tv_sec,(intmax_t)st->st_mtim.tv_nsec);
+    return n > 0 && n < LOADER_ID_SIZE ? (size_t)n : 0;
+}
+
+static bool loader_id_matches(const char *path, const char *expected, size_t n)
+{
+    if (!n) return false;
+    int fd = open(path,O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return false;
+    char actual[LOADER_ID_SIZE];
+    struct stat st;
+    bool ok = !fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_size == (off_t)n &&
+              !fd_read(fd,actual,n) && !memcmp(expected,actual,n);
+    close(fd);
+    return ok;
+}
+
+#ifndef FW_DISCOVERY_TIMEOUT_MS
+#define FW_DISCOVERY_TIMEOUT_MS 120000
+#endif
+
+/* discover.elf rewrites core/fw/last-run.json atomically at the end of every
+ * run: {"schema":1,"finished_unix":N,"pid":N,"exit":N,"key":..,"entry":..,
+ * "state":..,"error":..}. A run is proven by a record finished at or after the
+ * launch that differs (pid or finish time) from the record seen before it. */
+typedef struct { bool present; int64_t finished; int64_t pid; } LastRun;
+
+static json_object *last_run_json(Manager *m)
+{
+    char path[PATH_MAX];
+    size_t size;
+    char *data = path_make(path,m->root,"core/fw/last-run.json") ? NULL : read_small(path,65536,&size);
+    json_object *o = data ? strict_json(data,size) : NULL;
+    free(data);
+    return o;
+}
+
+static bool int_field(json_object *o, const char *key, int64_t *out)
+{
+    json_object *v;
+    if (!o || !json_object_object_get_ex(o,key,&v) || !json_object_is_type(v,json_type_int)) return false;
+    *out = json_object_get_int64(v);
+    return true;
+}
+
+static LastRun last_run_stamp(json_object *o)
+{
+    LastRun r = {0};
+    r.present = int_field(o,"finished_unix",&r.finished) && int_field(o,"pid",&r.pid);
+    return r;
+}
+
+static void log_last_run(Manager *m, json_object *o)
+{
+    if (!o) { log_line(m->ring,"manager","error","No readable core/fw/last-run.json from discover.elf"); return; }
+    int64_t code = -1;
+    int_field(o,"exit",&code);
+    const char *state = string_field(o,"state"), *err = string_field(o,"error"), *entry_path = string_field(o,"entry");
+    const char *report = NULL;
+    json_object *entry = NULL;
+    if (entry_path && *entry_path == '/') {
+        size_t size;
+        char *data = read_small(entry_path,32u*1024u*1024u,&size);
+        entry = data ? strict_json(data,size) : NULL;
+        free(data);
+        report = string_field(entry,"report");
+    }
+    char msg[1025];
+    snprintf(msg,sizeof(msg),"discover.elf exit=%jd state=%.80s error=%.200s entry=%.200s report=%.400s",(intmax_t)code,
+             state ? state : "none",err ? err : "none",entry_path ? entry_path : "none",report ? report : "none");
+    log_line(m->ring,"manager","error",msg);
+    json_object_put(entry);
+}
+
+static int discover_firmware(Manager *m, char error[IO_ERROR])
+{
+    const char *probe_error = "Could not check whether discover.elf is running";
+    uint64_t until = mono_ms()+FW_DISCOVERY_TIMEOUT_MS;
+    json_object *prior = last_run_json(m);
+    LastRun before = last_run_stamp(prior);
+    json_object_put(prior);
+    time_t launched = time(NULL);
+    Processes p;
+    if (platform_processes(m,&p)) { snprintf(error,IO_ERROR,"%s",probe_error); return -1; }
+    if (p.discoverers) {
+        log_line(m->ring,"manager","info","Waiting for the already running discover.elf");
+    } else {
+        char elf[PATH_MAX];
+        if (path_make(elf,m->root,"bin/discover.elf") || !image(elf,false)) {
+            snprintf(error,IO_ERROR,"Firmware discovery payload is missing or invalid. Reinstall the InnerOS bundle.");
+            return -1;
+        }
+        log_line(m->ring,"manager","info","Starting discover.elf to find the firmware table");
+        if (platform_load(elf,true)) { snprintf(error,IO_ERROR,"Could not start discover.elf: %s",strerror(errno)); return -1; }
+    }
+    for (;;) {
+        if (platform_processes(m,&p)) { snprintf(error,IO_ERROR,"%s",probe_error); return -1; }
+        if (!p.discoverers) break;
+        uint64_t now = mono_ms();
+        if (now >= until) {
+            snprintf(error,IO_ERROR,"Firmware discovery timed out waiting for discover.elf to exit");
+            return -1;
+        }
+        poll(NULL,0,until-now < 100 ? (int)(until-now) : 100);
+    }
+    json_object *run = last_run_json(m);
+    LastRun after = last_run_stamp(run);
+    bool ran = after.present && after.finished >= (int64_t)launched &&
+               (!before.present || after.pid != before.pid || after.finished != before.finished);
+    int64_t code = -1;
+    int_field(run,"exit",&code);
+    const char *state = string_field(run,"state");
+    bool usable = ran && code == 0 && state && (!strcmp(state,"verified") || !strcmp(state,"discovered"));
+    if (!usable) log_last_run(m,run);
+    json_object_put(run);
+    if (!ran) { snprintf(error,IO_ERROR,"discover.elf did not run or did not finish"); return -1; }
+    if (!usable) { snprintf(error,IO_ERROR,"Firmware discovery failed. See the manager log for details."); return -1; }
+    return 0;
+}
+
+static const char *loader_status_error(int status)
+{
+    switch (status) {
+    case LOADER_FW_BOOT_ID: return "The loader could not read the PS5 boot identity (status 72). Reboot the PS5 and try again.";
+    case LOADER_FW_RETAIN: return "The loader could not keep its firmware table after setup (status 73). Reboot the PS5 and try again.";
+    case LOADER_FW_RETAINED_LOST: return "The running loader lost its firmware table (status 74). Reboot the PS5 and try again.";
+    default: return NULL;
+    }
+}
+
+static int loader_step_owned(Manager *m, const char *runtime, bool want_pc, int *pc, char error[IO_ERROR])
+{
+    char path[PATH_MAX], blob[PATH_MAX], request[PATH_MAX], elf[PATH_MAX], log[PATH_MAX], identity[PATH_MAX];
     path_make(path,m->root,"run/boot.json");
     path_make(blob,m->root,"core/lkl-core-ps5.blob");
     path_make(request,m->root,"core/session.cfg");
@@ -263,23 +409,64 @@ static int loader_step_owned(Manager *m, bool want_pc, int *pc, char error[IO_ER
     Boot b;
     Processes p;
     if (boot_read(path,&b)) log_line(m->ring,"manager","error","Could not read run/boot.json; continuing");
-    if (platform_processes(m,&p)) log_line(m->ring,"manager","error","Could not list processes; starting a loader");
+    if (platform_processes(m,&p)) { snprintf(error,IO_ERROR,"Could not list PS5 processes to check for a running loader"); return -1; }
     int decision = step_decision(b.incomplete,b.pid,p);
-    if (loader_request(blob,request) || (decision && !image(elf,false))) {
-        snprintf(error,IO_ERROR,"Core or loader asset missing or invalid: %s",strerror(errno)); return -1;
+    struct stat loader;
+    bool loader_ok = image_stat(elf,false,&loader);
+    bool identity_path_ok = !path_make(identity,runtime,"loader.identity");
+    char id[LOADER_ID_SIZE];
+    if (!decision) {
+        size_t len = loader_ok ? loader_id(id,&b,p.loader,&loader) : 0;
+        if (!identity_path_ok || p.loaders != 1 || !loader_id_matches(identity,id,len)) {
+            snprintf(error,IO_ERROR,"Reboot the PS5 to finish the InnerOS update"); return -1;
+        }
     }
-    b.incomplete = true; ++b.step;
-    if (boot_write(path,&b)) log_line(m->ring,"manager","error","Could not write run/boot.json; continuing");
-    if (decision && platform_load(elf)) {
-        snprintf(error,IO_ERROR,"Could not start the loader"); return -1;
+    if (!loader_ok) {
+        snprintf(error,IO_ERROR,"Loader asset missing or invalid"); return -1;
     }
-    path_make(log,m->root,"logs/loader-%s-%u.log",b.id,b.step);
-    AckResult ack;
-    if (loader_collect(m->ring,LOADER_PORT,pc,want_pc && *pc < 0,log,120000,120000,&ack,error)) return -1;
-    if (ack.status) { snprintf(error,IO_ERROR,"Loader step %u returned status %d",b.step,ack.status); return -1; }
-    b.pid = ack.pid; b.incomplete = false;
-    if (boot_write(path,&b)) log_line(m->ring,"manager","error","Could not write run/boot.json; continuing");
-    return 0;
+    if (loader_request(blob,request)) {
+        snprintf(error,IO_ERROR,"Core asset missing or invalid: %s",strerror(errno)); return -1;
+    }
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        /* Each attempt gets its own log and in-progress record. */
+        b.incomplete = true; ++b.step;
+        if (boot_write(path,&b)) log_line(m->ring,"manager","error","Could not write run/boot.json; continuing");
+        if (decision && platform_load(elf,false)) {
+            snprintf(error,IO_ERROR,"Could not start the loader"); return -1;
+        }
+        path_make(log,m->root,"logs/loader-%s-%u.log",b.id,b.step);
+        AckResult ack;
+        if (loader_collect(m->ring,LOADER_PORT,pc,want_pc && *pc < 0,log,120000,120000,&ack,error)) return -1;
+        if (ack.status != LOADER_FW_TABLE_MISSING) {
+            const char *known = loader_status_error(ack.status);
+            if (known) { snprintf(error,IO_ERROR,"%s",known); return -1; }
+            if (ack.status) { snprintf(error,IO_ERROR,"Loader step %u returned status %d",b.step,ack.status); return -1; }
+            if (decision) {
+                /* Certify only the loader this step started: it must be the one resident loader now. */
+                Processes now;
+                size_t len = 0;
+                if (!platform_processes(m,&now) && now.loaders == 1 && now.loader == ack.pid)
+                    len = loader_id(id,&b,ack.pid,&loader);
+                if (!identity_path_ok || !len || atomic_write(identity,id,len,0600))
+                    log_line(m->ring,"manager","error","Could not record the resident loader identity");
+            }
+            b.pid = ack.pid; b.incomplete = false;
+            if (boot_write(path,&b)) log_line(m->ring,"manager","error","Could not write run/boot.json; continuing");
+            return 0;
+        }
+        if (attempt) {
+            json_object *run = last_run_json(m);
+            log_last_run(m,run);
+            json_object_put(run);
+            break;
+        }
+        log_line(m->ring,"manager","info","Loader reported status 71: no verified firmware table");
+        if (discover_firmware(m,error)) return -1;
+        log_line(m->ring,"manager","info","discover.elf finished; retrying the loader");
+        decision = 1; /* The loader exits after reporting status 71. */
+    }
+    snprintf(error,IO_ERROR,"No verified firmware table after discovery (loader status 71). See the manager log for details.");
+    return -1;
 }
 
 /* "Wait for the PC log collector": while no loader step runs, the manager
@@ -288,7 +475,7 @@ static int loader_step_owned(Manager *m, bool want_pc, int *pc, char error[IO_ER
  * 9634), then takes 9634 back from the listener before the process probe and
  * the loader need the port. With a resident loader holding 9634, the PC is
  * taken after the loader has accepted the manager (loader_collect). */
-static int loader_step(Manager *m, bool want_pc, char error[IO_ERROR])
+static int loader_step(Manager *m, const char *runtime, bool want_pc, char error[IO_ERROR])
 {
     pthread_mutex_lock(&m->lock);
     if (want_pc && m->pc_collector < 0 && m->pc_listening) {
@@ -315,7 +502,7 @@ static int loader_step(Manager *m, bool want_pc, char error[IO_ERROR])
         struct timeval timeout = {.tv_sec = 2};
         setsockopt(pc,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
     }
-    int rc = loader_step_owned(m,want_pc,&pc,error);
+    int rc = loader_step_owned(m,runtime,want_pc,&pc,error);
     pthread_mutex_lock(&m->lock);
     /* Keep the PC connected after the step: the session's log goes to it while
      * the resident loader holds TCP 9634. */
@@ -414,7 +601,7 @@ static void *run(void *arg)
     bool want_pc = m->cfg.wait_for_pc_collector;
     pthread_mutex_unlock(&m->lock);
     if (unlink(result) && errno != ENOENT) log_line(m->ring,"manager","error","Could not clear the prior session result; continuing");
-    if (loader_step(m,want_pc,error)) { report(m,error); goto end; }
+    if (loader_step(m,r->launch.runtime,want_pc,error)) { report(m,error); goto end; }
     if (atomic_write(r->launch.config,r->launch.recipe,r->launch.size,0600)) {
         report(m,"Could not write session.conf"); goto end;
     }
