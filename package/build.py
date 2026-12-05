@@ -92,6 +92,10 @@ def fetch(repo, tag, name, output, limit, exact, fixture):
         with (fixture / repo / tag / name).open('rb') as source:
             copy_asset(source, output, limit, exact)
 
+def fetch_local(directory, name, output, limit, exact):
+    with (directory / name).open('rb') as source:
+        copy_asset(source, output, limit, exact)
+
 
 def private_release(repo, tag, token):
     base = f'https://api.github.com/repos/{repo}/releases'
@@ -115,7 +119,7 @@ def private_release(repo, tag, token):
     return fetch_asset
 
 
-def pinned_resources(pins, downloads, fixture):
+def pinned_resources(pins, downloads, fixture, frontend_artifact=None, frontend_run_id=None, frontend_commit=None):
     if not isinstance(pins, dict) or set(pins) != set(ASSETS):
         raise ValueError('Expected exactly the core, loader, frontend and provisioner pins')
     # Don't propagate the download credential to compiler subprocesses.
@@ -129,7 +133,10 @@ def pinned_resources(pins, downloads, fixture):
         repo, tag = pin['repo'], pin['tag']
         if not isinstance(repo, str) or not REPO.fullmatch(repo) or not isinstance(tag, str) or not FILE.fullmatch(tag):
             raise ValueError(f'{group}: invalid GitHub repo or release tag')
-        if token and repo.casefold() in PRIVATE_REPOS:
+        artifact = group == 'frontend' and frontend_artifact is not None
+        if artifact:
+            fetch_asset = partial(fetch_local, frontend_artifact)
+        elif token and repo.casefold() in PRIVATE_REPOS:
             key = (repo, tag)
             if key not in private:
                 private[key] = private_release(repo, tag, token)
@@ -146,6 +153,8 @@ def pinned_resources(pins, downloads, fixture):
         commit = contents.get('commit')
         if not isinstance(commit, str) or not re.fullmatch('[0-9a-f]{40}', commit) or not isinstance(contents.get('files'), list):
             raise ValueError(f'{manifest}: missing commit or files')
+        if artifact and commit != frontend_commit:
+            raise ValueError(f'{manifest}: commit does not match the Frontend workflow run')
         if group in ('core', 'frontend'):
             enabled = contents.get('features', [])
             if not isinstance(enabled, list) or not all(isinstance(f, str) for f in enabled):
@@ -164,7 +173,10 @@ def pinned_resources(pins, downloads, fixture):
                 raise ValueError(f'{manifest}: missing runtime asset {name}')
             local = directory / name
             fetch_asset(name, local, files[name], True)
-            yield local, dict(name=name, path=dest, size=files[name], repo=repo, tag=tag, commit=commit)
+            receipt = dict(name=name, path=dest, size=files[name], repo=repo, tag=None if artifact else tag, commit=commit)
+            if artifact:
+                receipt['artifact_run_id'] = frontend_run_id
+            yield local, receipt
     local = downloads / 'component-features.json'
     local.write_text(json.dumps(features) + '\n', encoding='utf-8')
     yield local, dict(name=local.name, path=local.name, size=local.stat().st_size)
@@ -244,16 +256,24 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--pins', type=Path, default=ROOT / 'deps/pins.json')
     p.add_argument('--out', type=Path, default=ROOT / 'build/package')
+    p.add_argument('--frontend-artifact', type=Path, help='Extracted Frontend workflow artifact, instead of the release')
+    p.add_argument('--frontend-run-id', type=int, help='Workflow run ID for the Frontend artifact receipt')
+    p.add_argument('--frontend-commit', help='Expected Frontend workflow commit')
     p.add_argument('--tag', help='Launcher release tag for informational manifest')
     p.add_argument('--dry-run', action='store_true', help='fetch and stage pinned resources without compiling')
     p.add_argument('--fixture-dir', type=Path, help='local stub GitHub release tree, only for dry runs')
     args = p.parse_args(argv)
     if args.fixture_dir and not args.dry_run:
         p.error('--fixture-dir requires --dry-run')
+    if any(value is not None for value in (args.frontend_artifact, args.frontend_run_id, args.frontend_commit)):
+        if (args.frontend_artifact is None or not args.frontend_run_id or args.frontend_run_id < 0
+                or not re.fullmatch('[0-9a-f]{40}', args.frontend_commit or '')):
+            p.error('an untagged Frontend requires --frontend-artifact, --frontend-run-id and --frontend-commit')
     destination = args.out.resolve()
     destination.mkdir(parents=True, exist_ok=True)
     generated = destination / 'resources.c'
-    resources = list(pinned_resources(json.loads(args.pins.read_bytes()), destination / 'downloads', args.fixture_dir))
+    resources = list(pinned_resources(json.loads(args.pins.read_bytes()), destination / 'downloads', args.fixture_dir,
+                                      args.frontend_artifact, args.frontend_run_id, args.frontend_commit))
     if not args.dry_run:
         subprocess.run(['bash', 'package/cross.sh'], cwd=ROOT, check=True)
         subprocess.run(['make', 'ps5-manager'], cwd=ROOT, check=True)

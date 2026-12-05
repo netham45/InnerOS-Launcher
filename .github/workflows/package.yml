@@ -2,6 +2,11 @@ name: Package InnerOS Launcher
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      zinkdiag_launcher_commit:
+        description: Launcher commit to package with the caller's untagged Frontend artifact
+        type: string
+        required: false
     secrets:
       INNEROS_KERNEL_TOKEN:
         required: false
@@ -16,7 +21,15 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          repository: ${{ inputs.zinkdiag_launcher_commit && 'netham45/InnerOS-Launcher' || github.repository }}
+          ref: ${{ inputs.zinkdiag_launcher_commit || '' }}
           persist-credentials: false
+      - name: Download the caller's Frontend build
+        if: inputs.zinkdiag_launcher_commit != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: inneros-frontend
+          path: build/test-frontend
       - name: Prepare workspace scratch
         run: |
           scratch="$GITHUB_WORKSPACE/build/tmp"
@@ -31,14 +44,44 @@ jobs:
         with:
           path: build/ps5-sources
           key: launcher-sources-v1-${{ hashFiles('configs/deps.lock', 'configs/sdk.lock.json', 'configs/env.lock.json') }}
-      - name: Package pinned component releases
+      - name: Package pinned components
         env:
           # Optional read token for pinned releases.
           INNEROS_KERNEL_TOKEN: ${{ secrets.INNEROS_KERNEL_TOKEN }}
+          ZINKDIAG_LAUNCHER_COMMIT: ${{ inputs.zinkdiag_launcher_commit }}
         run: |
           options=()
+          if [[ -n "$ZINKDIAG_LAUNCHER_COMMIT" ]]; then
+            options+=(--frontend-artifact build/test-frontend
+              --frontend-run-id "$GITHUB_RUN_ID" --frontend-commit "$GITHUB_SHA")
+          fi
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then options+=(--tag "$GITHUB_REF_NAME"); fi
           bash package/build.sh "${options[@]}"
+      - name: Verify packaged v0.1.71 core and diagnostic Frontend seal
+        if: inputs.zinkdiag_launcher_commit != ''
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          root = Path('build')
+          receipt = json.loads((root / 'package/bundle-contents.json').read_text())
+          seal = json.loads((root / 'test-frontend/ps5wl.core-abi-seal.json').read_text())
+          frontend = json.loads((root / 'test-frontend/frontend.manifest.json').read_text())
+          kernel = json.loads((root / 'package/downloads/core/core.manifest.json').read_text())
+          loader = json.loads((root / 'package/downloads/loader/loader.manifest.json').read_text())
+          pins = json.loads(Path('deps/pins.json').read_text())
+          blob = root / 'package/downloads/core/lkl-core-ps5.blob'
+          assert hashlib.sha256(blob.read_bytes()).hexdigest() == seal['blob_sha256']
+          assert kernel['commit'] == loader['commit'] == frontend['build_inputs']['core']['commit']
+          assert pins['core']['tag'] == pins['loader']['tag'] == frontend['build_inputs']['core']['tag'] == 'v0.1.71'
+          for path in ('core/lkl-core-ps5.blob', 'bin/loader.elf'):
+              entry, = (item for item in receipt['resources'] if item['path'] == path)
+              assert entry['commit'] == kernel['commit'] and entry['tag'] == pins['core']['tag']
+          entry, = (item for item in receipt['resources'] if item['path'] == 'native/bin/ps5wl-compositor.elf')
+          assert entry['commit'] == frontend['commit'] and entry['tag'] is None
+          assert entry['artifact_run_id'] == int(__import__('os').environ['GITHUB_RUN_ID'])
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: inneros-launcher
