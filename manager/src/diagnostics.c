@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "inneros.h"
+#include "kernel_diag.h"
 #include <archive.h>
 #include <archive_entry.h>
 #include <dirent.h>
@@ -19,15 +20,17 @@ extern int sceKernelGetMainSocId(void);
 #endif
 
 #define DIAG_FILES 128
-#define DIAG_MIB 64
-#define DIAG_SIZE (DIAG_MIB * 1024u * 1024)
+#define DIAG_MIB 192
+#define DIAG_SIZE (DIAG_MIB * 1024u * 1024u)
 #define DIAG_BLOCK 16384
 
 static const char notice[] =
     "InnerOS Developer diagnostics\n\n"
     "WARNING: This archive may contain sensitive data. NEVER share it publicly.\n"
     "Review it before sending it privately to a trusted developer. Logs and\n"
-    "session results can contain personal information, credentials, or system details.\n\n"
+    "session results can contain personal information, credentials, or system details.\n"
+    "On PS5 the archive includes a read-only running kernel image; kernel/error.json\n"
+    "marks an unusable partial image if any kernel page cannot be read.\n\n"
     "manager.json is a snapshot of the effective manager settings. The access\n"
     "code is redacted; the authentication files, guest disks and password hashes,\n"
     "installation configuration, and raw boot command lines are not included.\n"
@@ -235,6 +238,14 @@ static int member_file(Diagnostics *d, struct archive *a, struct archive_entry *
     return 0;
 }
 
+#ifdef INNEROS_PS5
+static int read_kernel_page(uint64_t addr, void *page, size_t size, void *unused)
+{
+    (void)unused;
+    return kernel_copyout(addr,page,size);
+}
+#endif
+
 void export_diagnostics(Manager *m, Http *r)
 {
     static pthread_mutex_t export_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -281,6 +292,11 @@ void export_diagnostics(Manager *m, Http *r)
         member_json(a,entry,"manager.json",settings) || member_data(a,entry,"ring.log",ring,ring_size)) goto interrupted;
     for (size_t i=0; i<d->count; ++i)
         if (member_file(d,a,entry,&d->files[i])) goto interrupted;
+#ifdef INNEROS_PS5
+    KernelLayout layout;
+    (void)kernel_diag_layout(kernel_get_fw_version(),(uint64_t)KERNEL_ADDRESS_TEXT_BASE,&layout);
+    if (kernel_diag_export(a,entry,&layout,read_kernel_page,NULL)) goto interrupted;
+#endif
     if (archive_write_close(a) != ARCHIVE_OK || deflate_chunks(d,Z_FINISH) || fd_write(r->fd,"0\r\n\r\n",5)) goto interrupted;
     goto done;
 

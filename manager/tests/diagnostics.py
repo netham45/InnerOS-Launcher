@@ -120,9 +120,9 @@ def run(exe, root):
 
         oversized = root/'logs/huge.log'
         with oversized.open('wb') as f:
-            f.truncate(64*1024*1024)
+            f.truncate(192*1024*1024)
         status, _, body = post(LOCAL, port, **CSRF)
-        assert status == 413 and '64 MiB' in json.loads(body)['error']
+        assert status == 413 and '192 MiB' in json.loads(body)['error']
         oversized.unlink()
         for i in range(128):
             (root/f'logs/extra-{i}.log').touch()

@@ -25,8 +25,13 @@ $(BUILD)/host/inneros-manager: $(COMMON) $(HOST) $(HEADERS) $(ASSETS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(COMMON) $(HOST) manager/web/assets.S $(HOST_LIBS) -o $@
 
 .PHONY: test-diagnostics
-test-diagnostics: all
+test-diagnostics: all $(BUILD)/host/diag-kernel-test
 	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/diagnostics.py $(BUILD)/host/inneros-manager
+	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/diagnostics_kernel.py $(BUILD)/host/diag-kernel-test
+
+$(BUILD)/host/diag-kernel-test: manager/tests/diag_kernel_host.c manager/src/kernel_diag.c manager/src/kernel_diag.h
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) manager/tests/diag_kernel_host.c manager/src/kernel_diag.c -larchive -ljson-c -lcrypto -o $@
 
 .PHONY: test-b8
 test-b8: all $(BUILD)/host/session-test
