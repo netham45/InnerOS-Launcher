@@ -3,15 +3,15 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
-      winediag_launcher_commit:
+      winefix2_launcher_commit:
         description: Launcher commit to package with the caller's untagged Frontend artifact
         type: string
         required: false
-      winediag_core_run_id:
-        description: Kernel workflow run containing the diagnostic core and loader
+      winefix2_core_run_id:
+        description: Kernel workflow run containing the combined fix core and loader
         type: string
         required: false
-      winediag_kernel_commit:
+      winefix2_kernel_commit:
         description: Expected Kernel workflow commit
         type: string
         required: false
@@ -29,20 +29,20 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          repository: ${{ inputs.winediag_launcher_commit && 'netham45/InnerOS-Launcher' || github.repository }}
-          ref: ${{ inputs.winediag_launcher_commit || '' }}
+          repository: ${{ inputs.winefix2_launcher_commit && 'netham45/InnerOS-Launcher' || github.repository }}
+          ref: ${{ inputs.winefix2_launcher_commit || '' }}
           persist-credentials: false
       - name: Download the caller's Frontend build
-        if: inputs.winediag_launcher_commit != ''
+        if: inputs.winefix2_launcher_commit != ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: inneros-frontend
           path: build/test-frontend
-      - name: Download untagged diagnostic core and loader
-        if: inputs.winediag_launcher_commit != ''
+      - name: Download untagged combined-fix core and loader
+        if: inputs.winefix2_launcher_commit != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          CORE_RUN_ID: ${{ inputs.winediag_core_run_id }}
+          CORE_RUN_ID: ${{ inputs.winefix2_core_run_id }}
         run: |
           test -n "$CORE_RUN_ID"
           gh run download "$CORE_RUN_ID" --repo netham45/InnerOS-Kernel --name inneros-core --dir build/test-kernel/core
@@ -60,12 +60,12 @@ jobs:
         env:
           # Optional read token for pinned releases.
           INNEROS_KERNEL_TOKEN: ${{ secrets.INNEROS_KERNEL_TOKEN }}
-          WINEDIAG_LAUNCHER_COMMIT: ${{ inputs.winediag_launcher_commit }}
-          CORE_RUN_ID: ${{ inputs.winediag_core_run_id }}
-          KERNEL_COMMIT: ${{ inputs.winediag_kernel_commit }}
+          WINEFIX2_LAUNCHER_COMMIT: ${{ inputs.winefix2_launcher_commit }}
+          CORE_RUN_ID: ${{ inputs.winefix2_core_run_id }}
+          KERNEL_COMMIT: ${{ inputs.winefix2_kernel_commit }}
         run: |
           options=()
-          if [[ -n "$WINEDIAG_LAUNCHER_COMMIT" ]]; then
+          if [[ -n "$WINEFIX2_LAUNCHER_COMMIT" ]]; then
             options+=(--frontend-artifact build/test-frontend
               --frontend-run-id "$GITHUB_RUN_ID" --frontend-commit "$GITHUB_SHA"
               --kernel-artifact build/test-kernel
@@ -73,11 +73,11 @@ jobs:
           fi
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then options+=(--tag "$GITHUB_REF_NAME"); fi
           bash package/build.sh "${options[@]}"
-      - name: Verify packaged diagnostic seal and provenance
-        if: inputs.winediag_launcher_commit != ''
+      - name: Verify packaged combined-fix seal and provenance
+        if: inputs.winefix2_launcher_commit != ''
         env:
-          KERNEL_COMMIT: ${{ inputs.winediag_kernel_commit }}
-          CORE_RUN_ID: ${{ inputs.winediag_core_run_id }}
+          KERNEL_COMMIT: ${{ inputs.winefix2_kernel_commit }}
+          CORE_RUN_ID: ${{ inputs.winefix2_core_run_id }}
         run: |
           python3 - <<'PY'
           import hashlib
