@@ -66,6 +66,30 @@ def run_fixtures(root):
     p = subprocess.run(artifact_cmd + ['b'*40], cwd=ROOT, capture_output=True, text=True, timeout=3)
     assert p.returncode == 1 and 'commit does not match' in p.stderr
 
+    kernel_artifact = root/'kernel-artifact'
+    for group in ('core', 'loader'):
+        pin = json.loads(pins.read_text())[group]
+        target = kernel_artifact/group
+        target.parent.mkdir(parents=True, exist_ok=True)
+        (releases/pin['repo']/pin['tag']).rename(target)
+    kernel_cmd = artifact_cmd + ['a'*40, '--kernel-artifact', str(kernel_artifact),
+                                 '--kernel-run-id', '456', '--kernel-commit']
+    subprocess.run(kernel_cmd + ['a'*40], cwd=ROOT, check=True, timeout=3)
+    assert json.loads((out/'bundle-contents.json').read_text()) == {'resources': [
+        dict(asset, tag=None, artifact_run_id=456)
+        if asset.get('repo') in ('example/core', 'example/loader')
+        else dict(asset, tag=None, artifact_run_id=123) if asset.get('repo') == frontend_repo else asset
+        for asset in expected
+    ]}
+    p = subprocess.run(kernel_cmd + ['b'*40], cwd=ROOT, capture_output=True, text=True, timeout=3)
+    assert p.returncode == 1 and 'commit does not match' in p.stderr
+
+    for group in ('core', 'loader'):
+        pin = json.loads(pins.read_text())[group]
+        target = releases/pin['repo']/pin['tag']
+        target.parent.mkdir(parents=True, exist_ok=True)
+        (kernel_artifact/group).rename(target)
+
     first = expected[0]
     (releases/first['repo']/first['tag']/first['name']).write_bytes(b'wrong size')
     p=subprocess.run(cmd,cwd=ROOT,capture_output=True,text=True,timeout=3)
