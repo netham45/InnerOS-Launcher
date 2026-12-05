@@ -54,6 +54,18 @@ def run_fixtures(root):
     assert src.count('.incbin')==len(expected) and 'SHA256SUMS' not in src
     assert src.count('.pushsection .rodata.inneros_assets,')==len(expected)
     assert not (out/'inneros-launcher.elf').exists()
+    frontend_repo = 'example/frontend'
+    artifact = root/'frontend-artifact'
+    (releases/frontend_repo/'v0.0.1').rename(artifact)
+    artifact_cmd = cmd + ['--frontend-artifact', str(artifact), '--frontend-run-id', '123', '--frontend-commit']
+    subprocess.run(artifact_cmd + ['a'*40], cwd=ROOT, check=True, timeout=3)
+    assert json.loads((out/'bundle-contents.json').read_text()) == {'resources': [
+        dict(asset, tag=None, artifact_run_id=123) if asset.get('repo') == frontend_repo else asset
+        for asset in expected
+    ]}
+    p = subprocess.run(artifact_cmd + ['b'*40], cwd=ROOT, capture_output=True, text=True, timeout=3)
+    assert p.returncode == 1 and 'commit does not match' in p.stderr
+
     first = expected[0]
     (releases/first['repo']/first['tag']/first['name']).write_bytes(b'wrong size')
     p=subprocess.run(cmd,cwd=ROOT,capture_output=True,text=True,timeout=3)
