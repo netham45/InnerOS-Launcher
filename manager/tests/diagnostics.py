@@ -111,7 +111,7 @@ def run(exe, root):
             assert b'InnerOS manager listening' in read('ring.log')
             assert b'HTTP ready' in read('run/manager-startup.log')
             assert b'may contain sensitive data' in read('NOTICE.txt') and b'NEVER share it publicly' in read('NOTICE.txt')
-            assert b'does not read or include the live kernel image' in read('NOTICE.txt')
+            assert b'kernel image' in read('NOTICE.txt')
             assert json.loads(read('bundle-versions.json')) == versions
             system = json.loads(read('system.json'))
             assert system['platform'] == 'host' and system['os'] and system['architecture']

@@ -18,8 +18,13 @@
 extern int sceKernelGetMainSocId(void);
 #endif
 
-/* Selected files plus a bounded 128 MiB kernel image must fit the archive. */
+/* Reserve fixed members so even the error path stays within 256 files. */
 #define DIAG_FILES 256
+#ifdef INNEROS_PS5
+#define DIAG_FIXED_FILES 8 /* notice, system, manager, ring, README, image, layout, error */
+#else
+#define DIAG_FIXED_FILES 4 /* notice, system, manager, ring */
+#endif
 #define DIAG_MIB 256
 #define DIAG_SIZE (DIAG_MIB * 1024u * 1024u)
 #define DIAG_BLOCK 16384
@@ -79,7 +84,7 @@ static int add_file(Diagnostics *d, int dir, const char *prefix, const char *nam
     struct stat s;
     int rc = fstat(fd,&s);
     if (!rc && S_ISREG(s.st_mode) && s.st_nlink <= 1) {
-        if (s.st_size < 0 || (uint64_t)s.st_size > DIAG_SIZE-d->bytes || d->count == DIAG_FILES) {
+        if (s.st_size < 0 || (uint64_t)s.st_size > DIAG_SIZE-d->bytes || d->count == DIAG_FILES-DIAG_FIXED_FILES) {
             errno = EFBIG; rc = -1;
         } else {
             DiagFile *f = &d->files[d->count];
