@@ -16,17 +16,38 @@
 
 typedef struct { uint64_t size, max_address, failed_address; int record; } Fake;
 
+static size_t append_record(unsigned char *page, size_t offset, uint32_t kind,
+                            const void *payload, uint32_t length)
+{
+    assert(offset <= PAGE-8 && length <= PAGE-offset-8);
+    memcpy(page+offset,&kind,sizeof(kind));
+    memcpy(page+offset+4,&length,sizeof(length));
+    if (payload) memcpy(page+offset+8,payload,length);
+    return offset+8+((length+7u)&~7u);
+}
+
 static int fake_read(uint64_t address, void *buffer, size_t size, void *context)
 {
     Fake *f = context;
     if (address < BASE || address >= f->max_address ||
         size > f->max_address-address || address == f->failed_address) return -1;
     memset(buffer,0x5a,size);
-    if (f->record && address == RECORD && size == 0x50) {
+    if (f->record && address == RECORD && size == PAGE) {
         memset(buffer,0,size);
-        memcpy((char *)buffer+8,"kernel",7);
-        memcpy((char *)buffer+0x18,"elf kernel",11);
-        memcpy((char *)buffer+0x40,&f->size,sizeof(f->size));
+        unsigned char *page = buffer;
+        size_t offset = append_record(page,0,1,"kernel",sizeof("kernel"));
+        if (f->record == 2) {
+            uint32_t kind=2, length=UINT32_MAX;
+            memcpy(page+offset,&kind,sizeof(kind));
+            memcpy(page+offset+4,&length,sizeof(length));
+        } else {
+            offset = append_record(page,offset,2,"elf kernel",sizeof("elf kernel"));
+            uint64_t addr = BASE;
+            offset = append_record(page,offset,3,&addr,sizeof(addr));
+            if (f->record != 3)
+                offset = append_record(page,offset,4,&f->size,sizeof(f->size));
+            (void)append_record(page,offset,0,NULL,0);
+        }
     }
     return 0;
 }
@@ -86,7 +107,7 @@ static void run(const char *path, Fake f, int expected_size, int expected_writte
             assert(number(o,"schema")==1 && number(o,"ksize")==expected_size);
             assert(number(o,"bytes_written")==expected_written);
             assert(json_object_object_get_ex(o,"complete",&v) && json_object_get_boolean(v)==!error);
-            assert(json_object_object_get_ex(o,"method",&v) && !strcmp(json_object_get_string(v),"kdump-modinfo"));
+            assert(json_object_object_get_ex(o,"method",&v) && !strcmp(json_object_get_string(v),"preload-modinfo"));
             assert(json_object_object_get_ex(o,"text_base",&v) && !strcmp(json_object_get_string(v),"0xffffffff9bc50000"));
             assert(json_object_object_get_ex(o,"firmware",&v) && !strcmp(json_object_get_string(v),"0x10600006"));
             json_object_put(o);
@@ -112,9 +133,11 @@ int main(int argc, char **argv)
         { 0,BASE+0x20000,0,1 },
         { BOUND+1,BASE+0x20000,0,1 },
         { 0x2000000,BASE+0x20000,0,1 },
+        { IMAGE,BASE+0x20000,0,2 },
+        { IMAGE,BASE+0x20000,0,3 },
     };
-    const int sizes[] = {IMAGE,0,IMAGE,0,0,0};
-    const int written[] = {IMAGE,0,0x8000,0,0,0};
+    const int sizes[] = {IMAGE,0,IMAGE,0,0,0,0,0};
+    const int written[] = {IMAGE,0,0x8000,0,0,0,0,0};
     for (unsigned i=0; i<sizeof(cases)/sizeof(cases[0]); ++i) {
         assert(snprintf(path,sizeof(path),"%s/kernel-%u.tar",argv[1],i)<(int)sizeof(path));
         run(path,cases[i],sizes[i],written[i],i!=0);
