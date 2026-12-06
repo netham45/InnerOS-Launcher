@@ -204,6 +204,7 @@ static int classify(const struct kinfo_proc *p, void *data)
     Processes *r = data;
     if (p->ki_pid <= 0 || p->ki_stat == 5 /* SZOMB */) return 0;
     if (named(p,"loader.elf") || named(p,"module_loader.elf")) { r->loader=p->ki_pid; ++r->loaders; }
+    if (named(p,"discover.elf")) ++r->discoverers;
     struct AppInfo info = {0};
     if (!sceKernelGetAppInfo(p->ki_pid,&info) && !strncmp(info.title_id,CONTAINER_TITLE,sizeof(info.title_id))) {
         r->compositor=p->ki_pid; ++r->compositors;
@@ -286,7 +287,7 @@ static int leave_dashboard_page(uint32_t user, char error[IO_ERROR])
     return -1;
 }
 
-int platform_load(const char *path) { return ps5_elfldr(path); }
+int platform_load(const char *path, bool confirm_spawn) { return ps5_elfldr(path,confirm_spawn); }
 pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
 {
     int32_t user = resolve_launch_user();
@@ -322,5 +323,5 @@ int platform_close(Manager *m, pid_t pid)
     struct AppInfo info = {0};
     if (sceKernelGetAppInfo(pid,&info) || strncmp(info.title_id,CONTAINER_TITLE,sizeof(info.title_id))) { errno=ESRCH; return -1; }
     char helper[PATH_MAX];
-    return path_make(helper,m->root,"bin/close.elf") || ps5_elfldr(helper) ? -1 : 0;
+    return path_make(helper,m->root,"bin/close.elf") || ps5_elfldr(helper,false) ? -1 : 0;
 }
