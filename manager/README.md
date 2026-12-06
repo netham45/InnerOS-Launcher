@@ -127,27 +127,19 @@ the built-in default. Omitting it leaves the choice unchanged.
 **Settings → Developer diagnostics → Download diagnostics** downloads a
 `tar.gz` containing the in-memory manager log ring, persisted logs, boot and
 last-session results, system and installed bundle versions, a redacted snapshot
-of manager settings, and all regular files under `core/fw/` (on-console
-firmware-discovery caches, reports and snapshot progress). On PS5,
-`kernel/kernel.elf` contains the read-only running kernel image. The manager
-uses the matching `core/fw/last-layout.json` envelope, including the live
-firmware, SoC and build identity where available; `kernel/layout.json` records
-segment addresses, lengths, SHA-256 hashes and the envelope source. If image
-discovery could not bound the data segment, it probes readable pages from
-text to the first unmapped page, capped at 128 MiB. Without a usable discovery
-record it still exports readable text, but writes `kernel/error.json` to mark
-the missing data segment and asks you to run discover first. A failed page
-read also produces `kernel/error.json`; a partial ELF is invalid. Import a
-complete bundle with `tools/ps5-fw-import-diag.py` in lkl-kernel, as described
-in `kernel/README.txt` inside the archive.
+of manager settings, and regular files directly under `core/fw/` (on-console
+firmware-discovery caches, reports and snapshot progress). A saved firmware
+layout is included only as a file; the export never iterates or dumps live
+kernel memory, and there is no option to enable it.
 
 Authentication files, guest disks, passwords and password hashes, and raw
 session configuration are not included. The access code is redacted.
-**The archive may contain sensitive data, including the running kernel image
-and firmware-discovery reports. NEVER share it publicly.** Review it before
-sending it privately to a trusted developer. The manager streams the archive
-and refuses exports above 256 MiB of selected on-disk diagnostics or 256
-files; the kernel image is independently limited to 128 MiB. If it reports
+**The archive may contain sensitive data, including firmware-discovery reports.
+NEVER share it publicly.** Review it before sending it privately to a trusted
+developer. The manager streams one archive at a time on its HTTP client
+thread. It refuses exports above 256 MiB of selected on-disk data or 256 files
+and applies a 30-second deadline to collection and streaming (a filesystem
+operation already in progress must return before it can stop). If it reports
 a size error, remove old diagnostics you no longer need and retry.
 The API is `POST /api/settings/diagnostics` with `X-InnerOS: 1` and the normal
 manager session. Older bundles may not have installed component metadata.

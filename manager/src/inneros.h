@@ -158,4 +158,5 @@ void api_json(Http *r, unsigned status, json_object *o);
 void api_error(Http *r, unsigned status, const char *error);
 void api_dispatch(Manager *m, Http *r);
 void export_diagnostics(Manager *m, Http *r);
+void platform_diagnostics_info(json_object *system);
 #endif

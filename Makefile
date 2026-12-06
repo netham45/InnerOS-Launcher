@@ -21,18 +21,14 @@ STORM := $(KERNEL)/artifacts/ps5-loader-review/r4s4r20-evidence/9530-continuous-
 .PHONY: all test-b7
 all: $(BUILD)/host/inneros-manager
 $(BUILD)/host/session-manager: CPPFLAGS += -DFW_DISCOVERY_TIMEOUT_MS=750
-$(BUILD)/host/inneros-manager $(BUILD)/host/session-manager: $(COMMON) $(HOST) $(HEADERS) $(ASSETS)
+$(BUILD)/host/diagnostics-manager: CPPFLAGS += -DDIAG_TIMEOUT_MS=2000
+$(BUILD)/host/inneros-manager $(BUILD)/host/session-manager $(BUILD)/host/diagnostics-manager: $(COMMON) $(HOST) $(HEADERS) $(ASSETS) Makefile
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(COMMON) $(HOST) manager/web/assets.S $(HOST_LIBS) -o $@
 
 .PHONY: test-diagnostics
-test-diagnostics: all $(BUILD)/host/diag-kernel-test
-	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/diagnostics.py $(BUILD)/host/inneros-manager
-	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/diagnostics_kernel.py $(BUILD)/host/diag-kernel-test
-
-$(BUILD)/host/diag-kernel-test: manager/tests/diag_kernel_host.c manager/src/kernel_diag.c manager/src/kernel_diag.h manager/tests/fixtures/last-layout.json manager/tests/fixtures/last-layout-unbounded.json
-	mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) manager/tests/diag_kernel_host.c manager/src/kernel_diag.c -larchive -ljson-c -lcrypto -o $@
+test-diagnostics: $(BUILD)/host/diagnostics-manager
+	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/diagnostics.py $(BUILD)/host/diagnostics-manager
 
 .PHONY: test-b8
 test-b8: $(BUILD)/host/session-manager $(BUILD)/host/session-test

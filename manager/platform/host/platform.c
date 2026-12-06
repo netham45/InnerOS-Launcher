@@ -17,6 +17,11 @@ int platform_init(Manager *m, bool first)
     return signal(SIGCHLD,SIG_IGN) == SIG_ERR ? -1 : 0;
 }
 
+void platform_diagnostics_info(json_object *system)
+{
+    json_object_object_add(system,"platform",json_object_new_string("host"));
+}
+
 int platform_boot_id(char id[32])
 {
     FILE *f = fopen("/proc/stat","r");

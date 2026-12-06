@@ -17,6 +17,30 @@
 
 struct Ps5Shell ps5_shell;
 
+extern int sceKernelGetHwModelName(char *);
+extern int sceKernelGetMainSocId(void);
+
+void platform_diagnostics_info(json_object *system)
+{
+    json_object_object_add(system,"platform",json_object_new_string("PS5"));
+    uint32_t sdk = kernel_get_fw_version();
+    if (sdk) {
+        char version[16], packed[16];
+        snprintf(version,sizeof(version),"%x.%02x",sdk >> 24,(sdk >> 16) & 0xff);
+        snprintf(packed,sizeof(packed),"0x%08x",sdk);
+        json_object_object_add(system,"firmware",json_object_new_string(version));
+        json_object_object_add(system,"system_sdk_version",json_object_new_string(packed));
+    }
+    int soc = sceKernelGetMainSocId();
+    if (soc > 0) json_object_object_add(system,"soc_id",json_object_new_int(soc));
+    char model[1000] = {0};
+    if (!sceKernelGetHwModelName(model)) {
+        size_t n = strnlen(model,sizeof(model));
+        if (n && n < sizeof(model))
+            json_object_object_add(system,"console_model",json_object_new_string_len(model,(int)n));
+    }
+}
+
 static Ring *logs;
 void ps5log(const char *fmt,...)
 {

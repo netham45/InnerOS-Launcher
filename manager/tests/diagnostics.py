@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 from server import config, lan_addr, request, wait_port
 
@@ -65,7 +66,7 @@ def run(exe, root):
             'state/test.json': b'{"state":"complete","last_session":{"reason":"shutdown"}}\n',
             'native/log/flight.bin': b'flight\0bytes\n',
             'native/log/crash.log': b'frontend crash\n',
-            'core/fw/last-layout.json': b'{"schema":1,"image_end":"0x4000"}\n',
+            'core/fw/last-layout.json': (Path(__file__).parent/'fixtures/last-layout.json').read_bytes(),
             'core/fw/last-run.json': b'{"state":"resolved"}\n',
             'core/fw/last-snapshot.json': b'{"runs":[]}\n',
             'core/fw/snapshot-progress': b'page 32\n',
@@ -97,7 +98,9 @@ def run(exe, root):
         assert headers['Cache-Control'] == 'no-store'
         assert headers['Content-Disposition'] == 'attachment; filename="inneros-diagnostics.tar.gz"'
         with tarfile.open(fileobj=io.BytesIO(payload), mode='r:gz') as archive:
-            assert set(archive.getnames()) == {*artifacts, 'NOTICE.txt', 'kernel/README.txt',
+            # A plausible firmware layout is archived only as a file. The
+            # exporter is shared by host and PS5 and adds no kernel members.
+            assert set(archive.getnames()) == {*artifacts, 'NOTICE.txt',
                                                 'system.json', 'manager.json', 'logs/manager.log',
                                                 'run/manager-startup.log', 'ring.log', 'bundle-versions.json'}
             assert all(m.isfile() and m.mode == 0o600 for m in archive)
@@ -108,7 +111,7 @@ def run(exe, root):
             assert b'InnerOS manager listening' in read('ring.log')
             assert b'HTTP ready' in read('run/manager-startup.log')
             assert b'may contain sensitive data' in read('NOTICE.txt') and b'NEVER share it publicly' in read('NOTICE.txt')
-            assert b'ps5-fw-import-diag.py' in read('kernel/README.txt')
+            assert b'does not read or include the live kernel image' in read('NOTICE.txt')
             assert json.loads(read('bundle-versions.json')) == versions
             system = json.loads(read('system.json'))
             assert system['platform'] == 'host' and system['os'] and system['architecture']
@@ -160,6 +163,34 @@ def run(exe, root):
             client.close()
         oversized.unlink()
         assert post(LOCAL, port, **CSRF)[0] == 200
+
+        # A stalled download must not hold the export lock indefinitely or
+        # block another HTTP client. Leave more data than TCP can buffer.
+        oversized.write_bytes(os.urandom(8*1024*1024))
+        client = http.client.HTTPConnection(LOCAL, port, timeout=3)
+        try:
+            start = time.monotonic()
+            client.request('POST', ENDPOINT, headers=CSRF)
+            response = client.getresponse()
+            assert response.status == 200
+            assert request(LOCAL, port, '/api/status')[0] == 200
+            assert post(LOCAL, port, **CSRF)[0] == 409
+            oversized.unlink()  # The first export retains its open file.
+            while True:
+                status, _, _ = post(LOCAL, port, **CSRF)
+                if status == 200:
+                    break
+                assert status == 409 and time.monotonic() - start < 3, status
+                time.sleep(.05)
+            assert time.monotonic() - start < 3, 'Export exceeded the test deadline'
+            try:
+                response.read()
+            except http.client.IncompleteRead:
+                pass
+            else:
+                raise AssertionError('Timed-out stream reported a successful download')
+        finally:
+            client.close()
     finally:
         proc.terminate()
         proc.wait(timeout=3)
@@ -168,4 +199,4 @@ def run(exe, root):
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='inos-diagnostics-') as tmp:
         run(sys.argv[1], Path(tmp))
-    print('Developer diagnostics archive, access controls, redaction, warning, and bounds passed')
+    print('Developer diagnostics archive, access controls, redaction, bounds, and streaming deadline passed')

@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "inneros.h"
-#include "kernel_diag.h"
 #include <archive.h>
 #include <archive_entry.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -13,37 +13,27 @@
 #include <unistd.h>
 #include <zlib.h>
 
-#ifdef INNEROS_PS5
-#include <ps5/kernel.h>
-extern int sceKernelGetHwModelName(char *);
-extern int sceKernelGetMainSocId(void);
-#endif
-
-/* Selected files plus a <=128 MiB image and diagnostics metadata must fit.
- * Reject before HTTP headers rather than silently omitting discovery reports. */
+/* Reject oversized selections before HTTP headers rather than silently
+ * omitting diagnostic files. */
 #define DIAG_FILES 256
 #define DIAG_MIB 256
 #define DIAG_SIZE (DIAG_MIB * 1024u * 1024u)
 #define DIAG_BLOCK 16384
+#ifndef DIAG_TIMEOUT_MS
+#define DIAG_TIMEOUT_MS 30000
+#endif
 
 static const char notice[] =
     "InnerOS Developer diagnostics\n\n"
     "WARNING: This archive may contain sensitive data. NEVER share it publicly.\n"
     "Review it before sending it privately to a trusted developer. Logs,\n"
     "firmware discovery caches and reports can include personal information,\n"
-    "credentials, addresses or system details. On PS5 it includes a read-only\n"
-    "running kernel image; kernel/error.json marks partial or text-only dumps.\n\n"
+    "credentials, addresses or system details. The export does not read or "
+    "include the live kernel image.\n\n"
     "manager.json is a snapshot of effective settings with the access code\n"
     "redacted. Authentication files, guest disks, password hashes, installation\n"
     "configuration and raw boot command lines are not included. Discovery\n"
     "results under core/fw/ and bundle-versions.json are included when present.\n";
-
-static const char kernel_readme[] =
-    "To start a new PS5 firmware sig-scan, run\n"
-    "  tools/ps5-fw-import-diag.py inneros-diagnostics.tar.gz\n"
-    "from the lkl-kernel repository. Selected diagnostics are limited to\n"
-    "256 MiB and 256 files; the kernel image is limited to 128 MiB.\n"
-    "Inspect NOTICE.txt before sharing privately; never publish the archive.\n";
 
 typedef struct {
     char name[sizeof("native/log/") + 100];
@@ -56,12 +46,22 @@ typedef struct {
     size_t count;
     uint64_t bytes;
     int socket;
+    uint64_t deadline;
     z_stream z;
     unsigned char input[DIAG_BLOCK], output[DIAG_BLOCK];
 } Diagnostics;
 
+static int time_left(const Diagnostics *d)
+{
+    uint64_t now = mono_ms();
+    if (now < d->deadline) return (int)(d->deadline-now);
+    errno = ETIMEDOUT;
+    return 0;
+}
+
 static int add_file(Diagnostics *d, int dir, const char *prefix, const char *name)
 {
+    if (!time_left(d)) return -1;
     int fd = fs_openat(dir,name,O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return errno == ENOENT || errno == ELOOP || errno == EMLINK ? 0 : -1;
     struct stat s;
@@ -101,6 +101,7 @@ static int scan_dir(Diagnostics *d, int parent, const char *name, const char *pr
     if (!dir) { int saved = errno; close(fd); errno = saved; return -1; }
     int rc = 0;
     for (;;) {
+        if (!time_left(d)) { rc = -1; break; }
         errno = 0;
         struct dirent *e = readdir(dir);
         if (!e) { rc = errno ? -1 : 0; break; }
@@ -132,6 +133,7 @@ static int collect(Diagnostics *d, const char *path)
     int rc = -1;
     if (add_file(d,root,"","bundle-versions.json") || scan_dir(d,root,"logs","logs/",false) ||
         scan_dir(d,root,"state","state/",true)) goto out;
+    /* Discovery reports are copied as files; none authorizes live reads. */
     int core = open_dir(root,"core");
     if (core >= 0) {
         rc = scan_dir(d,core,"fw","core/fw/",false);
@@ -169,35 +171,37 @@ static json_object *system_info(void)
         json_object_object_add(o,"os_release",json_object_new_string(u.release));
         json_object_object_add(o,"architecture",json_object_new_string(u.machine));
     }
-#ifdef INNEROS_PS5
-    json_object_object_add(o,"platform",json_object_new_string("PS5"));
-    uint32_t sdk = kernel_get_fw_version();
-    if (sdk) {
-        char version[16], packed[16];
-        snprintf(version,sizeof(version),"%x.%02x",sdk >> 24,(sdk >> 16) & 0xff);
-        snprintf(packed,sizeof(packed),"0x%08x",sdk);
-        json_object_object_add(o,"firmware",json_object_new_string(version));
-        json_object_object_add(o,"system_sdk_version",json_object_new_string(packed));
-    }
-    int soc = sceKernelGetMainSocId();
-    if (soc > 0) json_object_object_add(o,"soc_id",json_object_new_int(soc));
-    char model[1000] = {0};
-    if (!sceKernelGetHwModelName(model)) {
-        size_t n = strnlen(model,sizeof(model));
-        if (n && n < sizeof(model))
-            json_object_object_add(o,"console_model",json_object_new_string_len(model,(int)n));
-    }
-#else
-    json_object_object_add(o,"platform",json_object_new_string("host"));
-#endif
+    platform_diagnostics_info(o);
     return o;
 }
 
-static int send_chunk(int fd, const unsigned char *data, size_t n)
+/* The client socket is nonblocking during the stream. A reader making a
+ * little progress cannot repeatedly reset the wall-clock budget. */
+static int send_bytes(Diagnostics *d, const void *data, size_t n)
+{
+    const unsigned char *p = data;
+    while (n) {
+        int ms = time_left(d);
+        if (!ms) return -1;
+        ssize_t k = write(d->socket,p,n);
+        if (k > 0) { p += k; n -= (size_t)k; continue; }
+        if (k < 0 && errno == EINTR) continue;
+        if (!k || (errno != EAGAIN && errno != EWOULDBLOCK)) return -1;
+        struct pollfd out = {d->socket,POLLOUT,0};
+        int ready = poll(&out,1,ms);
+        if (!ready) { errno = ETIMEDOUT; return -1; }
+        if (ready < 0 && errno != EINTR) return -1;
+        if (ready > 0 && !(out.revents & POLLOUT)) { errno = EPIPE; return -1; }
+    }
+    return 0;
+}
+
+static int send_chunk(Diagnostics *d, const unsigned char *data, size_t n)
 {
     char length[32];
     int k = snprintf(length,sizeof(length),"%zx\r\n",n);
-    return fd_write(fd,length,(size_t)k) || fd_write(fd,data,n) || fd_write(fd,"\r\n",2) ? -1 : 0;
+    return send_bytes(d,length,(size_t)k) || send_bytes(d,data,n) ||
+           send_bytes(d,"\r\n",2) ? -1 : 0;
 }
 
 /* The PS5 build of libarchive has no zlib filter. Feed its tar output through
@@ -210,7 +214,7 @@ static int deflate_chunks(Diagnostics *d, int flush)
         result = deflate(&d->z,flush);
         if (result != Z_OK && result != Z_STREAM_END) return -1;
         size_t n = sizeof(d->output)-d->z.avail_out;
-        if (n && send_chunk(d->socket,d->output,n)) return -1;
+        if (n && send_chunk(d,d->output,n)) return -1;
     } while (result != Z_STREAM_END && (flush == Z_FINISH || d->z.avail_in));
     return 0;
 }
@@ -249,20 +253,15 @@ static int member_file(Diagnostics *d, struct archive *a, struct archive_entry *
 {
     if (member(a,e,f->name,f->size)) return -1;
     for (uint64_t left=f->size; left;) {
+        if (!time_left(d)) return -1;
         size_t n = left > sizeof(d->input) ? sizeof(d->input) : (size_t)left;
-        if (fd_read(f->fd,d->input,n) || archive_write_data(a,d->input,n) != (la_ssize_t)n) return -1;
-        left -= n;
+        ssize_t got = read(f->fd,d->input,n);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0 || archive_write_data(a,d->input,(size_t)got) != got) return -1;
+        left -= (size_t)got;
     }
     return 0;
 }
-
-#ifdef INNEROS_PS5
-static int read_kernel_page(uint64_t addr, void *page, size_t size, void *unused)
-{
-    (void)unused;
-    return kernel_copyout(addr,page,size);
-}
-#endif
 
 void export_diagnostics(Manager *m, Http *r)
 {
@@ -273,8 +272,9 @@ void export_diagnostics(Manager *m, Http *r)
     json_object *settings = NULL, *system = NULL;
     struct archive *a = NULL;
     struct archive_entry *entry = NULL;
-    bool z_ready = false;
+    bool z_ready = false, stream_failed = false;
     if (!d) goto setup_failed;
+    d->deadline = mono_ms()+DIAG_TIMEOUT_MS;
     if (collect(d,m->root)) {
         if (errno == EFBIG) {
             char error[IO_ERROR];
@@ -282,6 +282,7 @@ void export_diagnostics(Manager *m, Http *r)
                      (unsigned)DIAG_MIB,(unsigned)DIAG_FILES);
             api_error(r,413,error);
         }
+        else if (errno == ETIMEDOUT) api_error(r,503,"Diagnostics export timed out");
         else api_error(r,500,"Could not collect diagnostics files");
         goto done;
     }
@@ -302,34 +303,33 @@ void export_diagnostics(Manager *m, Http *r)
     d->socket = r->fd;
     if (archive_write_set_format_pax_restricted(a) != ARCHIVE_OK || archive_write_set_bytes_per_block(a,0) != ARCHIVE_OK ||
         archive_write_open(a,d,NULL,write_tar,NULL) != ARCHIVE_OK) goto setup_failed;
+    if (!time_left(d)) {
+        archive_write_fail(a);
+        api_error(r,503,"Diagnostics export timed out");
+        goto done;
+    }
+    if (fcntl(r->fd,F_SETFL,O_NONBLOCK) < 0) goto setup_failed;
 
     static const char headers[] = "Content-Disposition: attachment; filename=\"inneros-diagnostics.tar.gz\"\r\n"
         "Transfer-Encoding: chunked\r\n";
     if (http_head(r,200,"application/gzip",UINT64_MAX,headers) ||
         member_data(a,entry,"NOTICE.txt",notice,sizeof(notice)-1) ||
-        member_data(a,entry,"kernel/README.txt",kernel_readme,sizeof(kernel_readme)-1) ||
         member_json(a,entry,"system.json",system) ||
         member_json(a,entry,"manager.json",settings) || member_data(a,entry,"ring.log",ring,ring_size)) goto interrupted;
     for (size_t i=0; i<d->count; ++i)
         if (member_file(d,a,entry,&d->files[i])) goto interrupted;
-#ifdef INNEROS_PS5
-    KernelLayout layout;
-    char record[PATH_MAX];
-    if (path_make(record,m->root,"core/fw/last-layout.json") ||
-        kernel_diag_layout(kernel_get_fw_version(),(uint32_t)sceKernelGetMainSocId(),
-                           (uint64_t)KERNEL_ADDRESS_TEXT_BASE,record,read_kernel_page,NULL,&layout) ||
-        kernel_diag_export(a,entry,&layout,read_kernel_page,NULL)) goto interrupted;
-#endif
-    if (archive_write_close(a) != ARCHIVE_OK || deflate_chunks(d,Z_FINISH) || fd_write(r->fd,"0\r\n\r\n",5)) goto interrupted;
+    if (archive_write_close(a) != ARCHIVE_OK || deflate_chunks(d,Z_FINISH) ||
+        send_bytes(d,"0\r\n\r\n",5)) goto interrupted;
     goto done;
 
 setup_failed:
+    if (a) archive_write_fail(a);
     api_error(r,500,"Could not prepare diagnostics archive");
     goto done;
 interrupted:
     /* No terminating HTTP chunk: clients must treat the response as failed. */
     archive_write_fail(a);
-    log_line(m->ring,"manager","warn","Diagnostics export stream interrupted");
+    stream_failed = true;
 done:
     archive_entry_free(entry);
     if (a) archive_write_free(a);
@@ -342,4 +342,5 @@ done:
         free(d);
     }
     pthread_mutex_unlock(&export_lock);
+    if (stream_failed) log_line(m->ring,"manager","warn","Diagnostics export stream interrupted");
 }

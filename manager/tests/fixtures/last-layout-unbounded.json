@@ -1,1 +1,0 @@
-{"schema":1,"firmware":"0x10600006","soc_id":"0x00001234","build":null,"text_base":"0xffffffff9bc50000","text_end":"0x2000","image_end":null,"image_end_reason":"preload_metadata not found","mapped_end":"0x8000","masked_text_sha256":null,"recipes_sha256":"test","id_set_sha256":"test","snapshot":"last-snapshot.json","pid":1,"written_unix":1}
