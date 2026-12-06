@@ -1,0 +1,1 @@
+{"schema":1,"firmware":"0x10600006","soc_id":"0x00001234","build":"r222754/releases/10.60 Jan 16 2025 02:17:16","text_base":"0xffffffff9bc50000","text_end":"0x2000","image_end":"0x4000","image_end_reason":null,"mapped_end":"0x8000","masked_text_sha256":null,"recipes_sha256":"test","id_set_sha256":"test","snapshot":"last-snapshot.json","pid":1,"written_unix":1}
