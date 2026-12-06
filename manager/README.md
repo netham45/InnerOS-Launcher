@@ -128,19 +128,24 @@ the built-in default. Omitting it leaves the choice unchanged.
 `tar.gz` containing the in-memory manager log ring, persisted logs, boot and
 last-session results, system and installed bundle versions, a redacted snapshot
 of manager settings, and regular files directly under `core/fw/` (on-console
-firmware-discovery caches, reports and snapshot progress). A saved firmware
-layout is included only as a file; the export never iterates or dumps live
-kernel memory, and there is no option to enable it.
+firmware-discovery caches, reports and snapshot progress). On PS5 it also
+includes a live, read-only raw kernel image (`kernel/kernel.bin`), relative to
+`kernel/layout.json`'s `text_base`. The launcher locates its size using the
+preload module-info record and caps it at 128 MiB. `kernel/error.json` reports
+missing records or incomplete dumps; `bytes_written` and `complete` in the
+layout distinguish a truncated image from the padded archive member.
+For firmware sig-scans use `tools/ps5-fw-import-diag.py` from lkl-kernel.
 
 Authentication files, guest disks, passwords and password hashes, and raw
 session configuration are not included. The access code is redacted.
-**The archive may contain sensitive data, including firmware-discovery reports.
+**The archive may contain sensitive data, including a live kernel image.
 NEVER share it publicly.** Review it before sending it privately to a trusted
 developer. The manager streams one archive at a time on its HTTP client
-thread. It refuses exports above 256 MiB of selected on-disk data or 256 files
-and applies a 30-second deadline to collection and streaming (a filesystem
-operation already in progress must return before it can stop). If it reports
-a size error, remove old diagnostics you no longer need and retry.
+thread. It refuses exports above 256 MiB of selected on-disk data plus the
+kernel image or 256 selected files and applies a 30-second deadline to
+collection and streaming (a filesystem operation already in progress must
+return before it can stop). If it reports a size error, remove old diagnostics
+you no longer need and retry.
 The API is `POST /api/settings/diagnostics` with `X-InnerOS: 1` and the normal
 manager session. Older bundles may not have installed component metadata.
 

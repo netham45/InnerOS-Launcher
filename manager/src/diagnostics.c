@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "inneros.h"
+#include "kernel_diag.h"
 #include <archive.h>
 #include <archive_entry.h>
 #include <dirent.h>
@@ -12,9 +13,12 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 #include <zlib.h>
+#ifdef INNEROS_PS5
+#include <ps5/kernel.h>
+extern int sceKernelGetMainSocId(void);
+#endif
 
-/* Reject oversized selections before HTTP headers rather than silently
- * omitting diagnostic files. */
+/* Selected files plus a bounded 128 MiB kernel image must fit the archive. */
 #define DIAG_FILES 256
 #define DIAG_MIB 256
 #define DIAG_SIZE (DIAG_MIB * 1024u * 1024u)
@@ -28,12 +32,20 @@ static const char notice[] =
     "WARNING: This archive may contain sensitive data. NEVER share it publicly.\n"
     "Review it before sending it privately to a trusted developer. Logs,\n"
     "firmware discovery caches and reports can include personal information,\n"
-    "credentials, addresses or system details. The export does not read or "
-    "include the live kernel image.\n\n"
+    "credentials, addresses or system details. On PS5 it includes a read-only\n"
+    "live kernel image; kernel/error.json identifies failed or partial dumps.\n\n"
     "manager.json is a snapshot of effective settings with the access code\n"
     "redacted. Authentication files, guest disks, password hashes, installation\n"
     "configuration and raw boot command lines are not included. Discovery\n"
     "results under core/fw/ and bundle-versions.json are included when present.\n";
+
+#ifdef INNEROS_PS5
+static const char kernel_readme[] =
+    "To import the PS5 kernel image for firmware discovery, run\n"
+    "  tools/ps5-fw-import-diag.py inneros-diagnostics.tar.gz\n"
+    "from the lkl-kernel repository. kernel/error.json indicates an incomplete\n"
+    "or unavailable image; inspect NOTICE.txt before sharing privately.\n";
+#endif
 
 typedef struct {
     char name[sizeof("native/log/") + 100];
@@ -133,7 +145,7 @@ static int collect(Diagnostics *d, const char *path)
     int rc = -1;
     if (add_file(d,root,"","bundle-versions.json") || scan_dir(d,root,"logs","logs/",false) ||
         scan_dir(d,root,"state","state/",true)) goto out;
-    /* Discovery reports are copied as files; none authorizes live reads. */
+    /* Preserve firmware-discovery outputs as ordinary files in the archive. */
     int core = open_dir(root,"core");
     if (core >= 0) {
         rc = scan_dir(d,core,"fw","core/fw/",false);
@@ -263,6 +275,14 @@ static int member_file(Diagnostics *d, struct archive *a, struct archive_entry *
     return 0;
 }
 
+#ifdef INNEROS_PS5
+static int read_kernel(uint64_t address, void *buffer, size_t size, void *context)
+{
+    Diagnostics *d = context;
+    return !time_left(d) || kernel_copyout(address,buffer,size);
+}
+#endif
+
 void export_diagnostics(Manager *m, Http *r)
 {
     static pthread_mutex_t export_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -286,6 +306,18 @@ void export_diagnostics(Manager *m, Http *r)
         else api_error(r,500,"Could not collect diagnostics files");
         goto done;
     }
+#ifdef INNEROS_PS5
+    KernelDump dump = { .firmware=kernel_get_fw_version(),
+        .soc_id=(uint32_t)sceKernelGetMainSocId(),
+        .text_base=(uint64_t)KERNEL_ADDRESS_TEXT_BASE,
+        .data_base=(uint64_t)KERNEL_ADDRESS_DATA_BASE,
+        .allproc=(uint64_t)KERNEL_ADDRESS_ALLPROC };
+    kernel_diag_find(&dump,read_kernel,d);
+    if (dump.ksize > DIAG_SIZE-d->bytes) {
+        api_error(r,413,"Diagnostics exceeds 256 MiB including the kernel image; remove old diagnostic logs and try again");
+        goto done;
+    }
+#endif
     Settings cfg;
     pthread_mutex_lock(&m->lock);
     cfg = m->cfg;
@@ -314,10 +346,16 @@ void export_diagnostics(Manager *m, Http *r)
         "Transfer-Encoding: chunked\r\n";
     if (http_head(r,200,"application/gzip",UINT64_MAX,headers) ||
         member_data(a,entry,"NOTICE.txt",notice,sizeof(notice)-1) ||
+#ifdef INNEROS_PS5
+        member_data(a,entry,"kernel/README.txt",kernel_readme,sizeof(kernel_readme)-1) ||
+#endif
         member_json(a,entry,"system.json",system) ||
         member_json(a,entry,"manager.json",settings) || member_data(a,entry,"ring.log",ring,ring_size)) goto interrupted;
     for (size_t i=0; i<d->count; ++i)
         if (member_file(d,a,entry,&d->files[i])) goto interrupted;
+#ifdef INNEROS_PS5
+    if (kernel_diag_export(a,entry,&dump,read_kernel,d)) goto interrupted;
+#endif
     if (archive_write_close(a) != ARCHIVE_OK || deflate_chunks(d,Z_FINISH) ||
         send_bytes(d,"0\r\n\r\n",5)) goto interrupted;
     goto done;

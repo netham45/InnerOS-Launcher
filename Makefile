@@ -30,6 +30,14 @@ $(BUILD)/host/inneros-manager $(BUILD)/host/session-manager $(BUILD)/host/diagno
 test-diagnostics: $(BUILD)/host/diagnostics-manager
 	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/diagnostics.py $(BUILD)/host/diagnostics-manager
 
+.PHONY: test-diagnostics-kernel
+test-diagnostics-kernel: $(BUILD)/host/diag-kernel-test
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; $(BUILD)/host/diag-kernel-test "$$tmp"
+
+$(BUILD)/host/diag-kernel-test: manager/tests/diag_kernel_host.c manager/src/kernel_diag.c manager/src/kernel_diag.h
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) manager/tests/diag_kernel_host.c manager/src/kernel_diag.c -larchive -ljson-c -o $@
+
 .PHONY: test-b8
 test-b8: $(BUILD)/host/session-manager $(BUILD)/host/session-test
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; timeout 8 $(BUILD)/host/session-test pc-relay "$$tmp"
