@@ -135,4 +135,4 @@ runs:
         paths: build/ccache/ps5-cross
         seed: 'true'
         cap: 150000000
-        stats: build/ps5-cross.stats
+        stats: ${{ github.workspace }}/build/ps5-cross.stats
