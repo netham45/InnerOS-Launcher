@@ -42,7 +42,7 @@ runs:
     - name: Restore Launcher image
       if: inputs.mode == 'prepare'
       id: image
-      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@a45dedcf3923aed2cd16c8a319e86960b83de350
+      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@71e71aafc8eb8219db13e4d711430c1c12e87533
       with:
         mode: restore
         key: ${{ env.LAUNCHER_IMAGE_KEY }}
@@ -78,7 +78,7 @@ runs:
     - name: Restore cross-built libraries
       if: inputs.mode == 'prepare'
       id: cross
-      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@a45dedcf3923aed2cd16c8a319e86960b83de350
+      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@71e71aafc8eb8219db13e4d711430c1c12e87533
       with:
         mode: restore
         key: ${{ env.LAUNCHER_CROSS_KEY }}
@@ -87,7 +87,7 @@ runs:
         fallback: ${{ github.repository != 'netham45/InnerOS-Launcher' && 'netham45/inneros-launcher-ci-cache' || '' }}
     - name: Restore cross compiler seed
       if: inputs.mode == 'prepare' && steps.cross.outputs.hit != 'true'
-      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@a45dedcf3923aed2cd16c8a319e86960b83de350
+      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@71e71aafc8eb8219db13e4d711430c1c12e87533
       with:
         mode: restore
         key: ${{ env.LAUNCHER_SEED_KEY }}
@@ -112,7 +112,7 @@ runs:
       run: podman save --format oci-archive --output "$LAUNCHER_IMAGE_ARCHIVE" "$(jq -r .image configs/env.lock.json)"
     - name: Save Launcher toolchain image
       if: inputs.mode == 'save' && env.LAUNCHER_IMAGE_MISS == '1'
-      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@a45dedcf3923aed2cd16c8a319e86960b83de350
+      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@71e71aafc8eb8219db13e4d711430c1c12e87533
       with:
         mode: save
         key: ${{ env.LAUNCHER_IMAGE_KEY }}
@@ -120,7 +120,7 @@ runs:
         cap: 750000000
     - name: Save validated cross-built libraries
       if: inputs.mode == 'save' && env.LAUNCHER_CROSS_MISS == '1'
-      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@a45dedcf3923aed2cd16c8a319e86960b83de350
+      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@71e71aafc8eb8219db13e4d711430c1c12e87533
       with:
         mode: save
         key: ${{ env.LAUNCHER_CROSS_KEY }}
@@ -128,7 +128,7 @@ runs:
         cap: 100000000
     - name: Save cross compiler seed
       if: inputs.mode == 'save' && env.LAUNCHER_CROSS_MISS == '1'
-      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@a45dedcf3923aed2cd16c8a319e86960b83de350
+      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@71e71aafc8eb8219db13e4d711430c1c12e87533
       with:
         mode: save
         key: ${{ env.LAUNCHER_SEED_KEY }}
