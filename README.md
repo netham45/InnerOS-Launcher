@@ -60,6 +60,11 @@ bash package/build.sh --tag v0.1.0
 
 Output is written under `build/package/`, including `inneros-launcher.elf` and `bundle-contents.json`. On a version tag, [GitHub Actions](.github/workflows/release.yml) runs the same packaging process and publishes the release.
 
+GitHub CI shares the verified Ubuntu/LLVM build image and the installed PS5
+cross-libraries in `ghcr.io/netham45/inneros-launcher-ci-cache`. Every run still
+builds the manager and bundles the selected inputs. Downloaded components,
+generated bundle tables, and final Launcher files are not cached.
+
 The bundle contains the kernel core, its production module loader and firmware discovery payload, the compositor and runtime libraries, the Linux provisioner, and the manager. The runtime files are installed under `/data/inneros` on the PS5.
 
 ### Run tests
