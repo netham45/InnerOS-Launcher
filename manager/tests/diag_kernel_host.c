@@ -20,8 +20,8 @@ static int fake_read(uint64_t address, void *page, size_t size, void *data)
     if (f->calls++ == f->fail_at) return -1;
     memset(page,(unsigned)((address-f->base)/PAGE),size);
     if (address==BASE+2*PAGE) {
-        memcpy(page+32,"r222754/releases/10.60 Jan 16 2025 02:17:16",44);
-        if (f->bad_build) page[40]='x';
+        memcpy((unsigned char *)page+32,"r222754/releases/10.60 Jan 16 2025 02:17:16",44);
+        if (f->bad_build) ((unsigned char *)page)[40]='x';
     }
     return 0;
 }
