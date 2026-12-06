@@ -13,6 +13,7 @@ jobs:
       INNEROS_KERNEL_TOKEN: ${{ secrets.INNEROS_KERNEL_TOKEN }}
     permissions:
       contents: read
+      packages: write
   release:
     needs: [package]
     runs-on: ubuntu-24.04

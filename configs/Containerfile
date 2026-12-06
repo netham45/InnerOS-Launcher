@@ -1,15 +1,20 @@
 ARG BASE_IMAGE
-FROM ${BASE_IMAGE}
+ARG APT_BASE=apt-plan
+FROM ${BASE_IMAGE} AS apt-plan
 ARG LLVM_KEY_FINGERPRINT=6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
 ARG LLVM_VERSION
 ARG LLVM_KEY_FILE
+COPY apt-packages.sh /usr/local/bin/record-apt-packages
+COPY packages.sh /etc/inneros-launcher-apt-packages.sh
 
 RUN set -eu; \
     export DEBIAN_FRONTEND=noninteractive; \
     . /etc/os-release; \
     test "$VERSION_CODENAME" = resolute; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl gpg; \
+    apt-get -o Acquire::Languages=none update; \
+    { dpkg-query -W -f='${binary:Package}\t${Architecture}\t${Version}\n'; \
+      record-apt-packages record ca-certificates curl gpg; } > /etc/inneros-launcher-apt-plan; \
+    record-apt-packages install ca-certificates curl gpg; \
     export GNUPGHOME="$(mktemp -d)"; \
     cp "/sources/$LLVM_KEY_FILE" "$GNUPGHOME/llvm.asc"; \
     fingerprints="$(gpg --batch --with-colons --show-keys "$GNUPGHOME/llvm.asc")"; \
@@ -18,10 +23,16 @@ RUN set -eu; \
     rm -rf "$GNUPGHOME"; \
     printf 'deb [signed-by=/usr/share/keyrings/apt-llvm.gpg] https://apt.llvm.org/%s/ llvm-toolchain-%s-%s main\n' \
         "$VERSION_CODENAME" "$VERSION_CODENAME" "$LLVM_VERSION" > /etc/apt/sources.list.d/llvm.list; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends build-essential bc \
-        "clang-$LLVM_VERSION" "llvm-$LLVM_VERSION" "llvm-$LLVM_VERSION-dev" "lld-$LLVM_VERSION" \
-        meson ninja-build cmake python3 pkgconf git unzip e2fsprogs fakeroot bsdextrautils; \
+    apt-get -o Acquire::Languages=none update; \
+    . /etc/inneros-launcher-apt-packages.sh; \
+    record-apt-packages record "$@" >> /etc/inneros-launcher-apt-plan
+
+FROM ${APT_BASE}
+ARG LLVM_VERSION
+RUN set -eu; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    . /etc/inneros-launcher-apt-packages.sh; \
+    record-apt-packages install "$@"; \
     apt-get clean; \
     rm -rf /var/lib/apt/lists/*; \
     dpkg-query -W -f='${binary:Package}\t${Version}\n' > /etc/inneros-launcher-packages.txt

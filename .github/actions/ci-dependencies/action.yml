@@ -1,0 +1,138 @@
+name: Launcher CI build inputs
+description: Restore or build verified toolchains and cross-libraries, then publish after caller validation.
+inputs:
+  mode:
+    description: prepare or save
+    required: true
+runs:
+  using: composite
+  steps:
+    - if: inputs.mode == 'prepare'
+      id: sources
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: build/ps5-sources
+        key: launcher-src-v2-${{ hashFiles('configs/deps.lock', 'configs/sdk.lock.json', 'configs/env.lock.json') }}
+    - if: inputs.mode == 'prepare'
+      shell: bash
+      run: bash package/container.sh --sources
+    - if: inputs.mode == 'prepare' && steps.sources.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: build/ps5-sources
+        key: ${{ steps.sources.outputs.cache-primary-key }}
+    - if: inputs.mode == 'prepare'
+      uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4
+      with:
+        version: '1.3.0'
+    - name: Identify the Launcher toolchain inputs
+      if: inputs.mode == 'prepare'
+      shell: bash
+      env:
+        IMAGE_RECIPE: ${{ hashFiles('configs/env.lock.json', 'configs/Containerfile', 'configs/apt-packages.sh', 'configs/packages.sh', 'package/container.sh') }}
+      run: |
+        apt_plan=$(bash package/container.sh --apt-plan)
+        [[ $apt_plan =~ ^[a-f0-9]{64}$ ]]
+        key=$(printf '%s\n' "$apt_plan" "$IMAGE_RECIPE" | sha256sum | cut -d' ' -f1)
+        {
+          echo "INNEROS_CI_APT_PLAN=$apt_plan"
+          echo "LAUNCHER_IMAGE_KEY=launcher-image-v2-ubuntu24-${RUNNER_ARCH,,}-$key"
+          echo "LAUNCHER_IMAGE_ARCHIVE=$RUNNER_TEMP/launcher-build.oci"
+        } >> "$GITHUB_ENV"
+    - name: Restore Launcher image
+      if: inputs.mode == 'prepare'
+      id: image
+      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@a45dedcf3923aed2cd16c8a319e86960b83de350
+      with:
+        mode: restore
+        key: ${{ env.LAUNCHER_IMAGE_KEY }}
+        paths: ${{ env.LAUNCHER_IMAGE_ARCHIVE }}
+        cap: 750000000
+        fallback: ${{ github.repository != 'netham45/InnerOS-Launcher' && 'netham45/inneros-launcher-ci-cache' || '' }}
+    - name: Prepare Launcher image and SDK
+      if: inputs.mode == 'prepare'
+      shell: bash
+      env:
+        IMAGE_HIT: ${{ steps.image.outputs.hit }}
+        CROSS_RECIPE: ${{ hashFiles('configs/deps.lock', 'configs/sdk.lock.json', 'package/cross.sh', 'package/source-cache.sh', 'package/mbed-config.h') }}
+        SDK_PIN: ${{ hashFiles('configs/sdk.lock.json') }}
+      run: |
+        if [[ "$IMAGE_HIT" == true ]]; then
+          podman load --input "$LAUNCHER_IMAGE_ARCHIVE"
+          INNEROS_CI_IMAGE_HIT=1 bash package/container.sh --build
+        else
+          bash package/container.sh --build
+          echo LAUNCHER_IMAGE_MISS=1 >> "$GITHUB_ENV"
+        fi
+        image=$(jq -r .image configs/env.lock.json)
+        image_id=$(podman image inspect "$image" --format '{{.Id}}')
+        platform=ubuntu24-${RUNNER_ARCH,,}
+        toolchain=$(printf '%s\n' "$platform" "$image_id" "$SDK_PIN" 'prospero-freebsd' | sha256sum | cut -d' ' -f1)
+        key=$(printf '%s\n' "$toolchain" "$PWD" "$CROSS_RECIPE" | sha256sum | cut -d' ' -f1)
+        {
+          echo "LAUNCHER_CROSS_KEY=launcher-cross-v2-$key"
+          echo "LAUNCHER_SEED_KEY=cc-v2-launcher-ps5-$platform-$toolchain-"
+          printf 'LAUNCHER_CROSS_PATHS<<EOF\nbuild/ps5-deps/include\nbuild/ps5-deps/lib\nEOF\n'
+        } >> "$GITHUB_ENV"
+        rm -f -- "$LAUNCHER_IMAGE_ARCHIVE"
+    - name: Restore cross-built libraries
+      if: inputs.mode == 'prepare'
+      id: cross
+      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@a45dedcf3923aed2cd16c8a319e86960b83de350
+      with:
+        mode: restore
+        key: ${{ env.LAUNCHER_CROSS_KEY }}
+        paths: ${{ env.LAUNCHER_CROSS_PATHS }}
+        cap: 100000000
+        fallback: ${{ github.repository != 'netham45/InnerOS-Launcher' && 'netham45/inneros-launcher-ci-cache' || '' }}
+    - name: Restore cross compiler seed
+      if: inputs.mode == 'prepare' && steps.cross.outputs.hit != 'true'
+      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@a45dedcf3923aed2cd16c8a319e86960b83de350
+      with:
+        mode: restore
+        key: ${{ env.LAUNCHER_SEED_KEY }}
+        paths: build/ccache/ps5-cross
+        seed: 'true'
+        cap: 150000000
+        fallback: ${{ github.repository != 'netham45/InnerOS-Launcher' && 'netham45/inneros-launcher-ci-cache' || '' }}
+    - name: Prepare cross libraries for the current manager
+      if: inputs.mode == 'prepare'
+      shell: bash
+      env:
+        CROSS_HIT: ${{ steps.cross.outputs.hit }}
+      run: |
+        if [[ "$CROSS_HIT" != true ]]; then
+          INNEROS_CI_CCACHE=1 bash package/container.sh bash -ec 'ccache --zero-stats; bash package/cross.sh; ccache --show-stats > build/ps5-cross.stats'
+          echo LAUNCHER_CROSS_MISS=1 >> "$GITHUB_ENV"
+        fi
+        echo INNEROS_CI_CROSS_READY=1 >> "$GITHUB_ENV"
+    - name: Materialize the validated Launcher image archive
+      if: inputs.mode == 'save' && env.LAUNCHER_IMAGE_MISS == '1'
+      shell: bash
+      run: podman save --format oci-archive --output "$LAUNCHER_IMAGE_ARCHIVE" "$(jq -r .image configs/env.lock.json)"
+    - name: Save Launcher toolchain image
+      if: inputs.mode == 'save' && env.LAUNCHER_IMAGE_MISS == '1'
+      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@a45dedcf3923aed2cd16c8a319e86960b83de350
+      with:
+        mode: save
+        key: ${{ env.LAUNCHER_IMAGE_KEY }}
+        paths: ${{ env.LAUNCHER_IMAGE_ARCHIVE }}
+        cap: 750000000
+    - name: Save validated cross-built libraries
+      if: inputs.mode == 'save' && env.LAUNCHER_CROSS_MISS == '1'
+      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@a45dedcf3923aed2cd16c8a319e86960b83de350
+      with:
+        mode: save
+        key: ${{ env.LAUNCHER_CROSS_KEY }}
+        paths: ${{ env.LAUNCHER_CROSS_PATHS }}
+        cap: 100000000
+    - name: Save cross compiler seed
+      if: inputs.mode == 'save' && env.LAUNCHER_CROSS_MISS == '1'
+      uses: netham45/InnerOS-Kernel/.github/actions/build-cache@a45dedcf3923aed2cd16c8a319e86960b83de350
+      with:
+        mode: save
+        key: ${{ env.LAUNCHER_SEED_KEY }}
+        paths: build/ccache/ps5-cross
+        seed: 'true'
+        cap: 150000000
+        stats: build/ps5-cross.stats
