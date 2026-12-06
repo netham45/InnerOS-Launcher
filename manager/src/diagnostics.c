@@ -19,22 +19,31 @@ extern int sceKernelGetHwModelName(char *);
 extern int sceKernelGetMainSocId(void);
 #endif
 
-#define DIAG_FILES 128
-#define DIAG_MIB 192
+/* Selected files plus a <=128 MiB image and diagnostics metadata must fit.
+ * Reject before HTTP headers rather than silently omitting discovery reports. */
+#define DIAG_FILES 256
+#define DIAG_MIB 256
 #define DIAG_SIZE (DIAG_MIB * 1024u * 1024u)
 #define DIAG_BLOCK 16384
 
 static const char notice[] =
     "InnerOS Developer diagnostics\n\n"
     "WARNING: This archive may contain sensitive data. NEVER share it publicly.\n"
-    "Review it before sending it privately to a trusted developer. Logs and\n"
-    "session results can contain personal information, credentials, or system details.\n"
-    "On PS5 the archive includes a read-only running kernel image; kernel/error.json\n"
-    "marks an unusable partial image if any kernel page cannot be read.\n\n"
-    "manager.json is a snapshot of the effective manager settings. The access\n"
-    "code is redacted; the authentication files, guest disks and password hashes,\n"
-    "installation configuration, and raw boot command lines are not included.\n"
-    "bundle-versions.json is included when supplied by the installed bundle.\n";
+    "Review it before sending it privately to a trusted developer. Logs,\n"
+    "firmware discovery caches and reports can include personal information,\n"
+    "credentials, addresses or system details. On PS5 it includes a read-only\n"
+    "running kernel image; kernel/error.json marks partial or text-only dumps.\n\n"
+    "manager.json is a snapshot of effective settings with the access code\n"
+    "redacted. Authentication files, guest disks, password hashes, installation\n"
+    "configuration and raw boot command lines are not included. Discovery\n"
+    "results under core/fw/ and bundle-versions.json are included when present.\n";
+
+static const char kernel_readme[] =
+    "To start a new PS5 firmware sig-scan, run\n"
+    "  tools/ps5-fw-import-diag.py inneros-diagnostics.tar.gz\n"
+    "from the lkl-kernel repository. Selected diagnostics are limited to\n"
+    "256 MiB and 256 files; the kernel image is limited to 128 MiB.\n"
+    "Inspect NOTICE.txt before sharing privately; never publish the archive.\n";
 
 typedef struct {
     char name[sizeof("native/log/") + 100];
@@ -96,7 +105,8 @@ static int scan_dir(Diagnostics *d, int parent, const char *name, const char *pr
         struct dirent *e = readdir(dir);
         if (!e) { rc = errno ? -1 : 0; break; }
         const char *file = e->d_name;
-        if (*file == '.') continue;
+        if (!strcmp(file,".") || !strcmp(file,"..") ||
+            (strcmp(prefix,"core/fw/") && *file=='.')) continue;
         if (state) {
             char id[64];
             size_t n = strlen(file);
@@ -122,6 +132,14 @@ static int collect(Diagnostics *d, const char *path)
     int rc = -1;
     if (add_file(d,root,"","bundle-versions.json") || scan_dir(d,root,"logs","logs/",false) ||
         scan_dir(d,root,"state","state/",true)) goto out;
+    int core = open_dir(root,"core");
+    if (core >= 0) {
+        rc = scan_dir(d,core,"fw","core/fw/",false);
+        int saved = errno;
+        close(core);
+        errno = saved;
+        if (rc) goto out;
+    } else if (errno != ENOENT) goto out;
     int run = open_dir(root,"run");
     if (run >= 0) {
         rc = add_file(d,run,"run/","manager-startup.log") || add_file(d,run,"run/","last_session.json") ||
@@ -288,14 +306,19 @@ void export_diagnostics(Manager *m, Http *r)
     static const char headers[] = "Content-Disposition: attachment; filename=\"inneros-diagnostics.tar.gz\"\r\n"
         "Transfer-Encoding: chunked\r\n";
     if (http_head(r,200,"application/gzip",UINT64_MAX,headers) ||
-        member_data(a,entry,"NOTICE.txt",notice,sizeof(notice)-1) || member_json(a,entry,"system.json",system) ||
+        member_data(a,entry,"NOTICE.txt",notice,sizeof(notice)-1) ||
+        member_data(a,entry,"kernel/README.txt",kernel_readme,sizeof(kernel_readme)-1) ||
+        member_json(a,entry,"system.json",system) ||
         member_json(a,entry,"manager.json",settings) || member_data(a,entry,"ring.log",ring,ring_size)) goto interrupted;
     for (size_t i=0; i<d->count; ++i)
         if (member_file(d,a,entry,&d->files[i])) goto interrupted;
 #ifdef INNEROS_PS5
     KernelLayout layout;
-    (void)kernel_diag_layout(kernel_get_fw_version(),(uint64_t)KERNEL_ADDRESS_TEXT_BASE,&layout);
-    if (kernel_diag_export(a,entry,&layout,read_kernel_page,NULL)) goto interrupted;
+    char record[PATH_MAX];
+    if (path_make(record,m->root,"core/fw/last-layout.json") ||
+        kernel_diag_layout(kernel_get_fw_version(),(uint32_t)sceKernelGetMainSocId(),
+                           (uint64_t)KERNEL_ADDRESS_TEXT_BASE,record,read_kernel_page,NULL,&layout) ||
+        kernel_diag_export(a,entry,&layout,read_kernel_page,NULL)) goto interrupted;
 #endif
     if (archive_write_close(a) != ARCHIVE_OK || deflate_chunks(d,Z_FINISH) || fd_write(r->fd,"0\r\n\r\n",5)) goto interrupted;
     goto done;

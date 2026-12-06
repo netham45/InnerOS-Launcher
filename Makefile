@@ -30,7 +30,7 @@ test-diagnostics: all $(BUILD)/host/diag-kernel-test
 	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/diagnostics.py $(BUILD)/host/inneros-manager
 	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/diagnostics_kernel.py $(BUILD)/host/diag-kernel-test
 
-$(BUILD)/host/diag-kernel-test: manager/tests/diag_kernel_host.c manager/src/kernel_diag.c manager/src/kernel_diag.h
+$(BUILD)/host/diag-kernel-test: manager/tests/diag_kernel_host.c manager/src/kernel_diag.c manager/src/kernel_diag.h manager/tests/fixtures/last-layout.json manager/tests/fixtures/last-layout-unbounded.json
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) manager/tests/diag_kernel_host.c manager/src/kernel_diag.c -larchive -ljson-c -lcrypto -o $@
 

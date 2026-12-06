@@ -9,8 +9,8 @@ import tarfile
 import tempfile
 
 BASE = 0xffffffff9bc50000
-TEXT = 0xcc0000
-IMAGE = 63488000
+TEXT = 2*4096
+IMAGE = 4*4096
 PAGE = 4096
 
 
@@ -20,6 +20,7 @@ def check_success(path):
         assert all(m.mode == 0o600 for m in tar)
         layout = json.load(tar.extractfile('kernel/layout.json'))
         assert layout['firmware'] == '0x10600006'
+        assert layout['source'] == 'core/fw/last-layout.json'
         assert layout['base'] == f'0x{BASE:016x}'
         elf = tar.extractfile('kernel/kernel.elf')
         assert tar.getmember('kernel/kernel.elf').size == PAGE + IMAGE
@@ -39,33 +40,57 @@ def check_success(path):
             digest = hashlib.sha256()
             for offset in range(start, end, PAGE):
                 data = elf.read(PAGE)
-                assert data == bytes([(offset // PAGE) & 255])*PAGE
+                if offset == 2*PAGE:
+                    expected = bytearray(bytes([(offset // PAGE) & 255])*PAGE)
+                    expected[32:76] = b'r222754/releases/10.60 Jan 16 2025 02:17:16\0'
+                    assert data == expected
+                else:
+                    assert data == bytes([(offset // PAGE) & 255])*PAGE
                 digest.update(data)
             assert digest.hexdigest() == segment['sha256']
         assert not elf.read(1)
 
 
-def check_error(path, has_elf, address=None):
+def check_error(path, has_elf, address=None, source=None):
     with tarfile.open(path) as tar:
-        assert tar.getnames() == (['kernel/kernel.elf', 'kernel/error.json'] if has_elf
-                                  else ['kernel/error.json'])
-        assert 'kernel/layout.json' not in tar.getnames()
+        names = tar.getnames()
+        assert names == (['kernel/kernel.elf', 'kernel/error.json'] if has_elf
+                         else ['kernel/kernel.elf', 'kernel/layout.json', 'kernel/error.json'])
         record = json.load(tar.extractfile('kernel/error.json'))
         assert record['firmware'] in ('0x10600006', '0xdead0000')
         if address:
             assert record['address'] == f'0x{address:016x}'
-            assert tar.getmember('kernel/kernel.elf').size == IMAGE+PAGE
         else:
             assert 'address' not in record
+            layout = json.load(tar.extractfile('kernel/layout.json'))
+            assert layout['source'] == source
+            assert list(layout['segments']) == ['text']
+            assert layout['segments']['text']['size'] == IMAGE
+            header = tar.extractfile('kernel/kernel.elf').read(PAGE)
+            assert struct.unpack_from('<H', header, 56)[0] == 1
         assert record['error']
+
+
+def check_mapped(path):
+    with tarfile.open(path) as tar:
+        assert tar.getnames() == ['kernel/kernel.elf', 'kernel/layout.json']
+        layout = json.load(tar.extractfile('kernel/layout.json'))
+        assert layout['source'] == 'core/fw/last-layout.json (mapped fallback)'
+        assert layout['segments']['text']['size'] == TEXT
+        assert layout['segments']['data']['size'] == IMAGE-TEXT
 
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='diag-kernel-') as tmp:
-        subprocess.run([sys.argv[1], tmp, 'fake'], check=True)
-        paths = [Path(tmp)/f'fake-{i}.tar' for i in range(4)]
+        fixtures = Path(__file__).parent/'fixtures'
+        subprocess.run([sys.argv[1], tmp, 'fake', str(fixtures/'last-layout.json'),
+                        str(fixtures/'last-layout-unbounded.json')], check=True)
+        paths = [Path(tmp)/f'fake-{i}.tar' for i in range(7)]
         check_success(paths[0])
         check_error(paths[1], True, BASE+3*PAGE)
-        check_error(paths[2], False)
-        check_error(paths[3], False)
-    print('Kernel ELF, layout SHA-256, page bounds, and stopped read errors passed')
+        check_error(paths[2], False, source='readable-text-probe')
+        check_error(paths[3], False, source='readable-text-probe')
+        check_mapped(paths[4])
+        check_error(paths[5], False, source='readable-text-probe')
+        check_error(paths[6], False, source='readable-text-probe')
+    print('Kernel ELF, matched/mismatched/missing/null layout, SHA-256, and page bounds passed')

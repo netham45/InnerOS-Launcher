@@ -125,24 +125,30 @@ the built-in default. Omitting it leaves the choice unchanged.
 ## Developer diagnostics
 
 **Settings → Developer diagnostics → Download diagnostics** downloads a
-`tar.gz` containing the in-memory manager log ring, persisted logs (including
-loader and frontend diagnostics), boot and last-session results, system and
-installed bundle versions, a snapshot of effective manager settings, and on
-PS5 a read-only snapshot of the running kernel's `.text` and `.data` in
-`kernel/kernel.elf`. `kernel/layout.json` records firmware, live kernel base,
-segment addresses, lengths and SHA-256 hashes. A failed kernel read stops the
-dump and writes `kernel/error.json` instead of a layout; the partial ELF must
-not be used. Unknown firmware also produces an error record, never an
-unbounded read.
+`tar.gz` containing the in-memory manager log ring, persisted logs, boot and
+last-session results, system and installed bundle versions, a redacted snapshot
+of manager settings, and all regular files under `core/fw/` (on-console
+firmware-discovery caches, reports and snapshot progress). On PS5,
+`kernel/kernel.elf` contains the read-only running kernel image. The manager
+uses the matching `core/fw/last-layout.json` envelope, including the live
+firmware, SoC and build identity where available; `kernel/layout.json` records
+segment addresses, lengths, SHA-256 hashes and the envelope source. If image
+discovery could not bound the data segment, it probes readable pages from
+text to the first unmapped page, capped at 128 MiB. Without a usable discovery
+record it still exports readable text, but writes `kernel/error.json` to mark
+the missing data segment and asks you to run discover first. A failed page
+read also produces `kernel/error.json`; a partial ELF is invalid. Import a
+complete bundle with `tools/ps5-fw-import-diag.py` in lkl-kernel, as described
+in `kernel/README.txt` inside the archive.
 
 Authentication files, guest disks, passwords and password hashes, and raw
 session configuration are not included. The access code is redacted.
-
-**The archive may contain sensitive data, including the running kernel image.
-NEVER share it publicly.** Review it before sending it privately to a
-trusted developer. The manager streams the archive and refuses exports above
-192 MiB of on-disk diagnostics or 128 files. If it reports a size error,
-remove old diagnostics you no longer need and retry.
+**The archive may contain sensitive data, including the running kernel image
+and firmware-discovery reports. NEVER share it publicly.** Review it before
+sending it privately to a trusted developer. The manager streams the archive
+and refuses exports above 256 MiB of selected on-disk diagnostics or 256
+files; the kernel image is independently limited to 128 MiB. If it reports
+a size error, remove old diagnostics you no longer need and retry.
 The API is `POST /api/settings/diagnostics` with `X-InnerOS: 1` and the normal
 manager session. Older bundles may not have installed component metadata.
 

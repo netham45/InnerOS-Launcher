@@ -55,6 +55,7 @@ def run(exe, root):
         # Simulate a hand-edited config after startup: export effective, typed
         # settings rather than accidentally including unknown/free-form fields.
         (root/'manager.yaml').write_text(json.dumps(dict(settings, api_key='test-manager-secret')))
+        (root/'core/fw').mkdir(parents=True)
         artifacts = {
             'logs/manager.log.1': b'previous rotation\n',
             'logs/loader-test-1.log': b'loader result\n',
@@ -64,6 +65,11 @@ def run(exe, root):
             'state/test.json': b'{"state":"complete","last_session":{"reason":"shutdown"}}\n',
             'native/log/flight.bin': b'flight\0bytes\n',
             'native/log/crash.log': b'frontend crash\n',
+            'core/fw/last-layout.json': b'{"schema":1,"image_end":"0x4000"}\n',
+            'core/fw/last-run.json': b'{"state":"resolved"}\n',
+            'core/fw/last-snapshot.json': b'{"runs":[]}\n',
+            'core/fw/snapshot-progress': b'page 32\n',
+            'core/fw/cache.json': b'{"resolution":{"id":"unresolved"}}\n',
         }
         for path, data in artifacts.items():
             (root/path).write_bytes(data)
@@ -75,6 +81,8 @@ def run(exe, root):
         os.link(root/'token', root/'native/log/alias.log')
         os.mkfifo(root/'logs/fifo.log')
         (root/'state/private.txt').write_text('test-state-secret')
+        (root/'core/fw/alias.json').symlink_to(root/'token')
+        os.mkfifo(root/'core/fw/progress.pipe')
 
         assert post(LOCAL, port)[0] == 403
         assert post(LOCAL, port, Origin='http://other.example', **CSRF)[0] == 403
@@ -89,8 +97,9 @@ def run(exe, root):
         assert headers['Cache-Control'] == 'no-store'
         assert headers['Content-Disposition'] == 'attachment; filename="inneros-diagnostics.tar.gz"'
         with tarfile.open(fileobj=io.BytesIO(payload), mode='r:gz') as archive:
-            assert set(archive.getnames()) == {*artifacts, 'NOTICE.txt', 'system.json', 'manager.json',
-                                                'logs/manager.log', 'run/manager-startup.log', 'ring.log', 'bundle-versions.json'}
+            assert set(archive.getnames()) == {*artifacts, 'NOTICE.txt', 'kernel/README.txt',
+                                                'system.json', 'manager.json', 'logs/manager.log',
+                                                'run/manager-startup.log', 'ring.log', 'bundle-versions.json'}
             assert all(m.isfile() and m.mode == 0o600 for m in archive)
             read = lambda name: archive.extractfile(name).read()
             for path, data in artifacts.items():
@@ -99,6 +108,7 @@ def run(exe, root):
             assert b'InnerOS manager listening' in read('ring.log')
             assert b'HTTP ready' in read('run/manager-startup.log')
             assert b'may contain sensitive data' in read('NOTICE.txt') and b'NEVER share it publicly' in read('NOTICE.txt')
+            assert b'ps5-fw-import-diag.py' in read('kernel/README.txt')
             assert json.loads(read('bundle-versions.json')) == versions
             system = json.loads(read('system.json'))
             assert system['platform'] == 'host' and system['os'] and system['architecture']
@@ -120,15 +130,15 @@ def run(exe, root):
 
         oversized = root/'logs/huge.log'
         with oversized.open('wb') as f:
-            f.truncate(192*1024*1024)
+            f.truncate(256*1024*1024)
         status, _, body = post(LOCAL, port, **CSRF)
-        assert status == 413 and '192 MiB' in json.loads(body)['error']
+        assert status == 413 and '256 MiB' in json.loads(body)['error']
         oversized.unlink()
-        for i in range(128):
+        for i in range(256):
             (root/f'logs/extra-{i}.log').touch()
         status, _, body = post(LOCAL, port, **CSRF)
-        assert status == 413 and '128 files' in json.loads(body)['error']
-        for i in range(128):
+        assert status == 413 and '256 files' in json.loads(body)['error']
+        for i in range(256):
             (root/f'logs/extra-{i}.log').unlink()
 
         # An error after the headers must not look like a successful short
