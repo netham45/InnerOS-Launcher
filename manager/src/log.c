@@ -227,6 +227,19 @@ static void clean(char dst[1025], const char *src)
     dst[n] = 0;
 }
 
+/* wlroots adds the source location before the receipt text. Admit only this
+ * compositor-owned, once-per-session donor choice even when its source's
+ * WebSocket burst credit is exhausted; ordinary guest text stays limited. */
+static bool donor_receipt(const char *source, const char *text)
+{
+    if (strcmp(source,"compositor") || text[0] != '[') return false;
+    const char *end = strchr(text,']');
+    if (!end || strncmp(end,"] session: donor range selected=",
+                        sizeof("] session: donor range selected=")-1)) return false;
+    const char *file = strstr(text,"/compositor/src/session_ps5.c:");
+    return file && file < end;
+}
+
 void log_line(Ring *r, const char *source, const char *level, const char *text)
 {
     char b[1025], src[24];
@@ -243,8 +256,9 @@ void log_line(Ring *r, const char *source, const char *level, const char *text)
     if (!f->name[0]) { strcpy(f->name, f == &r->filters[SOURCES-1] ? "other" : src); f->credit = BURST; f->at = now; }
     uint64_t credit = f->credit + (now - f->at) * PER_MS;
     f->at = now; f->credit = credit > BURST ? BURST : (unsigned)credit;
-    if (!strcmp(b,f->previous) && !strcmp(level,f->level)) ++f->repeats;
-    else if (f->credit < 1000) ++f->dropped;
+    bool receipt = donor_receipt(src,b);
+    if (!receipt && !strcmp(b,f->previous) && !strcmp(level,f->level)) ++f->repeats;
+    else if (!receipt && f->credit < 1000) ++f->dropped;
     else {
         if (f->repeats || f->dropped) {
             char summary[100];
@@ -252,7 +266,7 @@ void log_line(Ring *r, const char *source, const char *level, const char *text)
             store(r,f->name,"info",summary);
             f->repeats = f->dropped = 0;
         }
-        f->credit -= 1000;
+        if (!receipt) f->credit -= 1000;
         store(r,src,level,b);
         strcpy(f->previous,b); snprintf(f->level,sizeof(f->level),"%s",level);
     }

@@ -112,6 +112,24 @@ int main(int argc, char **argv)
         while (ring_next(m.ring,&seq,&l) == 1) { ++count; if (strstr(l.text,"rate-limited") && !strstr(l.text,"rate-limited 0 ")) limited=true; }
         assert(count < 400 && limited);
     }
+    /* The compositor's donor-choice receipt survives its exhausted burst,
+     * while nearby ordinary or guest-originated lookalike lines do not. */
+    for (unsigned i = 0; i < 200; ++i) {
+        char line[64];
+        snprintf(line,sizeof(line),"[../../../compositor/src/session_ps5.c:2650] noisy %u",i);
+        log_line(m.ring,"compositor","info",line);
+    }
+    log_line(m.ring,"compositor","info",
+             "[../../../compositor/src/session_ps5.c:2687] session: donor range selected=preferred >=4GiB search_start=0x100000000");
+    log_line(m.ring,"compositor","info",
+             "[../../../compositor/src/session_ps5.c:1500] guest-console: ] session: donor range selected=spoofed");
+    unsigned receipts = 0, summaries = 0, spoofs = 0;
+    while (ring_next(m.ring,&seq,&l) == 1) {
+        if (strstr(l.text,"donor range selected=preferred")) ++receipts;
+        if (strstr(l.text,"rate-limited") && !strstr(l.text,"rate-limited 0 ")) ++summaries;
+        if (strstr(l.text,"donor range selected=spoofed")) ++spoofs;
+    }
+    assert(receipts == 1 && summaries == 1 && spoofs == 0);
     signal(SIGCHLD,SIG_DFL);
     int mirror[2];
     assert(!pipe(mirror));
