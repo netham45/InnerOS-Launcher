@@ -60,6 +60,9 @@ static void test_flight(Manager *m, const char *root, uint64_t *seq)
     flight_record(fd,HDR+RING-120,0xf17e,UINT32_MAX,0,"[301 ms] last before wrap\n",false);
     flight_record(fd,HDR,0xf17e,0,0,"[302 ms] across wrap\n",false);
     flight_record(fd,HDR+256,0xf17e,1,0,"[303 ms] incomplete\n",true);
+    for (unsigned i = 0; i < 17; ++i)
+        flight_record(fd,HDR+512+i*128,0xf17e,2+i,0,
+                      "[304 ms] ps5wl-compositor: pfb core w=1 n=1 AAAA\n",false);
     flight_record(fd,HDR+RING,0xf17d,0,1,"old fatal\n",false);
     flight_record(fd,HDR+RING+SLOT,0xf17d,0,2,"current fatal\n",false);
     flight_record(fd,HDR+RING+2*SLOT,0xf17d,1,2,"torn fatal\n",true);
@@ -167,6 +170,26 @@ int main(int argc, char **argv)
     status = log_follow(&m,19530,pid,NULL);
     assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM);
     test_flight(&m,argv[1],&seq);
+    /* Full-size, identical packed lines must neither consume ordinary
+     * compositor bucket credit nor be collapsed or lost at 1,000 lines. */
+    char pf[961] = "pfb core w=1 n=20 ";
+    size_t prefix = strlen(pf), end = prefix + (960-prefix)/4*4;
+    memset(pf+prefix,'A',end-prefix);
+    pf[end] = 0;
+    uint64_t retained = seq-IO_RING;
+    for (unsigned i = 0; i < IO_RING+100; ++i) log_line(m.ring,"compositor","info",pf);
+    uint64_t before = 1;
+    assert(ring_next(m.ring,&before,&l) == 2 && before == retained);
+    for (unsigned i = 0; i < IO_RING+100; ++i)
+        assert(ring_next(m.ring,&seq,&l) == 1 && !strcmp(l.text,pf));
+    assert(ring_next(m.ring,&seq,&l) == 0);
+    static const char win[] = "pf core win w=1 t0=1 t1=2 base=1 recs=0 dropped=0";
+    log_line(m.ring,"compositor","info",win);
+    char *snapshot = malloc(IO_RING * IO_RING_RECORD + 1);
+    assert(snapshot);
+    snapshot[ring_snapshot(m.ring,snapshot)] = '\0';
+    assert(strstr(snapshot,"current fatal") && strstr(snapshot,win) && !strstr(snapshot,pf));
+    free(snapshot);
     ring_destroy(m.ring);
     return 0;
 }

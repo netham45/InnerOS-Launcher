@@ -20,6 +20,9 @@
 #define SOURCES 16
 #define BURST 100000
 #define PER_MS 20
+/* Preserve one whole simultaneous core/gpud/comp window (12,000 lines)
+ * plus ordinary log traffic and reconnect latency. Allocated only on PF. */
+#define PF_REPLAY_LINES 16384u
 
 typedef struct {
     char name[24], previous[1025], level[12];
@@ -30,8 +33,11 @@ typedef struct {
 struct Ring {
     pthread_mutex_t lock;
     LogLine lines[IO_RING];
+    LogLine *history;
+    unsigned capacity;
+    bool pf_seen;
     Filter filters[SOURCES];
-    uint64_t next, limit, bytes;
+    uint64_t next, oldest, limit, bytes;
     int out;
     char path[PATH_MAX], old[PATH_MAX];
 };
@@ -40,7 +46,8 @@ Ring *ring_create(const char *root, unsigned max_mib)
 {
     Ring *r = calloc(1, sizeof(*r));
     if (!r) return NULL;
-    r->out = -1; r->next = 1; r->limit = (uint64_t)max_mib * 1024 * 512;
+    r->out = -1; r->next = r->oldest = 1; r->limit = (uint64_t)max_mib * 1024 * 512;
+    r->history = r->lines; r->capacity = IO_RING;
     pthread_mutex_init(&r->lock, NULL);
     if (path_make(r->path,root,"logs/manager.log") || path_make(r->old,root,"logs/manager.log.1")) {
         ring_destroy(r); return NULL;
@@ -58,6 +65,7 @@ void ring_destroy(Ring *r)
     if (!r) return;
     if (r->out >= 0) close(r->out);
     pthread_mutex_destroy(&r->lock);
+    if (r->history != r->lines) free(r->history);
     free(r);
 }
 
@@ -162,7 +170,8 @@ static void persist(Ring *r, const char *source, const char *level, const char *
 static void store(Ring *r, const char *src, const char *level, const char *text)
 {
     uint64_t seq = r->next++;
-    LogLine *l = &r->lines[(seq-1) % IO_RING];
+    if (seq - r->oldest >= r->capacity) r->oldest = seq-r->capacity+1;
+    LogLine *l = &r->history[(seq-1) % r->capacity];
     l->seq = seq; l->ms = epoch_ms();
     snprintf(l->source,sizeof(l->source),"%s",src);
     snprintf(l->level,sizeof(l->level),"%s",level);
@@ -240,12 +249,61 @@ static bool donor_receipt(const char *source, const char *text)
     return file && file < end;
 }
 
+static bool profiling_line(const char *source, const char *text)
+{
+    return !strcmp(source,"compositor") &&
+        (!strncmp(text,"pf core ",8) || !strncmp(text,"pf comp ",8) ||
+         !strncmp(text,"pf gpud ",8) || !strncmp(text,"pfb core ",9) ||
+         !strncmp(text,"pfb comp ",9) || !strncmp(text,"pfb gpud ",9) ||
+         !strncmp(text,"pf transport: ",14));
+}
+
+/* Caller has already recognized profiling_line(). */
+static bool profiling_receipt(const char *text)
+{
+    const char *kind = text+8; /* after 'pf <four-letter layer> ' */
+    return !strncmp(text,"pf transport: ",14) ||
+        (!strncmp(text,"pf ",3) && (!strncmp(kind,"win ",4) ||
+          !strncmp(kind,"clock ",6) || !strncmp(kind,"drop ",5)));
+}
+
+static bool diagnostic_line(const LogLine *line)
+{
+    return !profiling_line(line->source,line->text) || profiling_receipt(line->text);
+}
+
+static void store_profiling(Ring *r, const char *src, const char *level, const char *text)
+{
+    if (!r->pf_seen) {
+        r->pf_seen = true;
+        LogLine *history = malloc(PF_REPLAY_LINES * sizeof(*history));
+        if (history) {
+            for (uint64_t i = r->oldest; i < r->next; ++i)
+                history[(i-1) % PF_REPLAY_LINES] = r->lines[(i-1) % IO_RING];
+            r->history = history;
+            r->capacity = PF_REPLAY_LINES;
+        } else {
+            store(r,"compositor","error","pf transport: manager could not allocate replay history");
+        }
+    }
+    store(r,src,level,text);
+}
+
 void log_line(Ring *r, const char *source, const char *level, const char *text)
 {
     char b[1025], src[24];
     clean(b,text);
     snprintf(src,sizeof(src),"%s",source);
     pthread_mutex_lock(&r->lock);
+    if (profiling_line(src,b)) {
+        /* The authenticated WS collector is the PF record archive. Mirror
+         * only window receipts/calibration/loss, not packed batches or
+         * high-volume identity rows, to the blocking disk and loader relay. */
+        if (profiling_receipt(b)) persist(r,src,level,b);
+        store_profiling(r,src,level,b);
+        pthread_mutex_unlock(&r->lock);
+        return;
+    }
     persist(r,src,level,b);
     uint64_t now = mono_ms();
     Filter *f = &r->filters[SOURCES-1];
@@ -276,11 +334,11 @@ void log_line(Ring *r, const char *source, const char *level, const char *text)
 int ring_next(Ring *r, uint64_t *seq, LogLine *line)
 {
     pthread_mutex_lock(&r->lock);
-    uint64_t first = r->next > IO_RING ? r->next-IO_RING : 1;
+    uint64_t first = r->oldest;
     int result = 0;
     if (!*seq) *seq = first;
     if (*seq < first) { *seq = first; result = 2; }
-    else if (*seq < r->next) { *line = r->lines[(*seq-1) % IO_RING]; ++*seq; result = 1; }
+    else if (*seq < r->next) { *line = r->history[(*seq-1) % r->capacity]; ++*seq; result = 1; }
     pthread_mutex_unlock(&r->lock);
     return result;
 }
@@ -289,9 +347,15 @@ size_t ring_snapshot(Ring *r, char out[IO_RING * IO_RING_RECORD])
 {
     size_t size = 0;
     pthread_mutex_lock(&r->lock);
-    uint64_t first = r->next > IO_RING ? r->next-IO_RING : 1;
+    uint64_t first = r->next;
+    unsigned count = 0;
+    while (first > r->oldest && count < IO_RING) {
+        --first;
+        if (diagnostic_line(&r->history[(first-1) % r->capacity])) ++count;
+    }
     for (uint64_t i=first; i<r->next; ++i) {
-        const LogLine *l = &r->lines[(i-1) % IO_RING];
+        const LogLine *l = &r->history[(i-1) % r->capacity];
+        if (!diagnostic_line(l)) continue;
         /* The fixed maximum field widths fit well inside IO_RING_RECORD. */
         size += (size_t)snprintf(out+size,IO_RING_RECORD,"[%" PRIu64 " ms] #%" PRIu64 " %s %s: %s\n",
                                  l->ms,l->seq,l->source,l->level,l->text);
@@ -319,6 +383,10 @@ static bool ingest(Ring *r, char *b, SwapFailure *swap)
         char *end = strstr(prefix+2,": ");
         if (end) text = end+2;
     }
+    if (profiling_line(source,text)) {
+        log_line(r,source,"info",text);
+        return false;
+    }
     if (strstr(text,"guest-console:")) source = "guest-console";
     else if (strstr(text,"guest-process:")) source = "guest-process";
     if (!strcmp(source,"compositor")) swap_failure(text,swap);
@@ -345,7 +413,7 @@ static int process_exit_status(int watch)
 int log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
 {
     int fd = -1;
-    char line[1025], buf[4096];
+    char line[1025], buf[16384];
     size_t used = 0;
     bool clipped = false;
     bool ready = false;
@@ -366,28 +434,40 @@ int log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
     } else status = -errno;
 #endif
     uint64_t grace = mono_ms()+500;
+    bool exited = false;
     for (;;) {
 #if defined(INNEROS_PS5) || defined(__FreeBSD__)
-        if (watch >= 0) {
+        if (!exited && watch >= 0) {
             status = process_exit_status(watch);
-            if (status >= 0) break;
+            exited = status >= 0;
         }
 #else
         int result;
-        if (waitpid(pid,&result,WNOHANG) == pid) {
+        if (!exited && waitpid(pid,&result,WNOHANG) == pid) {
             status = result;
-            break;
+            exited = true;
         }
 #endif
-        if (kill(pid,0) < 0 && errno != EPERM && mono_ms() >= grace) break;
+        if (!exited && kill(pid,0) < 0 && errno != EPERM && mono_ms() >= grace) exited = true;
         if (fd < 0) {
+            if (exited) break;
             fd = loop_connect(port,100);
             if (fd < 0) { poll(NULL,0,100); continue; }
         }
         struct pollfd p = {fd,POLLIN,0};
-        if (poll(&p,1,200) <= 0) continue;
+        /* Process-exit notification can precede the last TCP data. Drain
+         * the connected stream before handing it off to session teardown. */
+        int polled = poll(&p,1,200);
+        if (polled < 0 && errno == EINTR) continue;
+        if (polled <= 0) { if (exited) break; continue; }
         ssize_t n = read(fd,buf,sizeof(buf));
-        if (n <= 0) { close(fd); fd = -1; used = 0; clipped = false; poll(NULL,0,100); continue; }
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            close(fd); fd = -1; used = 0; clipped = false;
+            if (exited) break;
+            poll(NULL,0,100);
+            continue;
+        }
         for (ssize_t i = 0; i < n; ++i) {
             if (buf[i] == '\n') {
                 if (used && line[used-1] == '\r') --used;
@@ -510,6 +590,7 @@ static void *serve_log(void *context)
             pthread_mutex_unlock(&m->lock);
             continue;
         }
+        pthread_mutex_unlock(&m->lock);
         for (size_t i = 1; i < count; ++i) if (sockets[i].fd >= 0 && sockets[i].revents) {
             /* The collector never writes; POLLIN also detects an idle peer closing. */
             relay_close(sockets,i);
@@ -538,6 +619,7 @@ static void *serve_log(void *context)
             }
             connected |= remote[i] && sockets[i].fd >= 0;
         }
+        pthread_mutex_lock(&m->lock);
         if (connected != m->log_pc_connected) {
             m->log_pc_connected = connected;
             pthread_cond_broadcast(&m->changed);

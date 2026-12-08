@@ -107,6 +107,12 @@ static void recover_tail(Ring *ring, int fd, uint64_t run, uint64_t start_ms)
                 ms = ms*10 + (unsigned)(*text-'0');
             if (ms < start_ms || end-text < 4 || memcmp(text," ms]",4)) continue;
             text += 4;
+            /* The flight recorder is also a mirror of TCP 9530. A packed
+             * burst is not crash context and must not consume tail slots
+             * or re-enter the manager's ordinary disk writer. */
+            static const char packed[] = " ps5wl-compositor: pfb ";
+            if ((size_t)(end-text) >= sizeof(packed)-1 &&
+                !memcmp(text,packed,sizeof(packed)-1)) continue;
             if ((size_t)(end-text) >= marker_len && !memcmp(text,marker,marker_len)) {
                 first = seq;
                 have_first = true;

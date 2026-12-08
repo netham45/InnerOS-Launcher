@@ -2,6 +2,7 @@
 #include "inneros.h"
 #include "digest.h"
 #include <fcntl.h>
+#include <errno.h>
 #include <poll.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -17,9 +18,34 @@ static int frame(int fd, unsigned op, const char *s, size_t n)
     if (n < 126) h[1] = (unsigned char)n;
     else { h[1] = 126; h[2] = n >> 8; h[3] = n & 255; hlen = 4; }
     struct iovec parts[] = {{h,hlen},{(void *)s,n}};
-    /* A partial frame cannot be completed without delaying other viewers.
-     * Close instead, and the client can replay from its last complete seq. */
-    return writev(fd,parts,2) == (ssize_t)(hlen+n) ? 0 : -1;
+    /* Each viewer has its own thread. Finish partial frames and give a
+     * momentarily full socket time to drain; evict a stalled viewer instead
+     * of letting it hold a slot forever. The cursor remains replayable. */
+    uint64_t deadline = 0;
+    unsigned at = 0;
+    while (at < sizeof(parts)/sizeof(*parts)) {
+        ssize_t sent = writev(fd,parts+at,(int)(sizeof(parts)/sizeof(*parts)-at));
+        if (sent > 0) {
+            size_t bytes = (size_t)sent;
+            while (at < sizeof(parts)/sizeof(*parts) && bytes >= parts[at].iov_len)
+                bytes -= parts[at++].iov_len;
+            if (at < sizeof(parts)/sizeof(*parts)) {
+                parts[at].iov_base = (char *)parts[at].iov_base+bytes;
+                parts[at].iov_len -= bytes;
+            }
+            continue;
+        }
+        if (sent < 0 && errno == EINTR) continue;
+        if (sent == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) return -1;
+        uint64_t now = mono_ms();
+        if (!deadline) deadline = now+2000;
+        if (now >= deadline) return -1;
+        struct pollfd p = {fd,POLLOUT,0};
+        int rc = poll(&p,1,(int)(deadline-now));
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc <= 0 || !(p.revents & POLLOUT)) return -1;
+    }
+    return 0;
 }
 
 static char *json_string(char *out, const char *s)
@@ -97,7 +123,6 @@ void ws_serve(Manager *m, int fd, const char *session, const char *key, uint64_t
     int sendbuf = 32768;
     setsockopt(fd,SOL_SOCKET,SO_SNDBUF,&sendbuf,sizeof(sendbuf));
     if (fcntl(fd,F_SETFL,O_NONBLOCK) < 0) goto end;
-    bool live = false;
     uint64_t ping = mono_ms(), last = ping;
     size_t used = 0;
     unsigned char input[131];
@@ -111,11 +136,11 @@ void ws_serve(Manager *m, int fd, const char *session, const char *key, uint64_t
         for (unsigned i = 0; i < 16; ++i) {
             int n = ring_next(m->ring,&seq,&l);
             pending = n != 0;
-            if (!n) { live = true; break; }
+            if (!n) break;
             if (n == 2) {
                 char gap[80];
                 size_t size = (size_t)snprintf(gap,sizeof(gap),"{\"gap\":true,\"from\":%llu}",(unsigned long long)seq);
-                if (live || frame(fd,1,gap,size)) goto end;
+                if (frame(fd,1,gap,size)) goto end;
             } else if (line_frame(fd,&l)) goto end;
         }
         uint64_t now = mono_ms();
