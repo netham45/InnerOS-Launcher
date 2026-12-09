@@ -133,6 +133,13 @@ int main(int argc, char **argv)
         if (strstr(l.text,"donor range selected=spoofed")) ++spoofs;
     }
     assert(receipts == 1 && summaries == 1 && spoofs == 0);
+    /* The burst test above deliberately drains the compositor's allowance.
+     * Give the independent TCP transport test a fresh ring/filter state. */
+    Ring *prior_ring = m.ring;
+    uint64_t prior_seq = seq;
+    m.ring = ring_create(argv[1],1);
+    assert(m.ring);
+    seq = 1;
     signal(SIGCHLD,SIG_DFL);
     int mirror[2];
     assert(!pipe(mirror));
@@ -143,6 +150,9 @@ int main(int argc, char **argv)
         assert(dup2(mirror[1],STDERR_FILENO) == STDERR_FILENO);
         close(mirror[1]);
         assert(!ps5log_init("frontend",19530));
+        /* Keep the producer alive until the manager has actually connected;
+         * a dead producer cannot replay its TCP ring to a late subscriber. */
+        assert(!ps5log_wait_client(2000));
         ps5log("logger test line");
         ps5log_ring("logger TCP-only line");
         ps5log_flush_wait(400);
@@ -169,6 +179,9 @@ int main(int argc, char **argv)
     }
     status = log_follow(&m,19530,pid,NULL);
     assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM);
+    ring_destroy(m.ring);
+    m.ring = prior_ring;
+    seq = prior_seq;
     test_flight(&m,argv[1],&seq);
     /* Full-size, identical packed lines must neither consume ordinary
      * compositor bucket credit nor be collapsed or lost at 1,000 lines. */
