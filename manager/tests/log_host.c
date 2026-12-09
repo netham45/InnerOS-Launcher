@@ -190,6 +190,30 @@ int main(int argc, char **argv)
     snapshot[ring_snapshot(m.ring,snapshot)] = '\0';
     assert(strstr(snapshot,"current fatal") && strstr(snapshot,win) && !strstr(snapshot,pf));
     free(snapshot);
+    /* Capture-critical console lines bypass the manager's separate
+     * guest-console burst, including back-to-back identical measurements. */
+    for (unsigned i = 0; i < 120; ++i) {
+        char line[120];
+        snprintf(line,sizeof(line),"[../../../compositor/src/session_ps5.c:157] guest-console: ordinary %u",i);
+        log_line(m.ring,"guest-console","info",line);
+    }
+    const char *const capture[] = {
+        "[../../../compositor/src/session_ps5.c:157] guest-console: ps5: blkdiag disk=vda write_queue n=1",
+        "[../../../compositor/src/session_ps5.c:157] guest-console: ps5: ft blk.qw_wr n=1",
+        "[../../../compositor/src/session_ps5.c:157] guest-console: ps5: gpu SET_SCANOUT rejected check=1"
+    };
+    for (unsigned i = 0; i < 3; ++i)
+        log_line(m.ring,"guest-console","info",capture[i]);
+    log_line(m.ring,"guest-console","info",capture[0]);
+    log_line(m.ring,"guest-console","info",
+             "[../../../compositor/src/session_ps5.c:157] guest-console: ps5: unrelated");
+    unsigned captured = 0, not_captured = 0;
+    while (ring_next(m.ring,&seq,&l) == 1) {
+        for (unsigned i = 0; i < 3; ++i)
+            if (!strcmp(l.text,capture[i])) ++captured;
+        if (strstr(l.text,"ps5: unrelated")) ++not_captured;
+    }
+    assert(captured == 4 && not_captured == 0);
     ring_destroy(m.ring);
     return 0;
 }

@@ -267,6 +267,19 @@ static bool profiling_receipt(const char *text)
           !strncmp(kind,"clock ",6) || !strncmp(kind,"drop ",5)));
 }
 
+/* These console measurements are needed even when the guest-console source
+ * has exhausted its manager burst. Do not exempt guest-process lookalikes. */
+static bool capture_receipt(const char *source, const char *text)
+{
+    if (strcmp(source, "guest-console")) return false;
+    const char *prefix = strstr(text, "] guest-console: ps5: ");
+    if (!prefix) return false;
+    const char *line = prefix + sizeof("] guest-console: ") - 1;
+    return !strncmp(line, "ps5: blkdiag ", 13) ||
+        !strncmp(line, "ps5: ft blk.", 12) ||
+        !strncmp(line, "ps5: gpu SET_SCANOUT rejected", 29);
+}
+
 static bool diagnostic_line(const LogLine *line)
 {
     return !profiling_line(line->source,line->text) || profiling_receipt(line->text);
@@ -314,7 +327,7 @@ void log_line(Ring *r, const char *source, const char *level, const char *text)
     if (!f->name[0]) { strcpy(f->name, f == &r->filters[SOURCES-1] ? "other" : src); f->credit = BURST; f->at = now; }
     uint64_t credit = f->credit + (now - f->at) * PER_MS;
     f->at = now; f->credit = credit > BURST ? BURST : (unsigned)credit;
-    bool receipt = donor_receipt(src,b);
+    bool receipt = donor_receipt(src,b) || capture_receipt(src,b);
     if (!receipt && !strcmp(b,f->previous) && !strcmp(level,f->level)) ++f->repeats;
     else if (!receipt && f->credit < 1000) ++f->dropped;
     else {
