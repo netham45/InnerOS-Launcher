@@ -8,7 +8,6 @@
 #include <errno.h>
 #include <ps5/kernel.h>
 #include <signal.h>
-#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sysctl.h>
@@ -42,14 +41,6 @@ void platform_diagnostics_info(json_object *system)
 }
 
 static Ring *logs;
-void ps5log(const char *fmt,...)
-{
-    char line[1025];
-    va_list ap; va_start(ap,fmt);
-    vsnprintf(line,sizeof(line),fmt,ap);
-    va_end(ap);
-    log_line(logs,"hbldr","info",line);
-}
 
 static void *open_shell_module(const char *name)
 {

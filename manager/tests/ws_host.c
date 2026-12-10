@@ -35,7 +35,7 @@ int main(int argc,char **argv)
     signal(SIGPIPE,SIG_IGN);
     char dir[PATH_MAX];
     assert(!path_make(dir,argv[1],"logs") && !mkdirs(dir,0700));
-    Manager m={.lock=PTHREAD_MUTEX_INITIALIZER,.changed=PTHREAD_COND_INITIALIZER,.ring=ring_create(argv[1],1)};
+    Manager m={.lock=PTHREAD_MUTEX_INITIALIZER,.changed=PTHREAD_COND_INITIALIZER,.ring=ring_create()};
     assert(m.ring);
     char line[1025]; memset(line,'x',1024); line[1024]=0;
     for (unsigned i=0;i<1100;++i) {

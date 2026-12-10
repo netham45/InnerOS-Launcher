@@ -160,7 +160,6 @@ def enable_swap(root, port):
     stage.touch()
     code, _, body = request(LOCAL,port,SWAP_API,'POST',{'swap_gib':1},**HEAD)
     assert code == 409 and f'allocate swap image (errno {errno.EEXIST})' in json.loads(body)['error']
-    assert f'Could not allocate swap image (errno {errno.EEXIST})' in (root/'logs/manager.log').read_text()
     assert not swap.exists() and json.loads(request(LOCAL,port,'/api/settings')[2])['swap_gib'] == 0
     stage.unlink()
     assert request(LOCAL,port,SWAP_API,'POST',{'swap_gib':1},**HEAD)[0]==204

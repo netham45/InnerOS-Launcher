@@ -402,7 +402,7 @@ static const char *loader_status_error(int status)
 
 static int loader_step_owned(Manager *m, const char *runtime, bool want_pc, int *pc, char error[IO_ERROR])
 {
-    char path[PATH_MAX], blob[PATH_MAX], request[PATH_MAX], elf[PATH_MAX], log[PATH_MAX], identity[PATH_MAX];
+    char path[PATH_MAX], blob[PATH_MAX], request[PATH_MAX], elf[PATH_MAX], identity[PATH_MAX];
     path_make(path,m->root,"run/boot.json");
     path_make(blob,m->root,"core/lkl-core-ps5.blob");
     path_make(request,m->root,"core/session.cfg");
@@ -429,15 +429,14 @@ static int loader_step_owned(Manager *m, const char *runtime, bool want_pc, int 
         snprintf(error,IO_ERROR,"Core asset missing or invalid: %s",strerror(errno)); return -1;
     }
     for (unsigned attempt = 0; attempt < 2; ++attempt) {
-        /* Each attempt gets its own log and in-progress record. */
+        /* Each attempt retains its progress in the TCP collector and manager ring. */
         b.incomplete = true; ++b.step;
         if (boot_write(path,&b)) log_line(m->ring,"manager","error","Could not write run/boot.json; continuing");
         if (decision && platform_load(elf,false)) {
             snprintf(error,IO_ERROR,"Could not start the loader"); return -1;
         }
-        path_make(log,m->root,"logs/loader-%s-%u.log",b.id,b.step);
         AckResult ack;
-        if (loader_collect(m->ring,LOADER_PORT,pc,want_pc && *pc < 0,log,120000,120000,&ack,error)) return -1;
+        if (loader_collect(m->ring,LOADER_PORT,pc,want_pc && *pc < 0,120000,120000,&ack,error)) return -1;
         if (ack.status != LOADER_FW_TABLE_MISSING) {
             const char *known = loader_status_error(ack.status);
             if (known) { snprintf(error,IO_ERROR,"%s",known); return -1; }
@@ -613,7 +612,6 @@ static void *run(void *arg)
     m->phase = RUN_FRONTEND;
     pthread_mutex_unlock(&m->lock);
     apply_venus_profile(r);
-    uint64_t old_flight = log_flight_run(m);
     *error = '\0';
     pid_t pid = platform_compositor(&r->launch,r->dashboard,error);
     if (pid <= 0 && *error) { report(m,error); goto end; }
@@ -644,7 +642,6 @@ static void *run(void *arg)
         else
             snprintf(detail,sizeof(detail),"Compositor pid=%d wait status=0x%x",pid,wait_status);
         log_line(m->ring,"manager","error",detail);
-        log_flight_recover(m,old_flight);
         report(m,"Compositor did not write a session result"); json_object_put(reply); goto end;
     }
     const char *reason = string_field(last,"reason");

@@ -161,7 +161,7 @@ static int collect(Diagnostics *d, const char *path)
     } else if (errno != ENOENT) goto out;
     int run = open_dir(root,"run");
     if (run >= 0) {
-        rc = add_file(d,run,"run/","manager-startup.log") || add_file(d,run,"run/","last_session.json") ||
+        rc = add_file(d,run,"run/","last_session.json") ||
              add_file(d,run,"run/","boot.json") ? -1 : 0;
         int saved = errno;
         close(run);

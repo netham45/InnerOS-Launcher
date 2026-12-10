@@ -101,15 +101,13 @@ def run(exe, root):
             # A plausible firmware layout is archived only as a file. The
             # exporter is shared by host and PS5 and adds no kernel members.
             assert set(archive.getnames()) == {*artifacts, 'NOTICE.txt',
-                                                'system.json', 'manager.json', 'logs/manager.log',
-                                                'run/manager-startup.log', 'ring.log', 'bundle-versions.json'}
+                                                'system.json', 'manager.json', 'ring.log', 'bundle-versions.json'}
             assert all(m.isfile() and m.mode == 0o600 for m in archive)
             read = lambda name: archive.extractfile(name).read()
             for path, data in artifacts.items():
                 assert read(path) == data, path
-            assert b'InnerOS manager listening' in read('logs/manager.log')
             assert b'InnerOS manager listening' in read('ring.log')
-            assert b'HTTP ready' in read('run/manager-startup.log')
+            assert b'HTTP ready' in read('ring.log')
             assert b'may contain sensitive data' in read('NOTICE.txt') and b'NEVER share it publicly' in read('NOTICE.txt')
             assert b'kernel image' in read('NOTICE.txt')
             assert json.loads(read('bundle-versions.json')) == versions

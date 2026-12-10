@@ -14,23 +14,30 @@
 
 #define PS5_RUNTIME_SOCKETS "/system_tmp/inneros"
 #define PS5_OLD_RUNTIME_SOCKETS IO_ROOT "/run/sock"
+#include "ps5log.h"
+#define MANAGER_STARTUP_LOG_PORT 9645
 #endif
 
-static void startup_note(int fd, const char *stage, const char *detail)
+static Ring *startup_ring;
+
+static void startup_note(const char *stage, const char *detail)
 {
     int saved = errno;
     char line[IO_ERROR+96];
-    int n = snprintf(line,sizeof(line),"%s%s%s\n",stage,detail ? ": " : "",detail ? detail : "");
-    if (n>0 && (size_t)n<sizeof(line)) {
-        if (fd>=0) (void)fd_write(fd,line,(size_t)n);
+    int n = snprintf(line,sizeof(line),"%s%s%s",stage,detail ? ": " : "",detail ? detail : "");
+    if (n > 0 && (size_t)n < sizeof(line)) {
+        if (startup_ring) log_line(startup_ring,"manager","info",line);
 #ifdef INNEROS_PS5
-        klog_printf("InnerOS manager: %s",line);
+        ps5log_ring("%s",line);
+        klog_printf("InnerOS manager: %s\n",line);
+#else
+        if (!startup_ring) fprintf(stderr,"%s\n",line);
 #endif
     }
     errno = saved;
 }
 
-static int startup_failed(int fd, const char *stage, const char *detail)
+static int startup_failed(const char *stage, const char *detail)
 {
     char reason[128];
     if (!detail || !*detail) {
@@ -38,10 +45,9 @@ static int startup_failed(int fd, const char *stage, const char *detail)
         snprintf(reason,sizeof(reason),"errno=%d (%s)",error,strerror(error));
         detail = reason;
     }
-    startup_note(fd,stage,detail);
-    if (fd>=0) close(fd);
-#ifndef INNEROS_PS5
-    fprintf(stderr,"%s: %s\n",stage,detail);
+    startup_note(stage,detail);
+#ifdef INNEROS_PS5
+    ps5log_flush_wait(300);
 #endif
     return 1;
 }
@@ -69,31 +75,31 @@ int main(int argc, char **argv)
     (void)argc; (void)argv;
     syscall(SYS_thr_set_name,-1,"inneros-manager");
     klog_puts("InnerOS manager: main entered");
+    if (ps5log_init("inneros-manager-startup",MANAGER_STARTUP_LOG_PORT))
+        klog_perror("InnerOS manager startup TCP logger");
+    ps5log_ring("main entered");
     /* Keep ownership until exit, including while starting up or draining clients. */
-    if (mkdirs(IO_ROOT "/run",0700) || ps5_manager_lock()<0) {
-        klog_perror("InnerOS manager ownership");
-        return 1;
-    }
+    if (mkdirs(IO_ROOT "/run",0700) || ps5_manager_lock()<0)
+        return startup_failed("InnerOS manager ownership",NULL);
 #endif
     if (*root != '/' || strlen(root) > 256 || strpbrk(root,"\r\n:|")) return 2;
     strcpy(m.root,root);
     signal(SIGPIPE,SIG_IGN);
     char startup_path[PATH_MAX];
-    if (path_make(startup_path,root,"run") || mkdirs(startup_path,0700) ||
-        path_make(startup_path,root,"run/manager-startup.log")) return startup_failed(-1,"Startup log path",NULL);
-    int startup = open(startup_path,O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC,0600);
-    startup_note(startup,"Preparing directories",NULL);
+    if (path_make(startup_path,root,"run") || mkdirs(startup_path,0700))
+        return startup_failed("Startup directory",NULL);
+    startup_note("Preparing directories",NULL);
     const char *dirs[] = {"configs","state","disks","logs","core","bin","native/cache","native/pulse","native/log","installer"};
     for (size_t i = 0; i < sizeof(dirs)/sizeof(*dirs); ++i) {
         char path[PATH_MAX];
-        if (path_make(path,root,"%s",dirs[i]) || mkdirs(path,0700)) return startup_failed(startup,"InnerOS directory",NULL);
+        if (path_make(path,root,"%s",dirs[i]) || mkdirs(path,0700)) return startup_failed("InnerOS directory",NULL);
     }
     char settings[PATH_MAX], error[IO_ERROR];
-    if (path_make(settings,root,"manager.yaml")) return startup_failed(startup,"Settings path",NULL);
+    if (path_make(settings,root,"manager.yaml")) return startup_failed("Settings path",NULL);
     struct stat st;
     bool first = lstat(settings,&st) && errno == ENOENT;
     if (first) {
-        startup_note(startup,"Writing default settings",NULL);
+        startup_note("Writing default settings",NULL);
         m.cfg = (Settings){.bind = "127.0.0.1",.port = IO_PORT,.max_mib = 16,
             .mesa_cache = IO_MESA_CACHE_DEFAULT,
             .failed_unit_diag = false,
@@ -101,46 +107,46 @@ int main(int argc, char **argv)
 #ifdef INNEROS_PS5
         strcpy(m.cfg.sockets,PS5_RUNTIME_SOCKETS);
 #else
-        if (path_make(m.cfg.sockets,root,"run/sock")) return startup_failed(startup,"Socket directory path",NULL);
+        if (path_make(m.cfg.sockets,root,"run/sock")) return startup_failed("Socket directory path",NULL);
 #endif
-        if (settings_save(settings,&m.cfg)) return startup_failed(startup,"Write settings",NULL);
+        if (settings_save(settings,&m.cfg)) return startup_failed("Write settings",NULL);
     }
-    startup_note(startup,"Loading settings",NULL);
-    if (settings_load(settings,&m.cfg,error)) return startup_failed(startup,"Load settings",error);
+    startup_note("Loading settings",NULL);
+    if (settings_load(settings,&m.cfg,error)) return startup_failed("Load settings",error);
     char features_path[PATH_MAX];
-    if (path_make(features_path,root,IO_FEATURES)) return startup_failed(startup,"Component features path",NULL);
+    if (path_make(features_path,root,IO_FEATURES)) return startup_failed("Component features path",NULL);
     json_object *features = json_file(features_path);
     m.stripe_ok = stripe_feature(field(features,"core")) && stripe_feature(field(features,"frontend"));
     json_object_put(features);
 #ifdef INNEROS_PS5
-    if (m.cfg.port != IO_PORT) return startup_failed(startup,"Load settings","http.port does not match the PS5 manager port");
+    if (m.cfg.port != IO_PORT) return startup_failed("Load settings","http.port does not match the PS5 manager port");
     /* The previous factory path is on /data, where PS5 Unix socket bind fails. */
     if (!strcmp(m.cfg.sockets,PS5_OLD_RUNTIME_SOCKETS)) {
         strcpy(m.cfg.sockets,PS5_RUNTIME_SOCKETS);
-        startup_note(startup,"Migrating socket directory",m.cfg.sockets);
-        if (settings_save(settings,&m.cfg)) return startup_failed(startup,"Save migrated socket directory",NULL);
+        startup_note("Migrating socket directory",m.cfg.sockets);
+        if (settings_save(settings,&m.cfg)) return startup_failed("Save migrated socket directory",NULL);
     }
 #endif
-    startup_note(startup,"Binding HTTP listener",NULL);
+    startup_note("Binding HTTP listener",NULL);
     int fd = http_listen(m.cfg.bind,m.cfg.port);
-    if (fd < 0) return startup_failed(startup,"Bind manager",NULL);
-    startup_note(startup,"Loading access token",NULL);
-    if (token_load(&m)) return startup_failed(startup,"Load access token",NULL);
-    startup_note(startup,"Recovering and migrating shared swap",NULL);
-    if (swap_migrate(&m,settings)) return startup_failed(startup,"Recover or migrate shared swap",NULL);
-    startup_note(startup,"Preparing sockets and log ring",NULL);
-    if (mkdirs(m.cfg.sockets,0700) || !(m.ring = ring_create(root,m.cfg.max_mib)))
-        return startup_failed(startup,"Initialize sockets or log ring",NULL);
+    if (fd < 0) return startup_failed("Bind manager",NULL);
+    startup_note("Loading access token",NULL);
+    if (token_load(&m)) return startup_failed("Load access token",NULL);
+    startup_note("Recovering and migrating shared swap",NULL);
+    if (swap_migrate(&m,settings)) return startup_failed("Recover or migrate shared swap",NULL);
+    startup_note("Preparing sockets and log ring",NULL);
+    if (mkdirs(m.cfg.sockets,0700) || !(m.ring = ring_create()))
+        return startup_failed("Initialize sockets or log ring",NULL);
+    startup_ring = m.ring;
     log_serve(&m);
     pc_collector_serve(&m);
     log_line(m.ring,"manager","info","InnerOS manager listening");
-    startup_note(startup,"Initializing platform",NULL);
+    startup_note("Initializing platform",NULL);
     if (platform_init(&m,first)) {
         log_line(m.ring,"manager","error","Platform initialization failed");
-        return startup_failed(startup,"Initialize platform","See manager.log for the platform error");
+        return startup_failed("Initialize platform","See the PC collector or manager ring for the platform error");
     }
-    startup_note(startup,"HTTP ready",NULL);
-    if (startup>=0) close(startup);
+    startup_note("HTTP ready",NULL);
     int rc = http_serve(&m,fd);
     close(fd);
     pthread_mutex_lock(&m.lock);

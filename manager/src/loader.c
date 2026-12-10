@@ -27,14 +27,6 @@ int loader_request(const char *blob, const char *config)
     return atomic_write(config,line,sizeof(line)-1,0600);
 }
 
-static int durable(int fd, const char *s)
-{
-    char stamp[40];
-    uint64_t now = epoch_ms();
-    int n = snprintf(stamp,sizeof(stamp),"%llu.%03u ",(unsigned long long)(now/1000),(unsigned)(now%1000));
-    return fd_write(fd,stamp,(size_t)n) || fd_write(fd,s,strlen(s)) || fd_write(fd,"\n",1) || fsync(fd) ? -1 : 0;
-}
-
 static bool data_line(const char *s)
 {
     static const char *const names[] = {"ring","ring-header","ring0","ring0-header","klog-pre","klog-post","sys-buf"};
@@ -111,26 +103,26 @@ static void pc_forward(Ring *ring, int *pc, const char *line, bool terminal, uns
     close(*pc); *pc = -1;
 }
 
-int loader_collect(Ring *ring,unsigned port,int *pc_fd,bool want_pc,const char *log,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR])
+int loader_collect(Ring *ring,unsigned port,int *pc_fd,bool want_pc,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR])
 {
     *out = (AckResult){0};
-    const char *problem = "Could not create the loader log";
-    int result = -1, fd = -1, pc = *pc_fd, file = open(log,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,0600);
+    const char *problem = "Could not connect to the resident loader";
+    int result = -1, fd = -1, pc = *pc_fd;
     regex_t marker;
     bool compiled = false;
-    if (file < 0 || fsync(file) || sync_parent(log)) goto done;
-    if (regcomp(&marker,"^PHASE3_ACK [A-Za-z0-9_-]+ a=[0-9a-f]{16} b=[0-9a-f]{16}$",REG_EXTENDED | REG_NOSUB)) goto done;
+    if (regcomp(&marker,"^PHASE3_ACK [A-Za-z0-9_-]+ a=[0-9a-f]{16} b=[0-9a-f]{16}$",REG_EXTENDED | REG_NOSUB)) {
+        problem = "Could not prepare loader acknowledgment validation";
+        goto done;
+    }
     compiled = true;
     uint64_t limit = mono_ms()+connect_ms;
-    problem = "Could not connect to the resident loader";
     do {
         fd = loop_connect(port,100);
         if (fd >= 0) break;
         poll(NULL,0,50);
     } while (mono_ms() < limit);
     if (fd < 0) goto done;
-    problem = "Could not sync the loader log";
-    if (durable(file,"CONNECTED")) goto done;
+    if (ring) log_line(ring,"loader","info","CONNECTED");
     if (want_pc && pc < 0) pc = loader_accept_pc(ring,port,20000);
     struct timeval timeout = {.tv_sec = 2};
     setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
@@ -154,8 +146,6 @@ int loader_collect(Ring *ring,unsigned port,int *pc_fd,bool want_pc,const char *
             bool raw = !terminal && !regular && !strncmp(start,"PHASE3_ACK ",11) && data_line(start+11);
             problem = "Malformed acknowledgment from the loader";
             if (strlen(start) != (size_t)(end-start) || (!terminal && !regular && !raw)) goto done;
-            problem = "Could not sync the loader log";
-            if (durable(file,start)) goto done;
             if (!raw && ring) log_line(ring,"loader",terminal && out->status ? "error" : "info",start);
             else if (raw) log_relay_raw("loader",start);
             pc_forward(ring,&pc,start,terminal,silence_ms);
@@ -171,7 +161,7 @@ int loader_collect(Ring *ring,unsigned port,int *pc_fd,bool want_pc,const char *
 done:
     if (fd >= 0) close(fd);
     *pc_fd = pc;   /* the PC stays connected: the manager keeps forwarding its log to it */
-    if (file >= 0) { if (result) durable(file,problem); close(file); }
+    if (result && ring) log_line(ring,"loader","error",problem);
     if (compiled) regfree(&marker);
     if (result) snprintf(error,IO_ERROR,"%s",problem);
     return result;

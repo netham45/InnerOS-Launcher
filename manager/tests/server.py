@@ -77,7 +77,6 @@ if __name__ == '__main__':
             s.bind((local, 0)); port = s.getsockname()[1]
         cfg = root/'manager.yaml'
         good = json.dumps(config(root, port), indent=2)
-        startup = root/'run'/'manager-startup.log'
         bad_cpus = [None, True, 13, 16, '16', 'ALL', '', {'mode':'all'}]
         bad_cache_names = [None, True, 42, '', '.', '..', 'a/b', 'a\\b', 'a b', 'é', 'x'*65]
         bad_boolean_values = [None, 0, 1, 'true', '', {}]
@@ -94,7 +93,7 @@ if __name__ == '__main__':
             cfg.write_text(bad)
             p = subprocess.run([exe,'--root',tmp],capture_output=True,timeout=2)
             assert p.returncode == 1 and f'{cfg}:'.encode() in p.stderr and expected.encode() in p.stderr, p.stderr
-            report = startup.read_text().splitlines()
+            report = p.stderr.decode().splitlines()
             assert report[-2] == 'Loading settings' and report[-1].startswith('Load settings: ')
             assert expected in report[-1], report
         cfg.write_text(good)
@@ -102,12 +101,12 @@ if __name__ == '__main__':
             occupied.bind((local, port))
             occupied.listen()
             p = subprocess.run([exe,'--root',tmp],capture_output=True,timeout=2)
-            assert p.returncode == 1 and startup.read_text().splitlines()[-1].startswith('Bind manager: errno=')
+            assert p.returncode == 1 and p.stderr.decode().splitlines()[-1].startswith('Bind manager: errno=')
             assert not (root/'token').exists()
         for invalid in ('not a valid code', '0OI1LABC', 'x'*64):
             (root/'token').write_text(invalid)
             p = subprocess.run([exe,'--root',tmp],capture_output=True,timeout=2)
-            assert p.returncode == 1 and startup.read_text().splitlines()[-1].startswith('Load access token: errno=')
+            assert p.returncode == 1 and p.stderr.decode().splitlines()[-1].startswith('Load access token: errno=')
         old_token = 'deadbeef'*8
         (root/'token').write_text(old_token)
         cfg.write_text(json.dumps(dict(config(root,port), open_browser=False, venus_linear={'obsolete': True}, streamer=dict(wait=True, wait_s=2))))
@@ -160,7 +159,7 @@ if __name__ == '__main__':
             assert json.loads(cfg.read_text())['failed_unit_diag'] is True
             assert json.loads(get(local,'/api/settings')[2])['failed_unit_diag'] is True
             assert json.loads(get(local,'/api/status')[2])['phase'] == 'idle'
-            assert startup.read_text().splitlines()[-1] == 'HTTP ready'
+            assert not (root/'run/manager-startup.log').exists()
             assert get(local,'/api/settings',Host='evil.example')[0] == 403
             assert get(lan,'/api/settings')[0] == 401
             status, _, html = get(lan,'/')
@@ -224,7 +223,9 @@ if __name__ == '__main__':
                 other, reader, reply, _ = ws(lan,port,'/ws/logs',auth['Cookie'])
                 with other, reader:
                     assert b'101' in reply
-                assert frame(stream) == (0x8a,b'a')
+                while (reply := frame(stream))[0] == 0x81:
+                    assert json.loads(reply[1])['source'] == 'manager'
+                assert reply == (0x8a,b'a')
                 assert post(local,'/api/settings/token',{},**csrf)[0] == 200
                 assert frame(stream)[0] == 0x88
             assert get(lan,'/api/settings',**auth)[0] == 401

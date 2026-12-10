@@ -37,33 +37,21 @@ struct Ring {
     unsigned capacity;
     bool pf_seen;
     Filter filters[SOURCES];
-    uint64_t next, oldest, limit, bytes;
-    int out;
-    char path[PATH_MAX], old[PATH_MAX];
+    uint64_t next, oldest;
 };
 
-Ring *ring_create(const char *root, unsigned max_mib)
+Ring *ring_create(void)
 {
     Ring *r = calloc(1, sizeof(*r));
     if (!r) return NULL;
-    r->out = -1; r->next = r->oldest = 1; r->limit = (uint64_t)max_mib * 1024 * 512;
+    r->next = r->oldest = 1;
     r->history = r->lines; r->capacity = IO_RING;
     pthread_mutex_init(&r->lock, NULL);
-    if (path_make(r->path,root,"logs/manager.log") || path_make(r->old,root,"logs/manager.log.1")) {
-        ring_destroy(r); return NULL;
-    }
-    const char *paths[] = {r->path, r->old};
-    for (size_t i = 0; i < sizeof(paths)/sizeof(*paths); ++i) {
-        struct stat st;
-        if (!lstat(paths[i], &st) && (!S_ISREG(st.st_mode) || (uint64_t)st.st_size > r->limit)) unlink(paths[i]);
-        else if (!i && !stat(paths[i], &st)) r->bytes = (uint64_t)st.st_size;
-    }
     return r;
 }
 void ring_destroy(Ring *r)
 {
     if (!r) return;
-    if (r->out >= 0) close(r->out);
     pthread_mutex_destroy(&r->lock);
     if (r->history != r->lines) free(r->history);
     free(r);
@@ -151,20 +139,11 @@ int log_pc_pump(int fd, bool *idle, bool *drained)
     return 0;
 }
 
-static void persist(Ring *r, const char *source, const char *level, const char *text)
+static void persist(const char *source, const char *level, const char *text)
 {
     char b[PC_TEXT_SIZE];
     int n = snprintf(b,sizeof(b),"[%" PRIu64 " ms] %s %s: %s\n",epoch_ms(),source,level,text);
-    if (n < 0 || (size_t)n >= sizeof(b)) return;
-    pc_enqueue(b,(size_t)n);
-    if (r->bytes + (unsigned)n > r->limit) {
-        if (r->out >= 0) close(r->out);
-        r->out = -1;
-        if (rename(r->path,r->old) && errno != ENOENT) return;
-        r->bytes = 0;
-    }
-    if (r->out < 0) r->out = open(r->path,O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC,0600);
-    if (r->out >= 0 && !fd_write(r->out,b,(size_t)n)) r->bytes += (unsigned)n;
+    if (n >= 0 && (size_t)n < sizeof(b)) pc_enqueue(b,(size_t)n);
 }
 
 static void store(Ring *r, const char *src, const char *level, const char *text)
@@ -189,7 +168,7 @@ void log_pc_start(Ring *r, bool fresh)
     if (dropped) {
         char text[128];
         snprintf(text,sizeof(text),"PC collector relay reconnected; dropped=%" PRIu64,dropped);
-        persist(r,"manager","info",text);
+        persist("manager","info",text);
         store(r,"manager","info",text);
     }
     pthread_mutex_unlock(&r->lock);
@@ -211,7 +190,7 @@ void log_pc_stop(Ring *r, int error)
             strerror(error),dropped,queued);
         /* Always retain the failure locally, even if manager logs are rate-limited. */
         pthread_mutex_lock(&r->lock);
-        persist(r,"manager","error",text);
+        persist("manager","error",text);
         store(r,"manager","error",text);
         pthread_mutex_unlock(&r->lock);
     }
@@ -309,15 +288,14 @@ void log_line(Ring *r, const char *source, const char *level, const char *text)
     snprintf(src,sizeof(src),"%s",source);
     pthread_mutex_lock(&r->lock);
     if (profiling_line(src,b)) {
-        /* The authenticated WS collector is the PF record archive. Mirror
-         * only window receipts/calibration/loss, not packed batches or
-         * high-volume identity rows, to the blocking disk and loader relay. */
-        if (profiling_receipt(b)) persist(r,src,level,b);
+        /* Packed batches remain in the authenticated WebSocket collector;
+         * receipts also reach the loader/TCP collector. */
+        if (profiling_receipt(b)) persist(src,level,b);
         store_profiling(r,src,level,b);
         pthread_mutex_unlock(&r->lock);
         return;
     }
-    persist(r,src,level,b);
+    persist(src,level,b);
     uint64_t now = mono_ms();
     Filter *f = &r->filters[SOURCES-1];
     for (size_t i = 0; i < SOURCES-1; ++i) {

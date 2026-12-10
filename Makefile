@@ -67,7 +67,7 @@ $(BUILD)/host/ps5log.o: $(PS5_VENDOR)/ps5log.c $(PS5_VENDOR)/ps5log.h
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(filter-out -Werror,$(CFLAGS)) -c $< -o $@
 
-$(BUILD)/host/log-test: manager/tests/log_host.c manager/src/log.c manager/src/flight_tail.c manager/src/common.c $(HEADERS) $(PS5_VENDOR)/ps5log.h $(BUILD)/host/ps5log.o
+$(BUILD)/host/log-test: manager/tests/log_host.c manager/src/log.c manager/src/common.c $(HEADERS) $(PS5_VENDOR)/ps5log.h $(BUILD)/host/ps5log.o
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -I$(PS5_VENDOR) $(filter %.c %.o,$^) $(HOST_LIBS) -o $@
 
@@ -99,7 +99,7 @@ PS5_HEADERS := $(wildcard $(PS5_PLATFORM)/*.h $(PS5_VENDOR)/*.h)
 BUNDLE_TABLE ?= $(BUILD)/ps5/resources.c
 
 ps5-manager: $(BUILD)/ps5/inneros-manager.elf $(BUILD)/ps5/close.elf
-$(BUILD)/ps5/inneros-manager.elf: $(COMMON) $(HEADERS) $(ASSETS) $(PS5_MAIN) $(PS5_HEADERS) $(HBLDR) $(PS5_MANAGER_LIBS) Makefile
+$(BUILD)/ps5/inneros-manager.elf: $(COMMON) $(HEADERS) $(ASSETS) $(PS5_MAIN) $(PS5_HEADERS) $(HBLDR) $(PS5_VENDOR)/ps5log.c $(PS5_MANAGER_LIBS) Makefile
 	mkdir -p $(@D)
 	$(PS5_CC) $(PS5_CPP) $(PS5_RELEASE_FLAGS) $(filter %.c %.S,$^) $(PS5_MANAGER_LIBS) $(PS5_LINK) -o $@
 

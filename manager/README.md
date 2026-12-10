@@ -111,11 +111,10 @@ The boolean `failed_unit_diag` is stored in `manager.yaml` and returned by
 ## Developer diagnostics
 
 **Settings → Developer diagnostics → Download diagnostics** downloads a
-`tar.gz` containing the in-memory manager log ring, persisted logs, boot and
-last-session results, system and installed bundle versions, a redacted snapshot
-of manager settings, and regular files directly under `core/fw/` (on-console
-firmware-discovery caches, reports and snapshot progress). On PS5 it also
-includes a live, read-only raw kernel image (`kernel/kernel.bin`), relative to
+`tar.gz` containing the in-memory manager log ring, boot and last-session
+results, system and installed bundle versions, a redacted snapshot of manager
+settings, and regular firmware-discovery files directly under `core/fw/`.
+On PS5 it also includes a live, read-only raw kernel image (`kernel/kernel.bin`), relative to
 `kernel/layout.json`'s `text_base`. The launcher locates its size using the
 preload module-info record and caps it at 128 MiB. `kernel/error.json` reports
 missing records or incomplete dumps; `bytes_written` and `complete` in the
@@ -145,14 +144,13 @@ network if guest services listen on wildcard addresses.
 
 ## PC log collector
 
-**Settings → Wait for the PC log collector → Save settings** makes launches wait until a PC connects with `python3 ps5/console.py logs --port 9641`. The manager still acknowledges the loader locally; the PC receives manager and Linux logs and loader progress. Full loader diagnostics remain in the PS5’s local `logs/loader-*.log` files.
+**Settings → Wait for the PC log collector → Save settings** makes launches wait until a PC connects with `python3 ps5/console.py logs --port 9641`. The manager still acknowledges the loader locally; the PC receives manager and Linux logs and loader progress. Loader step records and manager runtime records go to TCP 9634 and the log relay, never to local `logs/*.log` files. Early manager startup records use ps5log/TCP 9645.
 
 The TCP relay has no access code. Only enable it on a trusted network. The setting takes effect immediately; turning it off disconnects remote relay clients and resumes any waiting launch without a PC. Off is the default and the relay is loopback-only in that mode. The old WebSocket wait setting is removed on upgrade without enabling the LAN relay.
 
 The setting is saved as `streamer.wait_for_pc_collector` in `manager.yaml`. Send `wait_for_pc_collector` with `bind` in `POST /api/settings`.
 
-On TCP 9634, manager log records are queued separately from local logging. If
-the roughly 1 MiB queue fills, new relay records are dropped. If sending stops
-making progress for 10 seconds, the manager logs the failure locally and
-closes the connection so the PC can reconnect. The next connection reports
-how many records were dropped or left queued.
+On TCP 9634, manager log records are queued separately from the in-memory
+ring. If the roughly 1 MiB queue fills, new relay records are dropped and the
+next connection reports the loss. If sending stops making progress for 10
+seconds, the manager closes the connection so the PC can reconnect.

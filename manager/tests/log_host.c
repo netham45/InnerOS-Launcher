@@ -2,7 +2,6 @@
 #include "inneros.h"
 #include "ps5log.h"
 #include <assert.h>
-#include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,7 +9,6 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
-#include <zlib.h>
 
 int http_listen(const char *ip, unsigned port)
 {
@@ -21,69 +19,15 @@ int http_listen(const char *ip, unsigned port)
     return fd;
 }
 
-static void put_le(unsigned char *p, uint64_t value, unsigned size)
-{
-    for (unsigned i = 0; i < size; ++i) p[i] = (unsigned char)(value >> (8*i));
-}
-
-static void flight_record(int fd, off_t off, unsigned magic, uint32_t seq,
-                          unsigned run, const char *line, bool torn)
-{
-    unsigned char b[128] = {0};
-    size_t prefix = run ? 16 : 0, len = strlen(line)+prefix;
-    assert(len <= sizeof(b)-12);
-    if (run) put_le(b+12+8,run,8);
-    memcpy(b+12+prefix,line,len-prefix);
-    put_le(b,magic,2); put_le(b+2,len,2); put_le(b+4,seq,4);
-    put_le(b+8,crc32(crc32(0,b+2,6),b+12,len) ^ torn,4);
-    assert(pwrite(fd,b,len+12,off) == (ssize_t)(len+12));
-}
-
-static void test_flight(Manager *m, const char *root, uint64_t *seq)
-{
-    enum { HDR = 4096, RING = 16*1024*1024, SLOT = 4096 };
-    char path[PATH_MAX];
-    assert(strlen(root) < sizeof(m->root));
-    strcpy(m->root,root);
-    assert(!path_make(path,root,"log") && !mkdirs(path,0700));
-    assert(!path_make(path,root,"log/flight.bin"));
-    int fd = open(path,O_CREAT | O_RDWR | O_TRUNC,0600);
-    assert(fd >= 0 && !ftruncate(fd,HDR+RING+16*SLOT));
-    unsigned char header[80] = "PS5FLT01";
-    put_le(header+8,HDR,4); put_le(header+12,RING,4);
-    put_le(header+16,16,4); put_le(header+20,SLOT,4);
-    put_le(header+48,300,8); put_le(header+64,2,8);
-    assert(pwrite(fd,header,sizeof(header),0) == (ssize_t)sizeof(header));
-    /* A higher monotonic time from a prior console boot is not this run. */
-    flight_record(fd,HDR+RING-512,0xf17e,UINT32_MAX-2,0,"[900 ms] prior run\n",false);
-    flight_record(fd,HDR+RING-256,0xf17e,UINT32_MAX-1,0,"[300 ms] flight: run 2 starts, x\n",false);
-    flight_record(fd,HDR+RING-120,0xf17e,UINT32_MAX,0,"[301 ms] last before wrap\n",false);
-    flight_record(fd,HDR,0xf17e,0,0,"[302 ms] across wrap\n",false);
-    flight_record(fd,HDR+256,0xf17e,1,0,"[303 ms] incomplete\n",true);
-    for (unsigned i = 0; i < 17; ++i)
-        flight_record(fd,HDR+512+i*128,0xf17e,2+i,0,
-                      "[304 ms] ps5wl-compositor: pfb core w=1 n=1 AAAA\n",false);
-    flight_record(fd,HDR+RING,0xf17d,0,1,"old fatal\n",false);
-    flight_record(fd,HDR+RING+SLOT,0xf17d,0,2,"current fatal\n",false);
-    flight_record(fd,HDR+RING+2*SLOT,0xf17d,1,2,"torn fatal\n",true);
-    close(fd);
-    LogLine l;
-    assert(log_flight_run(m) == 2);
-    log_flight_recover(m,2);
-    assert(ring_next(m->ring,seq,&l) == 0);
-    log_flight_recover(m,1);
-    for (const char *lines[] = {"[300 ms] flight: run 2 starts, x","[301 ms] last before wrap",
-                                 "[302 ms] across wrap","current fatal",NULL}, **p = lines; *p; ++p)
-        assert(ring_next(m->ring,seq,&l) == 1 && !strcmp(l.source,"compositor-flight") && !strcmp(l.text,*p));
-    assert(ring_next(m->ring,seq,&l) == 0);
-}
-
 int main(int argc, char **argv)
 {
     assert(argc == 2 || argc == 3);
     char dir[PATH_MAX];
     assert(!path_make(dir,argv[1],"logs") && !mkdirs(dir,0700));
-    Manager m = {.ring = ring_create(argv[1],1), .pc_collector = -1};
+    Manager m = {.ring = ring_create(), .pc_collector = -1};
+    char old[PATH_MAX];
+    assert(!path_make(old,argv[1],"logs/manager.log"));
+    assert(access(old,F_OK) < 0);
     assert(m.ring);
     for (unsigned i = 0; i < 1200; ++i) {
         char src[24], text[30];
@@ -137,7 +81,7 @@ int main(int argc, char **argv)
      * Give the independent TCP transport test a fresh ring/filter state. */
     Ring *prior_ring = m.ring;
     uint64_t prior_seq = seq;
-    m.ring = ring_create(argv[1],1);
+    m.ring = ring_create();
     assert(m.ring);
     seq = 1;
     signal(SIGCHLD,SIG_DFL);
@@ -182,7 +126,6 @@ int main(int argc, char **argv)
     ring_destroy(m.ring);
     m.ring = prior_ring;
     seq = prior_seq;
-    test_flight(&m,argv[1],&seq);
     /* Full-size, identical packed lines must neither consume ordinary
      * compositor bucket credit nor be collapsed or lost at 1,000 lines. */
     char pf[961] = "pfb core w=1 n=20 ";
@@ -201,7 +144,7 @@ int main(int argc, char **argv)
     char *snapshot = malloc(IO_RING * IO_RING_RECORD + 1);
     assert(snapshot);
     snapshot[ring_snapshot(m.ring,snapshot)] = '\0';
-    assert(strstr(snapshot,"current fatal") && strstr(snapshot,win) && !strstr(snapshot,pf));
+    assert(strstr(snapshot,win) && !strstr(snapshot,pf));
     free(snapshot);
     /* Capture-critical console lines bypass the manager's separate
      * guest-console burst, including back-to-back identical measurements. */
@@ -228,5 +171,6 @@ int main(int argc, char **argv)
     }
     assert(captured == 4 && not_captured == 0);
     ring_destroy(m.ring);
+    assert(access(old,F_OK) < 0);
     return 0;
 }

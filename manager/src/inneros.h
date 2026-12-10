@@ -110,7 +110,7 @@ bool venus_profile_parse(const char *s, char profile[IO_VENUS_PROFILE_SIZE]);
 
 #define IO_RING_RECORD 1152
 size_t ring_snapshot(Ring *r, char out[IO_RING * IO_RING_RECORD]);
-Ring *ring_create(const char *root, unsigned max_mib);
+Ring *ring_create(void);
 void ring_destroy(Ring *r);
 void log_line(Ring *r, const char *source, const char *level, const char *text);
 void log_relay_raw(const char *source, const char *text);
@@ -124,8 +124,6 @@ typedef struct { char step[9]; int error; } SwapFailure;
 bool swap_failure(const char *line, SwapFailure *swap);
 /* Nonnegative wait status, or a negative errno if it was unavailable. */
 int log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap);
-uint64_t log_flight_run(Manager *m);
-void log_flight_recover(Manager *m, uint64_t previous_run);
 void log_serve(Manager *m);
 void pc_collector_serve(Manager *m);
 

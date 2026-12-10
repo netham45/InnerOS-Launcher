@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from server import config, lan_addr, request, wait_port, ws
+from server import config, frame, lan_addr, request, wait_port, ws
 
 LOCAL = '127.0.0.1'
 HEAD = {'X-InnerOS':'1'}
@@ -37,12 +37,26 @@ def replay(helper, root, name, lines, terminal):
                 conn.sendall(line)
                 if line.startswith(b'PHASE3_ACK '):
                     assert conn.recv(1) == b'K'
-                    with path.open('rb') as log:
-                        log.seek(max(0, path.stat().st_size - len(line) - 40))
-                        assert log.read().endswith(line)  # line durable before ACK
+                    assert not path.exists()  # acknowledgments never require a console file
             out, _ = p.communicate(timeout=2)
         assert out.decode().strip() == terminal and p.returncode == (name == 'silence'), out
 
+
+def ring_log(port):
+    sock, stream, reply, _ = ws(LOCAL,port,'/ws/logs?from=1')
+    assert b'101' in reply
+    lines = []
+    with sock, stream:
+        sock.settimeout(.2)
+        try:
+            while True:
+                op, payload = frame(stream)
+                if op == 0x81:
+                    event = json.loads(payload)
+                    if 'text' in event: lines.append(event['text'])
+        except TimeoutError:
+            pass
+    return '\n'.join(lines)
 
 def script(path, body):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -257,9 +271,11 @@ def end_to_end(exe, root):
             assert json.loads((root/f'state/{ident}.json').read_text())['last_session']['reason'] == reason
             record = json.loads((root/'run/boot.json').read_text())
             assert record['step'] == i and not record['incomplete']
-            local_log = next((root/'logs').glob(f'loader-*-{i}.log')).read_bytes()
-            assert b'PHASE3_ACK prepared a=' in local_log and b'PHASE3_ACK ring off=' in local_log
-            assert b'PHASE3_RESULT status=0 pid=' in local_log
+            log = ring_log(port)
+            assert 'PHASE3_ACK prepared a=' in log
+            assert 'PHASE3_RESULT status=0 pid=' in log
+            assert not (root/'logs/manager.log').exists()
+            assert not list((root/'logs').glob('loader-*.log'))
             if i == 1: first_pid = record['loader_pid']
             assert first_pid == record['loader_pid']
             if i == 2:
@@ -327,7 +343,7 @@ def discovery_session(exe, root, mode):
         assert record['step'] == count
         attempts = (root/'loader-attempts').read_text().splitlines()
         assert len(attempts) == count and len(set(attempts)) == count
-        log = (root/'logs/manager.log').read_text()
+        log = ring_log(port)
         if mode == 'status72':
             assert not (root/'discover.pid').exists() and 'Starting discover.elf' not in log
             assert status()['message'] == 'The loader could not read the PS5 boot identity (status 72). Reboot the PS5 and try again.'
@@ -338,11 +354,11 @@ def discovery_session(exe, root, mode):
         assert 'Loader reported status 71: no verified firmware table' in log
         assert 'Starting discover.elf to find the firmware table' in log
         assert ('discover.elf finished; retrying the loader' in log) == (count == 2)
-        assert 'PHASE3_RESULT status=71' in next((root/'logs').glob('loader-*-1.log')).read_text()
+        assert 'PHASE3_RESULT status=71' in log
         if mode == 'success':
             assert frontend.exists() and status()['phase'] == 'frontend', status()
             assert not record['incomplete'] and record['loader_pid'] == int(attempts[1])
-            assert 'PHASE3_RESULT status=0' in next((root/'logs').glob('loader-*-2.log')).read_text()
+            assert 'PHASE3_RESULT status=0' in ring_log(port)
             (root/'run/ready').touch()
             while status()['phase'] != 'ready' and time.monotonic() < deadline: time.sleep(.02)
             assert status()['phase'] == 'ready', status()
@@ -364,7 +380,7 @@ def discovery_session(exe, root, mode):
                 assert status()['message'] == 'Firmware discovery failed. See the manager log for details.'
                 assert 'discover.elf exit=1 state=failed:verify:reference' in log and 'report=reference mismatch' in log
             if count == 2:
-                assert 'PHASE3_RESULT status=71' in next((root/'logs').glob('loader-*-2.log')).read_text()
+                assert ring_log(port).count('PHASE3_RESULT status=71') >= 2
         assert post('upgrade') == 202 and proc.wait(timeout=2) == 0
     finally:
         if proc.poll() is None:

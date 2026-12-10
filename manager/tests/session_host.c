@@ -107,7 +107,7 @@ static void pc_relay(const char *root)
 {
     char dir[PATH_MAX];
     assert(!path_make(dir,root,"logs") && !mkdirs(dir,0700));
-    Manager m = {.ring = ring_create(root,8), .lock = PTHREAD_MUTEX_INITIALIZER,
+    Manager m = {.ring = ring_create(), .lock = PTHREAD_MUTEX_INITIALIZER,
         .changed = PTHREAD_COND_INITIALIZER, .pc_collector = -1, .cfg.wait_for_pc_collector = true};
     assert(m.ring);
     pc_collector_serve(&m);
@@ -217,7 +217,7 @@ int main(int argc, char **argv)
     AckResult a;
     char error[IO_ERROR];
     int pc = -1;
-    if (loader_collect(NULL,(unsigned)atoi(argv[2]),&pc,false,argv[3],300,250,&a,error)) {
+    if (loader_collect(NULL,(unsigned)atoi(argv[2]),&pc,false,300,250,&a,error)) {
         puts(error); return 1;
     }
     printf("%d %d\n",a.status,(int)a.pid);
