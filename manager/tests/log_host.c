@@ -177,7 +177,7 @@ int main(int argc, char **argv)
     raw[start+4096] = 0;
     log_relay_raw(m.ring,"loader",raw);
     char replay[sizeof(raw)];
-    size_t copied = 0;
+    size_t replay_len = 0;
     unsigned part = 0, parts = 0;
     uint64_t record = 0;
     while (ring_next(m.ring,&seq,&l) == 1) {
@@ -190,11 +190,11 @@ int main(int argc, char **argv)
         if (!part) { record = id; parts = count; }
         assert(id == record && index == ++part && count == parts && offset > 0);
         size_t size = strlen(l.text+offset);
-        assert(copied+size < sizeof(replay));
-        memcpy(replay+copied,l.text+offset,size);
-        copied += size;
+        assert(replay_len+size < sizeof(replay));
+        memcpy(replay+replay_len,l.text+offset,size);
+        replay_len += size;
     }
-    replay[copied] = 0;
+    replay[replay_len] = 0;
     assert(part == parts && parts > 1 && !strcmp(replay,raw));
     ring_destroy(m.ring);
     assert(access(old,F_OK) < 0);
