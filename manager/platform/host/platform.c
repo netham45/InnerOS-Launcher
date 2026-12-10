@@ -80,11 +80,13 @@ pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
     (void)dashboard; (void)error;
     char config[PATH_MAX+32], runtime[PATH_MAX+32];
     char cache[sizeof("PS5WL_MESA_CACHE_NAME=")+IO_MESA_CACHE_MAX];
+    char pf[IO_PF_ENV_SIZE];
+    profiling_env(pf,l->profiling);
     snprintf(config,sizeof(config),"PS5WL_SESSION_CONFIG=%s",l->config);
     snprintf(runtime,sizeof(runtime),"PS5WL_RUNTIME_DIR=%s",l->runtime);
     char *argv[] = {(char *)l->target,NULL};
     char *env[] = {config,runtime,
-        launch_cpus_env(l),
+        launch_cpus_env(l),pf,
         "PS5WL_LOG_WAIT_MS=500","PATH=/usr/bin:/bin",NULL,NULL,NULL};
     size_t n = sizeof(env)/sizeof(*env)-3;
     if (strcmp(l->mesa_cache,IO_MESA_CACHE_DEFAULT)) {

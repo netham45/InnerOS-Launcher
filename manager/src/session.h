@@ -23,6 +23,7 @@ typedef struct {
     size_t size;
     bool all_cpus, failed_unit_diag;
     char mesa_cache[IO_MESA_CACHE_MAX+1];
+    unsigned profiling;
 } Launch;
 
 static inline char *launch_cpus_env(const Launch *launch)

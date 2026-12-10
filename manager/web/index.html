@@ -158,6 +158,16 @@
                     <label class="setting-row"><span>Use all CPU cores<small>Linux uses all 16 CPU threads, including the ones the PS5 reserves for the system. Off: the 13 game cores only. Applies on the next launch.</small></span><input name="cpus" type="checkbox" class="switch"></label>
                     <label class="setting-row"><span>Shader cache folder<small>Use a new folder for a cold cache on the next launch. Use cache to return to the default.</small></span><input name="mesa_cache" type="text" size="12" maxlength="64" value="cache" autocapitalize="off" spellcheck="false"></label>
                     <label class="setting-row"><span>Failed-unit diagnostic report (next runs)<small>Print a one-time report on failing Linux services to the console log on each launch. Turn off after the diagnostic run.</small></span><input name="failed_unit_diag" type="checkbox" class="switch"></label>
+                    <h2>Profiling</h2>
+                    <p class="lead">Capture these profiling subsystems on the next launch. Disable one at a time to isolate a crash; keep the others enabled.</p>
+                    <label class="setting-row"><span>Core recorder (core_rec)<small>Core PF recorder and banks.</small></span><input name="core_rec" type="checkbox" class="switch"></label>
+                    <label class="setting-row"><span>Core profiler (core_prof)<small>Core profiler and task sampler.</small></span><input name="core_prof" type="checkbox" class="switch"></label>
+                    <label class="setting-row"><span>Core coordinator (core_coord)<small>Core coordinator and printer threads.</small></span><input name="core_coord" type="checkbox" class="switch"></label>
+                    <label class="setting-row"><span>Compositor recorder (comp)<small>Compositor PF recorder.</small></span><input name="comp" type="checkbox" class="switch"></label>
+                    <label class="setting-row"><span>GPU daemon recorder (gpud)<small>GPU daemon PF recorder.</small></span><input name="gpud" type="checkbox" class="switch"></label>
+                    <label class="setting-row"><span>RADV timestamps (radv)<small>RADV GPU timestamps.</small></span><input name="radv" type="checkbox" class="switch"></label>
+                    <label class="setting-row"><span>Venus profiling (venus)<small>Venus PF capture.</small></span><input name="venus" type="checkbox" class="switch"></label>
+                    <label class="setting-row"><span>Host CPU sampling (hcpu)<small>Compositor host-CPU and hardware sampler.</small></span><input name="hcpu" type="checkbox" class="switch"></label>
                     <label id="autoload-setting" class="setting-row" hidden><span>Start InnerOS with Payload Manager<small>Applies immediately and also turns on the other entries in Payload Manager’s autoload list.</small></span><input type="checkbox" id="autoload" class="switch"></label>
                 </div>
                 </form>

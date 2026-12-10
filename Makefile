@@ -56,8 +56,8 @@ $(BUILD)/host/install-test: manager/tests/install_host.c $(filter-out manager/sr
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
 
-test-b7: all $(BUILD)/host/ws-test $(BUILD)/host/log-test
-	python3 manager/tests/server.py $(BUILD)/host/inneros-manager
+test-b7: all $(BUILD)/host/ws-test $(BUILD)/host/log-test $(BUILD)/host/session-test
+	python3 manager/tests/server.py $(BUILD)/host/inneros-manager $(BUILD)/host/session-test
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; timeout 4 $(BUILD)/host/ws-test "$$tmp"
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	    if test -f "$(STORM)"; then set -- "$(STORM)"; else set --; fi; \

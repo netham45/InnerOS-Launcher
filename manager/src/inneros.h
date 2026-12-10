@@ -28,6 +28,11 @@
 #define IO_ERROR 512
 #define IO_MESA_CACHE_MAX 64
 #define IO_MESA_CACHE_DEFAULT "cache"
+#define IO_PF_COUNT 8
+#define IO_PF_ALL ((1U << IO_PF_COUNT) - 1)
+#define IO_PF_ENV_SIZE 128
+extern const char *const io_pf_names[IO_PF_COUNT];
+void profiling_env(char out[IO_PF_ENV_SIZE], unsigned enabled);
 typedef struct {
     char bind[16], sockets[PATH_MAX], dns[8][46];
     char mesa_cache[IO_MESA_CACHE_MAX+1];
@@ -35,6 +40,7 @@ typedef struct {
     unsigned dns_count;
     uint64_t swap_gib;
     bool wait_for_pc_collector, autoload_offered, all_cpus, failed_unit_diag;
+    unsigned profiling;
 } Settings;
 
 

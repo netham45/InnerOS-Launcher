@@ -12,6 +12,8 @@ import tempfile
 import time
 
 
+PF_NAMES = ('core_rec', 'core_prof', 'core_coord', 'comp', 'gpud', 'radv', 'venus', 'hcpu')
+
 def lan_addr():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.connect(('192.0.2.1', 1))  # route selection only: no packet sent
@@ -70,6 +72,12 @@ def frame(reader):
 
 if __name__ == '__main__':
     exe = sys.argv[1]
+    session_test = sys.argv[2]
+    for mask in (0, 255, 0b10001001):
+        result = subprocess.run([session_test, 'pf-env', str(mask)], capture_output=True, timeout=2)
+        assert result.returncode == 0, result.stderr
+        expected = ','.join(name for i, name in enumerate(PF_NAMES) if mask & (1 << i))
+        assert f'INNEROS_PF={expected}'.encode() in result.stdout.splitlines()
     local, lan = '127.0.0.1', lan_addr()
     with tempfile.TemporaryDirectory(prefix='inos-') as tmp:
         root = Path(tmp)
@@ -89,6 +97,10 @@ if __name__ == '__main__':
                               *((json.dumps(dict(config(root,port), mesa_cache=value)), 'mesa_cache') for value in bad_cache_names),
                               *((json.dumps(dict(config(root,port), **{key:value})), key)
                                 for key in launch_toggles for value in bad_boolean_values),
+                              *((json.dumps(dict(config(root,port), profiling={key:value})), f'profiling.{key}')
+                                for key in PF_NAMES for value in bad_boolean_values),
+                              (json.dumps(dict(config(root,port), profiling={'unknown':True})), 'profiling.unknown'),
+                              (json.dumps(dict(config(root,port), profiling=[])), 'profiling: expected mapping'),
                               *((json.dumps(dict(config(root,port), cpus=value)), 'cpus') for value in bad_cpus)]:
             cfg.write_text(bad)
             p = subprocess.run([exe,'--root',tmp],capture_output=True,timeout=2)
@@ -131,6 +143,7 @@ if __name__ == '__main__':
             assert settings['mesa_cache'] == migrated['mesa_cache'] == 'cache'
             assert settings['failed_unit_diag'] is migrated['failed_unit_diag'] is False
             assert settings['streamer'] == migrated['streamer'] == {'wait_for_pc_collector':False}
+            assert settings['profiling'] == migrated['profiling'] == dict.fromkeys(PF_NAMES, True)
             change = {'bind':'0.0.0.0','wait_for_pc_collector':False}
             assert post(local,'/api/settings',dict(change,cpus='all'))[0] == 403
 
@@ -153,11 +166,28 @@ if __name__ == '__main__':
                 assert json.loads(get(local,'/api/settings')[2])['failed_unit_diag'] is enabled
             for value in bad_boolean_values:
                 assert post(local,'/api/settings',dict(change,failed_unit_diag=value),**csrf)[0] == 400
+            for key in PF_NAMES:
+                assert post(local,'/api/settings',dict(change,profiling={key:False}),**csrf)[0] == 204
+                assert json.loads(cfg.read_text())['profiling'][key] is False
+                assert json.loads(get(local,'/api/settings')[2])['profiling'][key] is False
+            assert json.loads(cfg.read_text())['profiling'] == dict.fromkeys(PF_NAMES,False)
+            for key in PF_NAMES:
+                assert post(local,'/api/settings',dict(change,profiling={key:True}),**csrf)[0] == 204
+            for value in bad_boolean_values:
+                for key in PF_NAMES:
+                    assert post(local,'/api/settings',dict(change,profiling={key:value}),**csrf)[0] == 400
+            for value in (None, [], True, 'all', {'unknown':True}):
+                assert post(local,'/api/settings',dict(change,profiling=value),**csrf)[0] == 400
+            assert post(local,'/api/settings',dict(change,profiling={'comp':False,'radv':False}),**csrf)[0] == 204
+            expected_pf = dict.fromkeys(PF_NAMES,True)
+            expected_pf.update(comp=False,radv=False)
+            assert json.loads(cfg.read_text())['profiling'] == expected_pf
             assert post(local,'/api/settings',change,**csrf)[0] == 204
             assert json.loads(cfg.read_text())['cpus'] == 'all'
             assert json.loads(cfg.read_text())['mesa_cache'] == 'Cold.01_test-cache'
             assert json.loads(cfg.read_text())['failed_unit_diag'] is True
             assert json.loads(get(local,'/api/settings')[2])['failed_unit_diag'] is True
+            assert json.loads(get(local,'/api/settings')[2])['profiling'] == expected_pf
             assert json.loads(get(local,'/api/status')[2])['phase'] == 'idle'
             assert not (root/'run/manager-startup.log').exists()
             assert get(local,'/api/settings',Host='evil.example')[0] == 403
@@ -176,9 +206,14 @@ if __name__ == '__main__':
             for key in launch_toggles:
                 toggle = re.search(rb'<input name="%s" type="checkbox"[^>]*>' % key.encode(), html)
                 assert toggle and b'checked' not in toggle[0]
+            assert b'<h2>Profiling</h2>' in html
+            for key in PF_NAMES:
+                assert html.count(f'name="{key}" type="checkbox"'.encode()) == 1
             status, _, js = get(lan,'/app.js')
             assert status == 200 and b"f.cpus.checked = cfg.cpus === 'all'" in js
             assert b"cpus:f.cpus.checked ? 'all' : 'game'" in js
+            assert b'for (const name of profilingNames) f[name].checked = cfg.profiling[name]' in js
+            assert b'for (const name of profilingNames) profiling[name] = f[name].checked' in js
             for name, image in images.items():
                 status, headers, body = get(lan,'/assets/'+name)
                 assert status == 200 and headers['Content-Type'] == 'image/png' and body == image
@@ -240,6 +275,7 @@ if __name__ == '__main__':
             assert get(lan,'/api/settings',**auth)[0] == 401
             settings = json.loads(get(local,'/api/settings')[2])
             assert settings['token'] == rotated and settings['cpus'] == 'all'
+            assert settings['profiling'] == expected_pf
             assert post(lan,'/api/login',{'token':rotated},**csrf)[0] == 204
             assert post(local,'/api/upgrade',{},**csrf)[0] == 202
             assert proc.wait(timeout=3) == 0

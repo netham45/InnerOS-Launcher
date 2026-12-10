@@ -426,6 +426,7 @@ function requestError(error) {
         notice(new Error('Your session ended. Enter the current code to connect again.'));
     } else notice(error);
 }
+const profilingNames = ['core_rec', 'core_prof', 'core_coord', 'comp', 'gpud', 'radv', 'venus', 'hcpu'];
 async function open() {
     try {
         const cfg = await api('settings');
@@ -435,6 +436,7 @@ async function open() {
         f.cpus.checked = cfg.cpus === 'all';
         f.mesa_cache.value = cfg.mesa_cache;
         f.failed_unit_diag.checked = cfg.failed_unit_diag;
+        for (const name of profilingNames) f[name].checked = cfg.profiling[name];
         $('autoload-setting').hidden = !cfg.autoload_available;
         $('autoload').checked = cfg.autoload;
         $('token').textContent = cfg.token;
@@ -471,11 +473,14 @@ $('login').onsubmit = async ev => {
  * browser has no form.requestSubmit(), so the save is called directly. */
 async function saveSettings() {
     const f = $('settings').elements;
+    const profiling = {};
+    for (const name of profilingNames) profiling[name] = f[name].checked;
     try {
         const settings = {bind:f.bind.checked ? '0.0.0.0' : '127.0.0.1',
             wait_for_pc_collector:f.wait_for_pc_collector.checked,
             cpus:f.cpus.checked ? 'all' : 'game', mesa_cache:f.mesa_cache.value,
-            failed_unit_diag:f.failed_unit_diag.checked};
+            failed_unit_diag:f.failed_unit_diag.checked,
+            profiling};
         await api('settings', settings);
         notice(null, 'Settings saved.');
     } catch(e) { requestError(e); }

@@ -8,6 +8,25 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <yaml.h>
+const char *const io_pf_names[IO_PF_COUNT] = {
+    "core_rec", "core_prof", "core_coord", "comp", "gpud", "radv", "venus", "hcpu"
+};
+
+void profiling_env(char out[IO_PF_ENV_SIZE], unsigned enabled)
+{
+    char *p = out;
+    memcpy(p, "INNEROS_PF=", sizeof("INNEROS_PF=") - 1);
+    p += sizeof("INNEROS_PF=") - 1;
+    for (unsigned i = 0; i < IO_PF_COUNT; ++i) {
+        if (!(enabled & (1U << i))) continue;
+        if (p != out + sizeof("INNEROS_PF=") - 1) *p++ = ',';
+        size_t len = strlen(io_pf_names[i]);
+        memcpy(p, io_pf_names[i], len);
+        p += len;
+    }
+    *p = '\0';
+}
+
 
 static bool digits(const char *s)
 {
@@ -354,7 +373,8 @@ const char *mesa_cache_name(json_object *value)
 json_object *settings_json(const Settings *c)
 {
     json_object *o = json_object_new_object(), *h = json_object_new_object(), *s = json_object_new_object(),
-        *l = json_object_new_object(), *p = json_object_new_object(), *d = json_object_new_object(), *a = json_object_new_array();
+        *l = json_object_new_object(), *p = json_object_new_object(), *d = json_object_new_object(),
+        *pf = json_object_new_object(), *a = json_object_new_array();
 #define ADD(obj, key, type, val) json_object_object_add(obj,key,json_object_new_##type(val))
     ADD(h,"bind",string,c->bind); ADD(h,"port",int,c->port);
     ADD(s,"wait_for_pc_collector",boolean,c->wait_for_pc_collector);
@@ -362,6 +382,9 @@ json_object *settings_json(const Settings *c)
     ADD(p,"dir",string,c->sockets);
     for (unsigned i = 0; i < c->dns_count; ++i) json_object_array_add(a,json_object_new_string(c->dns[i]));
     json_object_object_add(d,"servers",a);
+    for (unsigned i = 0; i < IO_PF_COUNT; ++i)
+        ADD(pf,io_pf_names[i],boolean,!!(c->profiling & (1U << i)));
+    json_object_object_add(o,"profiling",pf);
     json_object_object_add(o,"http",h); json_object_object_add(o,"streamer",s);
     json_object_object_add(o,"logs",l); json_object_object_add(o,"sockets",p); json_object_object_add(o,"dns",d);
     ADD(o,"autoload_offered",boolean,c->autoload_offered);
@@ -385,14 +408,31 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
 {
     json_object *o = yaml_parse(path,error);
     if (!o) return -1;
+    json_object *pf;
+    bool has_pf = json_object_object_get_ex(o,"profiling",&pf);
     json_object *h = field(o,"http"), *s = field(o,"streamer"), *l = field(o,"logs"), *p = field(o,"sockets"),
                 *d = field(o,"dns"), *a = field(d,"servers");
     const char *bind = string_field(h,"bind"), *sock = string_field(p,"dir");
     char problem[IO_ERROR];
-    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib cpus mesa_cache failed_unit_diag venus_linear",problem,"manager") ||
+    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib cpus mesa_cache failed_unit_diag venus_linear profiling",problem,"manager") ||
         !allowed(h,"bind port",problem,"http") || !allowed(s,"wait_for_pc_collector wait wait_s",problem,"streamer") ||
         !allowed(l,"ring_lines max_mib",problem,"logs") || !allowed(p,"dir",problem,"sockets") ||
         !allowed(d,"servers",problem,"dns")) goto bad;
+    bool missing_pf = !has_pf;
+    if (has_pf && !allowed(pf,"core_rec core_prof core_coord comp gpud radv venus hcpu",problem,"profiling")) goto bad;
+    c->profiling = IO_PF_ALL;
+    for (unsigned i = 0; i < IO_PF_COUNT; ++i) {
+        json_object *v;
+        if (!has_pf || !json_object_object_get_ex(pf,io_pf_names[i],&v)) {
+            missing_pf = true;
+            continue;
+        }
+        if (!json_object_is_type(v,json_type_boolean)) {
+            snprintf(problem,IO_ERROR,"profiling.%s: invalid value",io_pf_names[i]);
+            goto bad;
+        }
+        if (!json_object_get_boolean(v)) c->profiling &= ~(1U << i);
+    }
 #define CHECK(key, cond) do { if (!(cond)) { snprintf(problem,IO_ERROR,"%s: invalid or missing value",key); goto bad; } } while (0)
     CHECK("http.bind",bind && (!strcmp(bind,"127.0.0.1") || !strcmp(bind,"0.0.0.0")));
     CHECK("http.port",range(h,"port",1,65535));
@@ -444,7 +484,7 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     strcpy(c->mesa_cache,cache);
     c->failed_unit_diag = has_diag && json_object_get_boolean(diag);
     json_object_put(o);
-    if ((migrate || !has_cpus || !has_mesa_cache || !has_diag || !has_collector || has_old_wait || has_old_timeout) &&
+    if ((migrate || missing_pf || !has_cpus || !has_mesa_cache || !has_diag || !has_collector || has_old_wait || has_old_timeout) &&
         settings_save(path,c)) {
         snprintf(problem,sizeof(problem),"Could not migrate manager settings: %s",strerror(errno));
         with_location(path,problem,error);

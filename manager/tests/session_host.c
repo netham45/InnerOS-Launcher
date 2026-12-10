@@ -8,6 +8,7 @@
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -174,9 +175,21 @@ static void print_recipe(const char *root, const char *config, bool capable, con
     else puts(error);
 }
 
+static void test_pf_environment(const char *enabled)
+{
+    Launch launch = {.profiling = (unsigned)strtoul(enabled,NULL,0)};
+    strcpy(launch.target,"/usr/bin/env");
+    char error[IO_ERROR] = "";
+    pid_t pid = platform_compositor(&launch,false,error);
+    assert(pid > 0);
+    int status;
+    assert(waitpid(pid,&status,0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
 int main(int argc, char **argv)
 {
     signal(SIGPIPE,SIG_IGN);
+    if (argc == 3 && !strcmp(argv[1],"pf-env")) { test_pf_environment(argv[2]); return 0; }
     if (argc == 3 && !strcmp(argv[1],"pc-relay")) { pc_relay(argv[2]); return 0; }
     if (argc == 7 && !strcmp(argv[1],"recipe")) {
         print_recipe(argv[2],argv[3],!strcmp(argv[4],"true"),argv[5],!strcmp(argv[6],"install"));

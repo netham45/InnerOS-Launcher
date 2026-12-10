@@ -7,6 +7,27 @@ appears when the installer includes the `arch` profile.
 Kubuntu + Kodi (HTPC) and Kubuntu + RetroArch likewise appear when the
 installer includes the `kodi` and `retroarch` profiles.
 
+## Profiling subsystems
+
+**Settings → Profiling** controls capture on the next launch. All eight
+subsystems default to on in profiling-enabled builds; switch off individual
+subsystems to isolate a crash without disabling the rest of the capture.
+The global booleans in `manager.yaml` are `profiling.core_rec` (core PF recorder
+and banks), `profiling.core_prof` (core profiler/task sampler),
+`profiling.core_coord` (core coordinator/printer threads), `profiling.comp`
+(compositor recorder), `profiling.gpud` (GPU daemon recorder), `profiling.radv`
+(RADV GPU timestamps), `profiling.venus` (Venus PF), and `profiling.hcpu`
+(compositor host-CPU/hardware sampler). Absent keys default to true.
+
+`GET /api/settings` returns the values under `profiling`. Include a `profiling`
+object with any subset of these boolean names in `POST /api/settings`, together
+with the usual `bind` and `wait_for_pc_collector` fields and `X-InnerOS: 1`.
+Omitted names retain their previous values. On the next compositor launch the
+manager passes `INNEROS_PF` containing the comma-separated enabled names;
+an empty value means none enabled. An unset variable outside the manager
+means all enabled. These toggles do not override the `LKL_PF`/`PS5WL_PF`
+compile-in switches.
+
 ## Per-install Venus profiling
 
 **Edit installation → Venus profiling (diagnostic)** is off by default.

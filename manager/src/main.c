@@ -103,6 +103,7 @@ int main(int argc, char **argv)
         m.cfg = (Settings){.bind = "127.0.0.1",.port = IO_PORT,.max_mib = 16,
             .mesa_cache = IO_MESA_CACHE_DEFAULT,
             .failed_unit_diag = false,
+            .profiling = IO_PF_ALL,
             .dns_count = 3,.dns = {"1.1.1.1","8.8.8.8","9.9.9.9"}};
 #ifdef INNEROS_PS5
         strcpy(m.cfg.sockets,PS5_RUNTIME_SOCKETS);

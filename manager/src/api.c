@@ -46,6 +46,10 @@ static void settings(Manager *m, Http *r, const char *action)
             json_object_object_add(o,"cpus",json_object_new_string(m->cfg.all_cpus ? "all" : "game"));
             json_object_object_add(o,"mesa_cache",json_object_new_string(m->cfg.mesa_cache));
             json_object_object_add(o,"failed_unit_diag",json_object_new_boolean(m->cfg.failed_unit_diag));
+            json_object *pf = json_object_new_object();
+            for (unsigned i = 0; i < IO_PF_COUNT; ++i)
+                json_object_object_add(pf,io_pf_names[i],json_object_new_boolean(!!(m->cfg.profiling & (1U << i))));
+            json_object_object_add(o,"profiling",pf);
             json_object_object_add(o,"can_rotate_token",json_object_new_boolean(r->local));
             json_object_object_add(o,"token",json_object_new_string(m->token));
             int autoload = platform_autoload(-1);
@@ -122,6 +126,28 @@ static void settings(Manager *m, Http *r, const char *action)
         api_error(r,400,"Failed-unit diagnostic setting must be a boolean");
         json_object_put(o); return;
     }
+    json_object *pf;
+    bool set_pf = json_object_object_get_ex(o,"profiling",&pf);
+    if (set_pf && !json_object_is_type(pf,json_type_object)) {
+        api_error(r,400,"Profiling settings must be an object"); json_object_put(o); return;
+    }
+    for (unsigned i = 0; set_pf && i < IO_PF_COUNT; ++i) {
+        json_object *v;
+        if (json_object_object_get_ex(pf,io_pf_names[i],&v) && !json_object_is_type(v,json_type_boolean)) {
+            api_error(r,400,"Profiling settings must be booleans"); json_object_put(o); return;
+        }
+    }
+    if (set_pf) {
+        json_object_object_foreach(pf, key, value) {
+            (void)value;
+            bool known = false;
+            for (unsigned i = 0; i < IO_PF_COUNT; ++i)
+                if (!strcmp(key,io_pf_names[i])) known = true;
+            if (!known) {
+                api_error(r,400,"Unknown profiling setting"); json_object_put(o); return;
+            }
+        }
+    }
     pthread_mutex_lock(&m->lock);
     Settings cfg = m->cfg;
     strcpy(cfg.bind,bind);
@@ -129,6 +155,13 @@ static void settings(Manager *m, Http *r, const char *action)
     if (set_cpus) cfg.all_cpus = all_cpus;
     if (cache) strcpy(cfg.mesa_cache,cache);
     if (set_diag) cfg.failed_unit_diag = json_object_get_boolean(diag);
+    if (set_pf) for (unsigned i = 0; i < IO_PF_COUNT; ++i) {
+        json_object *v;
+        if (json_object_object_get_ex(pf,io_pf_names[i],&v)) {
+            if (json_object_get_boolean(v)) cfg.profiling |= 1U << i;
+            else cfg.profiling &= ~(1U << i);
+        }
+    }
     int rc = settings_save(path,&cfg);
     if (!rc) {
         strcpy(m->cfg.bind,cfg.bind);
@@ -139,6 +172,7 @@ static void settings(Manager *m, Http *r, const char *action)
         m->cfg.all_cpus = cfg.all_cpus;
         if (cache) strcpy(m->cfg.mesa_cache,cfg.mesa_cache);
         m->cfg.failed_unit_diag = cfg.failed_unit_diag;
+        m->cfg.profiling = cfg.profiling;
     }
     pthread_mutex_unlock(&m->lock);
     json_object_put(o);
