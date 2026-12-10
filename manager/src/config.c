@@ -366,7 +366,6 @@ json_object *settings_json(const Settings *c)
     json_object_object_add(o,"logs",l); json_object_object_add(o,"sockets",p); json_object_object_add(o,"dns",d);
     ADD(o,"autoload_offered",boolean,c->autoload_offered);
     ADD(o,"failed_unit_diag",boolean,c->failed_unit_diag);
-    if (c->venus_linear != VENUS_LINEAR_UNSET) ADD(o,"venus_linear",boolean,c->venus_linear == VENUS_LINEAR_ON);
     ADD(o,"swap_gib",int64,c->swap_gib);
     ADD(o,"cpus",string,c->all_cpus ? "all" : "game");
     ADD(o,"mesa_cache",string,c->mesa_cache);
@@ -422,11 +421,10 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     json_object *diag;
     bool has_diag = json_object_object_get_ex(o,"failed_unit_diag",&diag);
     CHECK("failed_unit_diag",!has_diag || json_object_is_type(diag,json_type_boolean));
-    json_object *venus_linear;
-    bool has_venus_linear = json_object_object_get_ex(o,"venus_linear",&venus_linear);
-    CHECK("venus_linear",!has_venus_linear || json_object_is_type(venus_linear,json_type_boolean));
-    bool migrate = json_object_object_get_ex(o,"open_browser",&legacy);
-    CHECK("open_browser",!migrate || json_object_is_type(legacy,json_type_boolean));
+    bool old_browser = json_object_object_get_ex(o,"open_browser",&legacy);
+    CHECK("open_browser",!old_browser || json_object_is_type(legacy,json_type_boolean));
+    bool old_linear = json_object_object_get_ex(o,"venus_linear",&legacy);
+    bool migrate = old_browser || old_linear;
     CHECK("dns.servers",json_object_is_type(a,json_type_array) && json_object_array_length(a) >= 1 && json_object_array_length(a) <= 8);
     c->dns_count = json_object_array_length(a);
     for (unsigned i = 0; i < c->dns_count; ++i) {
@@ -445,8 +443,6 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     c->all_cpus = all_cpus;
     strcpy(c->mesa_cache,cache);
     c->failed_unit_diag = has_diag && json_object_get_boolean(diag);
-    c->venus_linear = !has_venus_linear ? VENUS_LINEAR_UNSET :
-        json_object_get_boolean(venus_linear) ? VENUS_LINEAR_ON : VENUS_LINEAR_OFF;
     json_object_put(o);
     if ((migrate || !has_cpus || !has_mesa_cache || !has_diag || !has_collector || has_old_wait || has_old_timeout) &&
         settings_save(path,c)) {

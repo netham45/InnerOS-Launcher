@@ -426,7 +426,6 @@ function requestError(error) {
         notice(new Error('Your session ended. Enter the current code to connect again.'));
     } else notice(error);
 }
-let savedVenusLinear;
 async function open() {
     try {
         const cfg = await api('settings');
@@ -436,7 +435,6 @@ async function open() {
         f.cpus.checked = cfg.cpus === 'all';
         f.mesa_cache.value = cfg.mesa_cache;
         f.failed_unit_diag.checked = cfg.failed_unit_diag;
-        savedVenusLinear = f.venus_linear.checked = cfg.venus_linear;
         $('autoload-setting').hidden = !cfg.autoload_available;
         $('autoload').checked = cfg.autoload;
         $('token').textContent = cfg.token;
@@ -478,10 +476,7 @@ async function saveSettings() {
             wait_for_pc_collector:f.wait_for_pc_collector.checked,
             cpus:f.cpus.checked ? 'all' : 'game', mesa_cache:f.mesa_cache.value,
             failed_unit_diag:f.failed_unit_diag.checked};
-        const venusLinear = f.venus_linear.checked;
-        if (venusLinear !== savedVenusLinear) settings.venus_linear = venusLinear;
         await api('settings', settings);
-        savedVenusLinear = venusLinear;
         notice(null, 'Settings saved.');
     } catch(e) { requestError(e); }
 }

@@ -125,7 +125,6 @@ marker = Path(s['result.path']).with_name('ready')
 marker.with_name('session-cpus').write_text(os.environ['PS5WL_CPUS'])
 assert 'PS5WL_MESA_CACHE_NAME' not in os.environ
 assert 'PS5WL_FAILED_UNIT_DIAG' not in os.environ
-assert 'PS5WL_VENUS_LINEAR' not in os.environ
 with socket.socket() as logs:
     logs.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
     logs.bind(('127.0.0.1',9530)); logs.listen(1)

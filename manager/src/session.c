@@ -610,7 +610,6 @@ static void *run(void *arg)
     r->launch.all_cpus = m->cfg.all_cpus;
     strcpy(r->launch.mesa_cache,m->cfg.mesa_cache);
     r->launch.failed_unit_diag = m->cfg.failed_unit_diag;
-    r->launch.venus_linear = settings_venus_linear(&m->cfg);
     m->phase = RUN_FRONTEND;
     pthread_mutex_unlock(&m->lock);
     apply_venus_profile(r);
