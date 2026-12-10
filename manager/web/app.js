@@ -77,7 +77,7 @@ function launchPhase(phase) {
         else step.removeAttribute('aria-current');
     }
     if (active >= 0) $('run-status').textContent = steps[active].textContent;
-    else if (phase === 'collector') $('run-status').textContent = 'Waiting for the PC log collector on port 9641…';
+    else if (phase === 'collector') $('run-status').textContent = 'Waiting for the PC log collector on port 9634…';
 }
 async function launch(id, name, opener, dashboard = false) {
     $('run-name').textContent = name;
@@ -360,7 +360,7 @@ function card(item, status, openDetails) {
 
 function statusText(status) {
     if (!status.busy) return status.message || 'Ready';
-    if (status.phase === 'collector') return 'Waiting for the PC log collector on port 9641…';
+    if (status.phase === 'collector') return 'Waiting for the PC log collector on port 9634…';
     const op = status.operation;
     if (!op) return status.active ? `Running ${status.active}` : 'Busy';
     const name = status.active ? ` ${status.active}` : '';
