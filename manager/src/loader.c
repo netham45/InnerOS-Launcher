@@ -147,7 +147,7 @@ int loader_collect(Ring *ring,unsigned port,int *pc_fd,bool want_pc,unsigned con
             problem = "Malformed acknowledgment from the loader";
             if (strlen(start) != (size_t)(end-start) || (!terminal && !regular && !raw)) goto done;
             if (!raw && ring) log_line(ring,"loader",terminal && out->status ? "error" : "info",start);
-            else if (raw) log_relay_raw("loader",start);
+            else if (raw) log_relay_raw(ring,"loader",start);
             pc_forward(ring,&pc,start,terminal,silence_ms);
             if (terminal) { result = 0; goto done; }
             problem = "Could not acknowledge the loader marker";

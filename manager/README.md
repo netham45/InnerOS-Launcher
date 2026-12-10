@@ -144,7 +144,10 @@ network if guest services listen on wildcard addresses.
 
 ## PC log collector
 
-**Settings → Wait for the PC log collector → Save settings** makes launches wait until a PC connects with `python3 ps5/console.py logs --port 9641`. The manager still acknowledges the loader locally; the PC receives manager and Linux logs and loader progress. Loader step records and manager runtime records go to TCP 9634 and the log relay, never to local `logs/*.log` files. Early manager startup records use ps5log/TCP 9645.
+**Settings → Wait for the PC log collector → Save settings** makes launches wait until a PC connects with `python3 ps5/console.py logs --port 9641`. The manager still acknowledges the loader locally; the PC receives manager and Linux logs and loader progress. Loader step records and manager runtime records go to TCP 9634 and the log relay, never to local `logs/*.log` files. Early manager startup records use ps5log/TCP 9645 (`python3 ps5/console.py logs --port 9645`).
+Oversized loader ACK payloads are split into numbered `PHASE3_RAW` records in
+the in-memory ring; WebSocket and TCP 9641 clients can replay and concatenate
+their payloads after reconnecting. TCP 9634 receives the original ACK records.
 
 The TCP relay has no access code. Only enable it on a trusted network. The setting takes effect immediately; turning it off disconnects remote relay clients and resumes any waiting launch without a PC. Off is the default and the relay is loopback-only in that mode. The old WebSocket wait setting is removed on upgrade without enabling the LAN relay.
 

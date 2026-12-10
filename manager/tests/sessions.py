@@ -48,14 +48,17 @@ def ring_log(port):
     lines = []
     with sock, stream:
         sock.settimeout(.2)
-        try:
-            while True:
-                op, payload = frame(stream)
-                if op == 0x81:
-                    event = json.loads(payload)
-                    if 'text' in event: lines.append(event['text'])
-        except TimeoutError:
-            pass
+        while True:
+            try:
+                stream.peek(1)
+            except TimeoutError:
+                break
+            sock.settimeout(2)
+            op, payload = frame(stream)
+            sock.settimeout(.2)
+            if op == 0x81:
+                event = json.loads(payload)
+                if 'text' in event: lines.append(event['text'])
     return '\n'.join(lines)
 
 def script(path, body):

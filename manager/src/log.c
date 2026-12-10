@@ -536,18 +536,28 @@ static int relay_line(size_t i, const LogLine *l)
     return ok ? 0 : -1;
 }
 
-void log_relay_raw(const char *source, const char *text)
+/* An ACK's hex payload can exceed LogLine.text. Number and split it so
+ * both WebSocket and TCP 9641 replay every byte after a late PC connection.
+ * The direct TCP 9634 collector still gets the original ACK in pc_forward. */
+void log_relay_raw(Ring *r, const char *source, const char *text)
 {
-    size_t need = strlen(text)+strlen(source)+48;
-    char *b = malloc(need);
-    if (!b) return;
-    int size = snprintf(b,need,"[%" PRIu64 " ms] %s: %s\n",mono_ms(),source,text);
-    pc_enqueue(b,(size_t)size);
-    pthread_mutex_lock(&relay_lock);
-    for (size_t i = 0; i < RELAY_SLOTS; ++i)
-        if (relay_fds[i] >= 0 && !relay_dead[i] && !send_all(relay_fds[i],b,(size_t)size)) relay_dead[i] = true;
-    pthread_mutex_unlock(&relay_lock);
-    free(b);
+    if (!r) return;
+    enum { CHUNK = 960 };
+    size_t length = strlen(text);
+    unsigned parts = (unsigned)((length+CHUNK-1)/CHUNK);
+    pthread_mutex_lock(&r->lock);
+    uint64_t record = r->next;
+    for (unsigned part = 0; part < parts; ++part) {
+        char line[1025];
+        int prefix = snprintf(line,sizeof(line),"PHASE3_RAW record=%" PRIu64 " part=%u/%u ",
+            record,part+1,parts);
+        size_t offset = (size_t)part*CHUNK;
+        size_t size = length-offset < CHUNK ? length-offset : CHUNK;
+        memcpy(line+prefix,text+offset,size);
+        line[prefix+size] = 0;
+        store(r,source,"info",line);
+    }
+    pthread_mutex_unlock(&r->lock);
 }
 
 static void *serve_log(void *context)

@@ -5,6 +5,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <inttypes.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <arpa/inet.h>
@@ -170,6 +171,31 @@ int main(int argc, char **argv)
         if (strstr(l.text,"ps5: unrelated")) ++not_captured;
     }
     assert(captured == 4 && not_captured == 0);
+    char raw[5000] = "PHASE3_ACK ring off=0000000000000000 len=0800 ";
+    size_t start = strlen(raw);
+    memset(raw+start,'a',4096);
+    raw[start+4096] = 0;
+    log_relay_raw(m.ring,"loader",raw);
+    char replay[sizeof(raw)];
+    size_t copied = 0;
+    unsigned part = 0, parts = 0;
+    uint64_t record = 0;
+    while (ring_next(m.ring,&seq,&l) == 1) {
+        uint64_t id = 0;
+        unsigned index = 0, count = 0;
+        int offset = 0;
+        assert(!strcmp(l.source,"loader"));
+        assert(sscanf(l.text,"PHASE3_RAW record=%" SCNu64 " part=%u/%u %n",
+            &id,&index,&count,&offset) == 3);
+        if (!part) { record = id; parts = count; }
+        assert(id == record && index == ++part && count == parts && offset > 0);
+        size_t size = strlen(l.text+offset);
+        assert(copied+size < sizeof(replay));
+        memcpy(replay+copied,l.text+offset,size);
+        copied += size;
+    }
+    replay[copied] = 0;
+    assert(part == parts && parts > 1 && !strcmp(replay,raw));
     ring_destroy(m.ring);
     assert(access(old,F_OK) < 0);
     return 0;

@@ -113,7 +113,7 @@ size_t ring_snapshot(Ring *r, char out[IO_RING * IO_RING_RECORD]);
 Ring *ring_create(void);
 void ring_destroy(Ring *r);
 void log_line(Ring *r, const char *source, const char *level, const char *text);
-void log_relay_raw(const char *source, const char *text);
+void log_relay_raw(Ring *r, const char *source, const char *text);
 /* The collector and loader serialize these calls with Manager.lock. */
 void log_pc_start(Ring *r, bool fresh);
 void log_pc_pause(void);
