@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "session.h"
+#include "digest.h"
 #include "console.h"
 #include "hbldr.h"
 #include "ps5log.h"
 #include "user.h"
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <errno.h>
 #include <ps5/kernel.h>
 #include <signal.h>
@@ -303,6 +305,39 @@ static int leave_dashboard_page(uint32_t user, char error[IO_ERROR])
 }
 
 int platform_load(const char *path, bool confirm_spawn) { return ps5_elfldr(path,confirm_spawn); }
+static int log_launch_asset(const char *path)
+{
+    int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) { ps5log("BigApp asset path=%s sha256=unavailable errno=%d",path,errno); return -1; }
+    Hash256 hash;
+    unsigned char block[32768], digest[32];
+    static const char digits[]="0123456789abcdef";
+    char hex[65];
+    hash256_init(&hash);
+    for (;;) {
+        ssize_t n=read(fd,block,sizeof(block));
+        if (n<0 && errno==EINTR) continue;
+        if (n<0) {
+            int error=errno;
+            hash256_end(&hash,digest);
+            close(fd);
+            errno=error;
+            ps5log("BigApp asset path=%s sha256=unavailable errno=%d",path,error);
+            return -1;
+        }
+        if (!n) break;
+        hash256_add(&hash,block,(size_t)n);
+    }
+    hash256_end(&hash,digest);
+    close(fd);
+    for (size_t i=0;i<32;++i) {
+        hex[2*i]=digits[digest[i]>>4];
+        hex[2*i+1]=digits[digest[i]&15];
+    }
+    hex[64]=0;
+    ps5log("BigApp asset path=%s sha256=%s",path,hex);
+    return 0;
+}
 pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
 {
     int32_t user = resolve_launch_user();
@@ -332,6 +367,14 @@ pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
     }
     if (l->failed_unit_diag) env[n++] = "PS5WL_FAILED_UNIT_DIAG=1";
     env[n] = NULL;
+    int asset_errors=0;
+    asset_errors |= log_launch_asset(IO_ROOT "/native/lib/libvulkan.so.1");
+    asset_errors |= log_launch_asset(IO_ROOT "/native/lib/libgallium-26.2.0.so");
+    asset_errors |= log_launch_asset(l->target);
+    if (asset_errors) {
+        snprintf(error,IO_ERROR,"Could not verify compositor assets before launch");
+        return -1;
+    }
     return hbldr_launch(IO_ROOT "/native",l->target,STDERR_FILENO,argv,env,(uint32_t)user);
 }
 int platform_alive(pid_t pid) { return pid>0 && (!kill(pid,0) || errno==EPERM); }
