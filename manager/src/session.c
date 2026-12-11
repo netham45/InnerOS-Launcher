@@ -411,6 +411,7 @@ static int loader_step_owned(Manager *m, const char *runtime, bool want_pc, int 
     Processes p;
     if (boot_read(path,&b)) log_line(m->ring,"manager","error","Could not read run/boot.json; continuing");
     if (platform_processes(m,&p)) { snprintf(error,IO_ERROR,"Could not list PS5 processes to check for a running loader"); return -1; }
+    if (p.compositors) { snprintf(error,IO_ERROR,"session already running"); return -1; }
     int decision = step_decision(b.incomplete,b.pid,p);
     struct stat loader;
     bool loader_ok = image_stat(elf,false,&loader);
@@ -522,6 +523,7 @@ static int reserve(Manager *m, const char *id, const char *operation, char error
     bool run = !operation;
     pthread_mutex_lock(&m->lock);
     const char *problem = m->upgrade_pending ? "Manager upgrade is pending" :
+        m->busy && run ? "session already running" :
         m->busy || m->exiting ? "Manager is busy" : NULL;
     if (!problem) {
         m->busy = true; snprintf(m->active,sizeof(m->active),"%s",id);
@@ -532,7 +534,20 @@ static int reserve(Manager *m, const char *id, const char *operation, char error
     if (problem) snprintf(error,IO_ERROR,"%s",problem);
     return problem ? -1 : 0;
 }
-int session_reserve(Manager *m, const char *id, char error[IO_ERROR]) { return reserve(m,id,NULL,error); }
+int session_reserve(Manager *m, const char *id, char error[IO_ERROR])
+{
+    if (reserve(m,id,NULL,error)) return -1;
+    Processes p;
+    if (platform_processes(m,&p)) {
+        snprintf(error,IO_ERROR,"Could not check for a running session");
+    } else if (p.compositors) {
+        snprintf(error,IO_ERROR,"session already running");
+    } else {
+        return 0;
+    }
+    session_release(m);
+    return -1;
+}
 int operation_reserve(Manager *m, const char *id, const char *operation, char error[IO_ERROR])
 {
     if (reserve(m,id,operation,error)) return -1;

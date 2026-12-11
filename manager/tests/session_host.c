@@ -186,6 +186,17 @@ static void test_pf_environment(const char *enabled)
     assert(waitpid(pid,&status,0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+static void test_busy_session_reserve(void)
+{
+    Manager m = {.lock = PTHREAD_MUTEX_INITIALIZER, .busy = true};
+    char error[IO_ERROR] = "";
+
+    assert(session_reserve(&m,"demo",error) == -1);
+    assert(!strcmp(error,"session already running"));
+    assert(m.busy);
+    pthread_mutex_destroy(&m.lock);
+}
+
 int main(int argc, char **argv)
 {
     signal(SIGPIPE,SIG_IGN);
@@ -197,6 +208,7 @@ int main(int argc, char **argv)
     }
     if (argc == 1) {
         test_ps5_user_selection();
+        test_busy_session_reserve();
         const struct {bool incomplete; pid_t recorded; Processes p; int expected;} table[] = {
             {false,0,{0},1}, {false,4,{.loader=4,.loaders=1},0},
             {true,0,{0},1}, {false,4,{0},1}, {false,0,{.loader=4,.loaders=1},0},

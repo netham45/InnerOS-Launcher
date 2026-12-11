@@ -230,7 +230,9 @@ def end_to_end(exe, root):
             ready = root/'run/ready'; ready.unlink(missing_ok=True)
             frontend = root/'run/frontend-loading'; frontend.unlink(missing_ok=True)
             assert post('run/'+ident, {'dashboard': i == 2}) == 202
-            assert post('run/demo') == 409 and post('upgrade') == 409
+            code, _, response = request(LOCAL,port,'/api/run/demo','POST',{},**HEAD)
+            assert code == 409 and b'session already running' in response, (code, response)
+            assert post('upgrade') == 409
             assert post('settings/swap', {'swap_gib':0 if i < 3 else 1}) == 409
             pc = None  # the PC collector relay on 9634 is exercised on the PS5
             stop = time.monotonic()+3
@@ -314,6 +316,39 @@ def end_to_end(exe, root):
             proc.kill(); proc.wait()
         pidfile = root/'loader.pid'
         if pidfile.exists(): os.kill(int(pidfile.read_text()),signal.SIGTERM)
+
+
+def restarted_manager_with_live_compositor(exe, root):
+    root.mkdir()
+    with socket.socket() as s:
+        s.bind((LOCAL, 0)); port = s.getsockname()[1]
+    (root/'manager.yaml').write_text(json.dumps(config(root,port)))
+    compositor = root/'native/bin/ps5wl-compositor.elf'
+    script(compositor, """import signal
+from pathlib import Path
+Path(__file__).parents[2].joinpath('compositor-ready').touch()
+signal.pause()
+""")
+    live = subprocess.Popen([str(compositor)])
+    proc = None
+    try:
+        ready = root/'compositor-ready'
+        deadline = time.monotonic()+2
+        while not ready.exists() and time.monotonic()<deadline: time.sleep(.01)
+        assert ready.exists() and live.poll() is None
+        proc = subprocess.Popen([exe,'--root',str(root)],stderr=subprocess.PIPE)
+        wait_port(port,proc)
+        install_fixture(root,'demo')
+        assert not json.loads(request(LOCAL,port,'/api/status')[2])['busy']
+        code, _, response = request(LOCAL,port,'/api/run/demo','POST',{},**HEAD)
+        assert code == 409 and b'session already running' in response, (code, response)
+        assert not (root/'run/boot.json').exists()
+        assert not (root/'core/session.cfg').exists()  # never requested a loader re-arm
+        assert live.poll() is None
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill(); proc.wait()
+        live.terminate(); live.wait(timeout=2)
 
 
 def discovery_session(exe, root, mode):
@@ -413,5 +448,6 @@ if __name__ == '__main__':
         replay(helper,root,'nonzero',b,'52 95' if b[-1].split(b' pid=')[1].startswith(b'95 ') else '52 94')
         replay(helper,root,'silence',a[:1],'Loader silence timeout')
         end_to_end(exe,root)
+        restarted_manager_with_live_compositor(exe,root/'restart-live')
         for mode in ('success','persistent','timeout','stale','unverified','failed','status72'):
             discovery_session(exe,root/mode,mode)

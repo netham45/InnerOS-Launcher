@@ -81,6 +81,7 @@ Some tests use paths configured by `KERNEL` or `IMAGES` in the Makefile. See [`m
 ### Session startup
 
 When an installation is launched, the manager prepares the session configuration, starts or reuses the production loader, initializes the Linux core, and launches the frontend compositor with the selected root filesystem and memory settings. Session shutdown returns control to GameOS and releases the foreground environment.
+The manager refuses a new session while a compositor is still running, even after the manager restarts; it checks the PS5 process list before requesting loader re-initialization.
 
 If the PS5 loader reports that it has no verified table for the running firmware (status 71), the manager runs `discover.elf`, waits up to two minutes for it to exit, and retries the loader once if discovery finished successfully. Proof that discovery ran comes from `/data/inneros/core/fw/last-run.json`, which `discover.elf` rewrites at the end of every run. Normal boots skip discovery. If the table is still unavailable, the PC log collector or manager log relay shows the exit code, state, error, and report from the last discovery run. Loader statuses 72–74 mean the table exists but the loader could not use it; reboot the PS5 and try again.
 
