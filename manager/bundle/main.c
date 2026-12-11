@@ -93,6 +93,8 @@ int main(void)
     ps5log_ring("signal(SIGPIPE) rc=%d errno=%d",signal_failed ? -1 : 0,signal_error);
     ps5log_ring("starting ps5log");
     ps5log_ring("ps5log_init rc=%d errno=%d",log_rc,log_error);
+    ps5log_ring("build tags %s",bundle_build_tags);
+    klog_printf("InnerOS bundle: build tags %s\n",bundle_build_tags);
 
     int rc = 1;
     startup_step("mkdirs begin",IO_ROOT "/run",0,0);
@@ -133,10 +135,13 @@ int main(void)
         goto end;
     }
     for (const Resource *r=resources;r->name;++r) {
-        if (extract_resource(IO_ROOT,r)<0) {
+        int staged=extract_resource(IO_ROOT,r);
+        if (staged<0) {
             char error[240]; snprintf(error,sizeof(error),"Could not extract InnerOS asset %.140s: %s",r->name,strerror(errno));
             ps5_notify(error); goto end;
         }
+        ps5log_ring("staged %s sha256=%s path=" IO_ROOT "/%s %s",
+                    r->name,r->sha256,r->name,staged ? "replaced" : "verified");
     }
     const char *manager = IO_ROOT "/bin/inneros-manager.elf";
     close(owner);

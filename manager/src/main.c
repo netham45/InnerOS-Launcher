@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "installs.h"
+#include "digest.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -63,6 +64,54 @@ static bool stripe_feature(json_object *features)
     }
     return false;
 }
+#ifdef INNEROS_PS5
+static void startup_bundle_receipt(const char *root)
+{
+    char path[PATH_MAX], line[IO_ERROR+96];
+    if (path_make(path,root,"bundle-versions.json")) return;
+    json_object *versions=json_file(path);
+    if (versions) {
+        const char *names[]={"launcher","kernel","loader","frontend","images"};
+        for (size_t i=0;i<sizeof(names)/sizeof(*names);++i) {
+            const char *tag=string_field(field(versions,names[i]),"tag");
+            snprintf(line,sizeof(line),"build %s tag=%s",names[i],tag ? tag : "unknown");
+            startup_note("Bundle",line);
+        }
+        json_object_put(versions);
+    }
+    if (path_make(path,root,"bundle-contents.json")) return;
+    size_t manifest_size;
+    char *manifest=read_small(path,1048576,&manifest_size);
+    if (manifest) {
+        static const char digits[]="0123456789abcdef";
+        unsigned char digest[32];
+        char hex[65];
+        hash256(manifest,manifest_size,digest);
+        for (size_t i=0;i<32;++i) {
+            hex[2*i]=digits[digest[i]>>4];
+            hex[2*i+1]=digits[digest[i]&15];
+        }
+        hex[64]=0;
+        snprintf(line,sizeof(line),"staged bundle-contents.json sha256=%s path=%s",hex,path);
+        startup_note("Bundle",line);
+        free(manifest);
+    }
+    json_object *receipt=json_file(path);
+    json_object *resources=field(receipt,"resources");
+    if (json_object_is_type(resources,json_type_array)) {
+        for (size_t i=0;i<json_object_array_length(resources);++i) {
+            json_object *r=json_object_array_get_idx(resources,i);
+            const char *name=string_field(r,"name");
+            const char *relative=string_field(r,"path");
+            const char *sha=string_field(r,"sha256");
+            if (!name || !relative || !sha) continue;
+            snprintf(line,sizeof(line),"staged %s sha256=%s path=%s/%s",name,sha,root,relative);
+            startup_note("Bundle",line);
+        }
+    }
+    json_object_put(receipt);
+}
+#endif
 
 int main(int argc, char **argv)
 {
@@ -84,6 +133,10 @@ int main(int argc, char **argv)
 #endif
     if (*root != '/' || strlen(root) > 256 || strpbrk(root,"\r\n:|")) return 2;
     strcpy(m.root,root);
+#ifdef INNEROS_PS5
+    startup_bundle_receipt(root);
+    startup_note("Compositor library search",IO_ROOT "/native/lib");
+#endif
     signal(SIGPIPE,SIG_IGN);
     char startup_path[PATH_MAX];
     if (path_make(startup_path,root,"run") || mkdirs(startup_path,0700))

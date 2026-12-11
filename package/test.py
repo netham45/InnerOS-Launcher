@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import http.server
+import hashlib
 import io
 import json
 import os
@@ -14,7 +15,7 @@ import urllib.error
 import urllib.request
 from unittest.mock import patch
 
-from build import ASSETS, ROOT, ReleaseRedirect, download, emit_table, private_release, tile_resources
+from build import ASSETS, ROOT, ReleaseRedirect, download, emit_table, file_sha256, private_release, tile_resources
 
 
 def configure(root):
@@ -32,7 +33,8 @@ def configure(root):
             data = (repo + '/' + name).encode()
             (src/name).write_bytes(data)
             files.append(dict(name=name,size=len(data)))
-            expected.append(dict(name=name,path=dest,size=len(data),repo=repo,tag=tag,commit='a'*40))
+            expected.append(dict(name=name,path=dest,size=len(data),repo=repo,tag=tag,commit='a'*40,
+                                 sha256=hashlib.sha256(data).hexdigest()))
         files.append(dict(name='SHA256SUMS',size=123))  # informational, never embedded or fetched
         contents = dict(repo=repo,commit='a'*40,files=files,build_inputs={})
         if key == 'core':
@@ -48,13 +50,14 @@ def run_fixtures(root):
     subprocess.run(cmd,cwd=ROOT,check=True,timeout=3)
     feature_data = (out/'downloads/component-features.json').read_bytes()
     assert json.loads(feature_data) == {'core':['disk_stripe_v1'], 'frontend':[]}
-    expected.append(dict(name='component-features.json',path='component-features.json',size=len(feature_data)))
+    expected.append(dict(name='component-features.json',path='component-features.json',size=len(feature_data),
+                         sha256=hashlib.sha256(feature_data).hexdigest()))
     assert json.loads((out/'bundle-contents.json').read_text())=={'resources':expected}
     src=(out/'resources.c').read_text()
-    assert src.count('.incbin')==len(expected) and 'SHA256SUMS' not in src
-    assert any(line.lstrip().startswith('{"bin/discover.elf",') and line.endswith('0755},')
+    assert src.count('.incbin')==len(expected)+1 and 'SHA256SUMS' not in src
+    assert any(line.lstrip().startswith('{"bin/discover.elf",') and '0755,' in line
                for line in src.splitlines())
-    assert src.count('.pushsection .rodata.inneros_assets,')==len(expected)
+    assert src.count('.pushsection .rodata.inneros_assets,')==len(expected)+1
     assert not (out/'inneros-launcher.elf').exists()
     discover = next(asset for asset in expected if asset['name'] == 'discover.elf')
     payload = releases/discover['repo']/discover['tag']/discover['name']
@@ -82,7 +85,7 @@ def check_tiles(root):
         assert data.startswith(b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR')
         assert struct.unpack('!IIBBBBB', data[16:29]) == (512, 512, 8, 2, 0, 0, 0)
     table = root/'tile-resources.c'
-    emit_table(table, [(file, dict(path=path, name=file.name)) for file, path in icons])
+    emit_table(table, [(file, dict(path=path, name=file.name, sha256=file_sha256(file))) for file, path in icons])
     text = table.read_text()
     assert text.count('.incbin') == len(names)
     assert all(f'"assets/{name}.png"' in text for name in names)

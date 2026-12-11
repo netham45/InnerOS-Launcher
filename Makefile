@@ -79,7 +79,7 @@ $(BUILD)/host/ws-test: manager/tests/ws_host.c $(filter-out manager/src/main.c,$
 test-b12: $(BUILD)/host/bundle-test
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; $(BUILD)/host/bundle-test "$$tmp"
 
-$(BUILD)/host/bundle-test: manager/tests/bundle_host.c manager/bundle/extract.c manager/src/common.c manager/bundle/bundle.h $(HEADERS)
+$(BUILD)/host/bundle-test: manager/tests/bundle_host.c manager/bundle/extract.c manager/src/common.c manager/bundle/bundle.h manager/src/digest.h $(HEADERS)
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -Imanager/bundle $(filter %.c,$^) $(HOST_LIBS) -o $@
 
@@ -110,7 +110,7 @@ $(BUILD)/ps5/close.elf: $(PS5_PLATFORM)/close.c $(CONSOLE) $(PS5_VENDOR)/ps5log.
 ps5-bundle: $(BUILD)/ps5/inneros-launcher.elf
 $(BUILD)/ps5/inneros-launcher.elf: $(BUNDLE_TABLE) manager/bundle/main.c manager/bundle/extract.c $(CONSOLE) $(PS5_VENDOR)/ps5log.c $(HEADERS) $(PS5_HEADERS) manager/bundle/bundle.h Makefile
 	mkdir -p $(@D)
-	$(PS5_CC) $(PS5_CPP) $(PS5_RELEASE_FLAGS) $(filter %.c %.S,$^) $(PS5_LINK) -o $@
+	$(PS5_CC) $(PS5_CPP) $(PS5_RELEASE_FLAGS) $(filter %.c %.S,$^) $(PS5_DEPS)/lib/libinneros-hash.a $(PS5_LINK) -o $@
 
 .PHONY: test-b10 ps5-probe
 test-b10: $(BUILD)/host/storage-probe

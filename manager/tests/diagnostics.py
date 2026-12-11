@@ -14,7 +14,7 @@ import time
 from server import config, lan_addr, request, wait_port
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from package.build import emit_table, version_resource
+from package.build import emit_table, file_sha256, version_resource
 
 
 ENDPOINT = '/api/settings/diagnostics'
@@ -31,7 +31,7 @@ def fixture_versions(root):
     resources = [(None, dict(path=path, **versions[key], upstream_secret='test-upstream-secret'))
                  for key, path in paths.items()]
     path, record = version_resource(root, resources)
-    emit_table(root/'resources.c', [(path, record)])
+    emit_table(root/'resources.c', [(path, dict(record, sha256=file_sha256(path)))])
     assert record['path'] == path.name == 'bundle-versions.json'
     assert 'bundle-versions.json' in (root/'resources.c').read_text()
     sdk = json.loads((Path(__file__).resolve().parents[2]/'configs/sdk.lock.json').read_text())

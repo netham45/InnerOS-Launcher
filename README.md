@@ -65,7 +65,7 @@ cross-libraries in `ghcr.io/netham45/inneros-launcher-ci-cache`. Every run still
 builds the manager and bundles the selected inputs. Downloaded components,
 generated bundle tables, and final Launcher files are not cached.
 
-The bundle contains the kernel core, its production module loader and firmware discovery payload, the compositor and runtime libraries, the Linux provisioner, and the manager. The runtime files are installed under `/data/inneros` on the PS5.
+The bundle contains the kernel core, its production module loader and firmware discovery payload, the compositor and runtime libraries, the Linux provisioner, and the manager. The runtime files are installed under `/data/inneros` on the PS5. `bundle-contents.json` records SHA-256 for every component; startup verifies the embedded and installed bytes against each digest, atomically replacing stale files even when their sizes match. The bundle and manager startup network logs report build tags and each staged file's SHA-256 and path. The compositor loads libraries only from `/data/inneros/native/lib`.
 
 ### Run tests
 
