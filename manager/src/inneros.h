@@ -33,8 +33,9 @@
 #define IO_PF_ENV_SIZE 128
 extern const char *const io_pf_names[IO_PF_COUNT];
 void profiling_env(char out[IO_PF_ENV_SIZE], unsigned enabled);
-/* profiling.targets: comma-separated process comm names for detailed traces. A name is at most 15
- * characters (Linux comm), except the default Borderlands4.exe, which the kernel truncates to its comm. */
+/* profiling.targets: comma-separated process names for detailed traces. A name is 1-63 characters; the
+ * kernel matches every name by its first 15 characters (Linux comm), so longer names are valid. */
+#define IO_PF_TARGET_NAME_MAX 63
 #define IO_PF_TARGETS_MAX 255
 #define IO_PF_TARGETS_DEFAULT "Borderlands4.exe"
 #define IO_PF_TARGETS_ENV_SIZE (sizeof("INNEROS_PF_TARGETS=") + IO_PF_TARGETS_MAX)

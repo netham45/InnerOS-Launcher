@@ -34,7 +34,7 @@ bool pf_targets_valid(const char *s)
     while (*s) {
         size_t n = strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-");
         if (!n || (s[n] && s[n] != ',')) return false;
-        if (n > 15 && (n != sizeof(IO_PF_TARGETS_DEFAULT) - 1 || memcmp(s, IO_PF_TARGETS_DEFAULT, n))) return false;
+        if (n > IO_PF_TARGET_NAME_MAX) return false;
         s += n + (s[n] == ',');
         if (s[-1] == ',' && !*s) return false;
     }

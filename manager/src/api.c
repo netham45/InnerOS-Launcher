@@ -154,7 +154,7 @@ static void settings(Manager *m, Http *r, const char *action)
     if (set_pf && json_object_object_get_ex(pf,"targets",&targets_value)) {
         targets = json_object_is_type(targets_value,json_type_string) ? json_object_get_string(targets_value) : NULL;
         if (!targets || strlen(targets) != (size_t)json_object_get_string_len(targets_value) || !pf_targets_valid(targets)) {
-            api_error(r,400,"Profiling targets must be comma-separated process names of at most 15 characters each, 255 characters in total");
+            api_error(r,400,"Profiling targets must be comma-separated process names of 1–63 letters, digits, dots, underscores or hyphens, 255 characters in total");
             json_object_put(o); return;
         }
     }

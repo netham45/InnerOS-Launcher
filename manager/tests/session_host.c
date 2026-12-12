@@ -178,10 +178,12 @@ static void print_recipe(const char *root, const char *config, bool capable, con
 static void test_pf_targets_validation(void)
 {
     const char *good[] = {"", "a", "Borderlands4.exe", "wineserver,Xwayland,kwin_wayland", "a-b.c_d,123456789012345",
-                          "Borderlands4.exe,wineserver"};
+                          "Borderlands4.exe,wineserver", "1234567890123456", "Borderlands4.exe0",
+                          "012345678901234567890123456789012345678901234567890123456789012"};
     for (size_t i = 0; i < sizeof(good)/sizeof(*good); ++i) assert(pf_targets_valid(good[i]));
-    const char *bad[] = {",", "a,", ",a", "a,,b", "a b", "a/b", "a\n", "1234567890123456", "Borderlands4.exe0",
-                         "Borderlands4.ex,1234567890123456", "é"};
+    const char *bad[] = {",", "a,", ",a", "a,,b", "a b", "a/b", "a\n", "é",
+                         "0123456789012345678901234567890123456789012345678901234567890123",
+                         "a,0123456789012345678901234567890123456789012345678901234567890123"};
     for (size_t i = 0; i < sizeof(bad)/sizeof(*bad); ++i) assert(!pf_targets_valid(bad[i]));
     char many[IO_PF_TARGETS_MAX+3];
     memset(many,'a',sizeof(many));

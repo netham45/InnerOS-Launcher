@@ -14,8 +14,8 @@ import time
 
 PF_NAMES = ('core_rec', 'core_prof', 'core_coord', 'comp', 'gpud', 'radv', 'venus', 'hcpu')
 PF_TARGETS = 'Borderlands4.exe'
-bad_pf_targets = [None, True, 1, [], {}, 'a,', ',a', 'a,,b', 'a b', 'a/b', 'a\nb', 'é', 'x'*16, 'Borderlands4.exe0',
-                  'Borderlands4.ex,' + 'x'*16, ','.join(['abcdefghijklmn']*18)]
+bad_pf_targets = [None, True, 1, [], {}, 'a,', ',a', 'a,,b', 'a b', 'a/b', 'a\nb', 'é', 'x'*64,
+                  'Borderlands4.exe,' + 'x'*64, ','.join(['abcdefghijklmn']*18)]
 
 def lan_addr():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -192,7 +192,8 @@ if __name__ == '__main__':
             for value in [*bad_pf_targets, 'a\0b']:
                 assert post(local,'/api/settings',dict(change,profiling={'targets':value}),**csrf)[0] == 400
             assert json.loads(cfg.read_text())['profiling']['targets'] == PF_TARGETS
-            for value in ('wineserver,Xwayland,kwin_wayland', 'a', '', 'x'*15, ','.join(['abcdefghijklmn']*17), PF_TARGETS):
+            for value in ('wineserver,Xwayland,kwin_wayland', 'a', '', 'x'*15, 'x'*16, 'x'*63, 'Borderlands4.exe0,wineserver',
+                          ','.join(['abcdefghijklmn']*17), PF_TARGETS):
                 assert post(local,'/api/settings',dict(change,profiling={'targets':value}),**csrf)[0] == 204
                 assert json.loads(cfg.read_text())['profiling']['targets'] == value
                 assert json.loads(get(local,'/api/settings')[2])['profiling']['targets'] == value
