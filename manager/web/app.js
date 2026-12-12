@@ -437,6 +437,7 @@ async function open() {
         f.mesa_cache.value = cfg.mesa_cache;
         f.failed_unit_diag.checked = cfg.failed_unit_diag;
         for (const name of profilingNames) f[name].checked = cfg.profiling[name];
+        f.pf_targets.value = cfg.profiling.targets;
         $('autoload-setting').hidden = !cfg.autoload_available;
         $('autoload').checked = cfg.autoload;
         $('token').textContent = cfg.token;
@@ -475,6 +476,7 @@ async function saveSettings() {
     const f = $('settings').elements;
     const profiling = {};
     for (const name of profilingNames) profiling[name] = f[name].checked;
+    profiling.targets = f.pf_targets.value.trim();
     try {
         const settings = {bind:f.bind.checked ? '0.0.0.0' : '127.0.0.1',
             wait_for_pc_collector:f.wait_for_pc_collector.checked,

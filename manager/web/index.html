@@ -168,6 +168,7 @@
                     <label class="setting-row"><span>RADV timestamps (radv)<small>RADV GPU timestamps.</small></span><input name="radv" type="checkbox" class="switch"></label>
                     <label class="setting-row"><span>Venus profiling (venus)<small>Venus PF capture.</small></span><input name="venus" type="checkbox" class="switch"></label>
                     <label class="setting-row"><span>Host CPU sampling (hcpu)<small>Compositor host-CPU and hardware sampler.</small></span><input name="hcpu" type="checkbox" class="switch"></label>
+                    <label class="setting-row"><span>Detailed-trace targets (targets)<small>Comma-separated process names (Linux comm, at most 15 characters each) traced in detail. Default Borderlands4.exe; leave blank for the kernel default targets.</small></span><input name="pf_targets" type="text" size="24" maxlength="255" value="Borderlands4.exe" autocapitalize="off" spellcheck="false"></label>
                     <label id="autoload-setting" class="setting-row" hidden><span>Start InnerOS with Payload Manager<small>Applies immediately and also turns on the other entries in Payload Manager’s autoload list.</small></span><input type="checkbox" id="autoload" class="switch"></label>
                 </div>
                 </form>

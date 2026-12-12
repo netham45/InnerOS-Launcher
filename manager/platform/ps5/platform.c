@@ -353,19 +353,21 @@ pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
     char cache[sizeof("PS5WL_MESA_CACHE_NAME=")+IO_MESA_CACHE_MAX];
     char pf[IO_PF_ENV_SIZE];
     profiling_env(pf,l->profiling);
+    char pf_targets[IO_PF_TARGETS_ENV_SIZE];
     snprintf(config,sizeof(config),"PS5WL_SESSION_CONFIG=%s",l->config);
     snprintf(runtime,sizeof(runtime),"PS5WL_RUNTIME_DIR=%s",l->runtime);
     char *argv[] = {(char *)l->target,NULL};
     /* The SDK resolves Mesa DT_NEEDED entries before compositor main, without RUNPATH. */
     char *env[] = {config,runtime,"LD_LIBRARY_PATH=" IO_ROOT "/native/lib","PS5WL_GPU_VIRGL=1",
         launch_cpus_env(l),pf,
-        "PS5WL_LOG_WAIT_MS=1000","PS5WL_VULKAN_LIBRARY=" IO_ROOT "/native/lib/libvulkan.so.1",NULL,NULL,NULL};
-    size_t n = sizeof(env)/sizeof(*env)-3;
+        "PS5WL_LOG_WAIT_MS=1000","PS5WL_VULKAN_LIBRARY=" IO_ROOT "/native/lib/libvulkan.so.1",NULL,NULL,NULL,NULL};
+    size_t n = sizeof(env)/sizeof(*env)-4;
     if (strcmp(l->mesa_cache,IO_MESA_CACHE_DEFAULT)) {
         snprintf(cache,sizeof(cache),"PS5WL_MESA_CACHE_NAME=%s",l->mesa_cache);
         env[n++] = cache;
     }
     if (l->failed_unit_diag) env[n++] = "PS5WL_FAILED_UNIT_DIAG=1";
+    if (profiling_targets_env(pf_targets,l->pf_targets)) env[n++] = pf_targets;
     env[n] = NULL;
     int asset_errors=0;
     asset_errors |= log_launch_asset(IO_ROOT "/native/lib/libvulkan.so.1");

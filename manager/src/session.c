@@ -625,6 +625,7 @@ static void *run(void *arg)
     strcpy(r->launch.mesa_cache,m->cfg.mesa_cache);
     r->launch.failed_unit_diag = m->cfg.failed_unit_diag;
     r->launch.profiling = m->cfg.profiling;
+    strcpy(r->launch.pf_targets,m->cfg.pf_targets);
     m->phase = RUN_FRONTEND;
     pthread_mutex_unlock(&m->lock);
     apply_venus_profile(r);

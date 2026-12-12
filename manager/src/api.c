@@ -49,6 +49,7 @@ static void settings(Manager *m, Http *r, const char *action)
             json_object *pf = json_object_new_object();
             for (unsigned i = 0; i < IO_PF_COUNT; ++i)
                 json_object_object_add(pf,io_pf_names[i],json_object_new_boolean(!!(m->cfg.profiling & (1U << i))));
+            json_object_object_add(pf,"targets",json_object_new_string(m->cfg.pf_targets));
             json_object_object_add(o,"profiling",pf);
             json_object_object_add(o,"can_rotate_token",json_object_new_boolean(r->local));
             json_object_object_add(o,"token",json_object_new_string(m->token));
@@ -140,12 +141,21 @@ static void settings(Manager *m, Http *r, const char *action)
     if (set_pf) {
         json_object_object_foreach(pf, key, value) {
             (void)value;
-            bool known = false;
+            bool known = !strcmp(key,"targets");
             for (unsigned i = 0; i < IO_PF_COUNT; ++i)
                 if (!strcmp(key,io_pf_names[i])) known = true;
             if (!known) {
                 api_error(r,400,"Unknown profiling setting"); json_object_put(o); return;
             }
+        }
+    }
+    json_object *targets_value;
+    const char *targets = NULL;
+    if (set_pf && json_object_object_get_ex(pf,"targets",&targets_value)) {
+        targets = json_object_is_type(targets_value,json_type_string) ? json_object_get_string(targets_value) : NULL;
+        if (!targets || strlen(targets) != (size_t)json_object_get_string_len(targets_value) || !pf_targets_valid(targets)) {
+            api_error(r,400,"Profiling targets must be comma-separated process names of at most 15 characters each, 255 characters in total");
+            json_object_put(o); return;
         }
     }
     pthread_mutex_lock(&m->lock);
@@ -162,6 +172,7 @@ static void settings(Manager *m, Http *r, const char *action)
             else cfg.profiling &= ~(1U << i);
         }
     }
+    if (targets) strcpy(cfg.pf_targets,targets);
     int rc = settings_save(path,&cfg);
     if (!rc) {
         strcpy(m->cfg.bind,cfg.bind);
@@ -173,6 +184,7 @@ static void settings(Manager *m, Http *r, const char *action)
         if (cache) strcpy(m->cfg.mesa_cache,cfg.mesa_cache);
         m->cfg.failed_unit_diag = cfg.failed_unit_diag;
         m->cfg.profiling = cfg.profiling;
+        strcpy(m->cfg.pf_targets,cfg.pf_targets);
     }
     pthread_mutex_unlock(&m->lock);
     json_object_put(o);

@@ -13,6 +13,9 @@ import time
 
 
 PF_NAMES = ('core_rec', 'core_prof', 'core_coord', 'comp', 'gpud', 'radv', 'venus', 'hcpu')
+PF_TARGETS = 'Borderlands4.exe'
+bad_pf_targets = [None, True, 1, [], {}, 'a,', ',a', 'a,,b', 'a b', 'a/b', 'a\nb', 'é', 'x'*16, 'Borderlands4.exe0',
+                  'Borderlands4.ex,' + 'x'*16, ','.join(['abcdefghijklmn']*18)]
 
 def lan_addr():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -73,11 +76,14 @@ def frame(reader):
 if __name__ == '__main__':
     exe = sys.argv[1]
     session_test = sys.argv[2]
-    for mask in (0, 255, 0b10001001):
-        result = subprocess.run([session_test, 'pf-env', str(mask)], capture_output=True, timeout=2)
+    for mask, targets in ((0, ''), (255, 'Borderlands4.exe'), (0b10001001, 'wineserver,Xwayland,kwin_wayland')):
+        result = subprocess.run([session_test, 'pf-env', str(mask), targets], capture_output=True, timeout=2)
         assert result.returncode == 0, result.stderr
         expected = ','.join(name for i, name in enumerate(PF_NAMES) if mask & (1 << i))
-        assert f'INNEROS_PF={expected}'.encode() in result.stdout.splitlines()
+        lines = result.stdout.splitlines()
+        assert f'INNEROS_PF={expected}'.encode() in lines
+        target_lines = [line for line in lines if line.startswith(b'INNEROS_PF_TARGETS=')]
+        assert target_lines == ([f'INNEROS_PF_TARGETS={targets}'.encode()] if targets else []), target_lines
     local, lan = '127.0.0.1', lan_addr()
     with tempfile.TemporaryDirectory(prefix='inos-') as tmp:
         root = Path(tmp)
@@ -101,6 +107,8 @@ if __name__ == '__main__':
                                 for key in PF_NAMES for value in bad_boolean_values),
                               (json.dumps(dict(config(root,port), profiling={'unknown':True})), 'profiling.unknown'),
                               (json.dumps(dict(config(root,port), profiling=[])), 'profiling: expected mapping'),
+                              *((json.dumps(dict(config(root,port), profiling={'targets':value})), 'profiling.targets')
+                                for value in bad_pf_targets),
                               *((json.dumps(dict(config(root,port), cpus=value)), 'cpus') for value in bad_cpus)]:
             cfg.write_text(bad)
             p = subprocess.run([exe,'--root',tmp],capture_output=True,timeout=2)
@@ -143,7 +151,7 @@ if __name__ == '__main__':
             assert settings['mesa_cache'] == migrated['mesa_cache'] == 'cache'
             assert settings['failed_unit_diag'] is migrated['failed_unit_diag'] is False
             assert settings['streamer'] == migrated['streamer'] == {'wait_for_pc_collector':False}
-            assert settings['profiling'] == migrated['profiling'] == dict.fromkeys(PF_NAMES, True)
+            assert settings['profiling'] == migrated['profiling'] == dict(dict.fromkeys(PF_NAMES, True), targets=PF_TARGETS)
             change = {'bind':'0.0.0.0','wait_for_pc_collector':False}
             assert post(local,'/api/settings',dict(change,cpus='all'))[0] == 403
 
@@ -170,7 +178,7 @@ if __name__ == '__main__':
                 assert post(local,'/api/settings',dict(change,profiling={key:False}),**csrf)[0] == 204
                 assert json.loads(cfg.read_text())['profiling'][key] is False
                 assert json.loads(get(local,'/api/settings')[2])['profiling'][key] is False
-            assert json.loads(cfg.read_text())['profiling'] == dict.fromkeys(PF_NAMES,False)
+            assert json.loads(cfg.read_text())['profiling'] == dict(dict.fromkeys(PF_NAMES,False), targets=PF_TARGETS)
             for key in PF_NAMES:
                 assert post(local,'/api/settings',dict(change,profiling={key:True}),**csrf)[0] == 204
             for value in bad_boolean_values:
@@ -179,8 +187,15 @@ if __name__ == '__main__':
             for value in (None, [], True, 'all', {'unknown':True}):
                 assert post(local,'/api/settings',dict(change,profiling=value),**csrf)[0] == 400
             assert post(local,'/api/settings',dict(change,profiling={'comp':False,'radv':False}),**csrf)[0] == 204
-            expected_pf = dict.fromkeys(PF_NAMES,True)
+            expected_pf = dict(dict.fromkeys(PF_NAMES,True), targets=PF_TARGETS)
             expected_pf.update(comp=False,radv=False)
+            for value in [*bad_pf_targets, 'a\0b']:
+                assert post(local,'/api/settings',dict(change,profiling={'targets':value}),**csrf)[0] == 400
+            assert json.loads(cfg.read_text())['profiling']['targets'] == PF_TARGETS
+            for value in ('wineserver,Xwayland,kwin_wayland', 'a', '', 'x'*15, ','.join(['abcdefghijklmn']*17), PF_TARGETS):
+                assert post(local,'/api/settings',dict(change,profiling={'targets':value}),**csrf)[0] == 204
+                assert json.loads(cfg.read_text())['profiling']['targets'] == value
+                assert json.loads(get(local,'/api/settings')[2])['profiling']['targets'] == value
             assert json.loads(cfg.read_text())['profiling'] == expected_pf
             assert post(local,'/api/settings',change,**csrf)[0] == 204
             assert json.loads(cfg.read_text())['cpus'] == 'all'
@@ -209,11 +224,14 @@ if __name__ == '__main__':
             assert b'<h2>Profiling</h2>' in html
             for key in PF_NAMES:
                 assert html.count(f'name="{key}" type="checkbox"'.encode()) == 1
+            assert html.count(b'name="pf_targets" type="text"') == 1 and b'value="Borderlands4.exe"' in html
             status, _, js = get(lan,'/app.js')
             assert status == 200 and b"f.cpus.checked = cfg.cpus === 'all'" in js
             assert b"cpus:f.cpus.checked ? 'all' : 'game'" in js
             assert b'for (const name of profilingNames) f[name].checked = cfg.profiling[name]' in js
             assert b'for (const name of profilingNames) profiling[name] = f[name].checked' in js
+            assert b'f.pf_targets.value = cfg.profiling.targets' in js
+            assert b'profiling.targets = f.pf_targets.value.trim()' in js
             for name, image in images.items():
                 status, headers, body = get(lan,'/assets/'+name)
                 assert status == 200 and headers['Content-Type'] == 'image/png' and body == image

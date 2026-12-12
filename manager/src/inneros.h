@@ -33,6 +33,14 @@
 #define IO_PF_ENV_SIZE 128
 extern const char *const io_pf_names[IO_PF_COUNT];
 void profiling_env(char out[IO_PF_ENV_SIZE], unsigned enabled);
+/* profiling.targets: comma-separated process comm names for detailed traces. A name is at most 15
+ * characters (Linux comm), except the default Borderlands4.exe, which the kernel truncates to its comm. */
+#define IO_PF_TARGETS_MAX 255
+#define IO_PF_TARGETS_DEFAULT "Borderlands4.exe"
+#define IO_PF_TARGETS_ENV_SIZE (sizeof("INNEROS_PF_TARGETS=") + IO_PF_TARGETS_MAX)
+bool pf_targets_valid(const char *targets);
+/* Writes INNEROS_PF_TARGETS=<targets>; returns false (out untouched) when targets is empty. */
+bool profiling_targets_env(char out[IO_PF_TARGETS_ENV_SIZE], const char *targets);
 typedef struct {
     char bind[16], sockets[PATH_MAX], dns[8][46];
     char mesa_cache[IO_MESA_CACHE_MAX+1];
@@ -41,6 +49,7 @@ typedef struct {
     uint64_t swap_gib;
     bool wait_for_pc_collector, autoload_offered, all_cpus, failed_unit_diag;
     unsigned profiling;
+    char pf_targets[IO_PF_TARGETS_MAX+1];
 } Settings;
 
 

@@ -28,6 +28,19 @@ an empty value means none enabled. An unset variable outside the manager
 means all enabled. These toggles do not override the `LKL_PF`/`PS5WL_PF`
 compile-in switches.
 
+`profiling.targets` is a string, not a toggle: the comma-separated process
+(Linux `comm`) names whose guest tasks get detailed traces. Default
+`Borderlands4.exe`; absent key means the default. Each name must be 1–15 characters
+from `A-Z a-z 0-9 . _ -` (the Linux comm limit; the kernel matches a longer name by
+its 15-character truncation, so only the default `Borderlands4.exe` is accepted
+above 15), with no empty entries and at most 255 characters in total. An invalid
+value in `manager.yaml` is a startup error and `POST /api/settings` answers 400.
+The **Settings → Profiling** text field edits it, `GET`/`POST /api/settings`
+carry it as `profiling.targets`, and on the next compositor launch the manager
+passes `INNEROS_PF_TARGETS=<value>` (the core forwards it as `pf_targets=`).
+An empty value omits the variable, which leaves the kernel default list
+(`wineserver,Xwayland,kwin_wayland`).
+
 ## Per-install Venus profiling
 
 **Edit installation → Venus profiling (diagnostic)** is off by default.

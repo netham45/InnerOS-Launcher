@@ -27,6 +27,27 @@ void profiling_env(char out[IO_PF_ENV_SIZE], unsigned enabled)
     *p = '\0';
 }
 
+bool pf_targets_valid(const char *s)
+{
+    size_t len = strlen(s);
+    if (len > IO_PF_TARGETS_MAX) return false;
+    while (*s) {
+        size_t n = strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-");
+        if (!n || (s[n] && s[n] != ',')) return false;
+        if (n > 15 && (n != sizeof(IO_PF_TARGETS_DEFAULT) - 1 || memcmp(s, IO_PF_TARGETS_DEFAULT, n))) return false;
+        s += n + (s[n] == ',');
+        if (s[-1] == ',' && !*s) return false;
+    }
+    return true;
+}
+
+bool profiling_targets_env(char out[IO_PF_TARGETS_ENV_SIZE], const char *targets)
+{
+    if (!*targets) return false;
+    snprintf(out, IO_PF_TARGETS_ENV_SIZE, "INNEROS_PF_TARGETS=%s", targets);
+    return true;
+}
+
 
 static bool digits(const char *s)
 {
@@ -384,6 +405,7 @@ json_object *settings_json(const Settings *c)
     json_object_object_add(d,"servers",a);
     for (unsigned i = 0; i < IO_PF_COUNT; ++i)
         ADD(pf,io_pf_names[i],boolean,!!(c->profiling & (1U << i)));
+    ADD(pf,"targets",string,c->pf_targets);
     json_object_object_add(o,"profiling",pf);
     json_object_object_add(o,"http",h); json_object_object_add(o,"streamer",s);
     json_object_object_add(o,"logs",l); json_object_object_add(o,"sockets",p); json_object_object_add(o,"dns",d);
@@ -419,7 +441,7 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
         !allowed(l,"ring_lines max_mib",problem,"logs") || !allowed(p,"dir",problem,"sockets") ||
         !allowed(d,"servers",problem,"dns")) goto bad;
     bool missing_pf = !has_pf;
-    if (has_pf && !allowed(pf,"core_rec core_prof core_coord comp gpud radv venus hcpu",problem,"profiling")) goto bad;
+    if (has_pf && !allowed(pf,"core_rec core_prof core_coord comp gpud radv venus hcpu targets",problem,"profiling")) goto bad;
     c->profiling = IO_PF_ALL;
     for (unsigned i = 0; i < IO_PF_COUNT; ++i) {
         json_object *v;
@@ -432,6 +454,18 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
             goto bad;
         }
         if (!json_object_get_boolean(v)) c->profiling &= ~(1U << i);
+    }
+    json_object *targets;
+    if (has_pf && json_object_object_get_ex(pf,"targets",&targets)) {
+        const char *t = json_object_is_type(targets,json_type_string) ? json_object_get_string(targets) : NULL;
+        if (!t || strlen(t) != (size_t)json_object_get_string_len(targets) || !pf_targets_valid(t)) {
+            snprintf(problem,IO_ERROR,"profiling.targets: invalid value");
+            goto bad;
+        }
+        strcpy(c->pf_targets,t);
+    } else {
+        strcpy(c->pf_targets,IO_PF_TARGETS_DEFAULT);
+        missing_pf = true;
     }
 #define CHECK(key, cond) do { if (!(cond)) { snprintf(problem,IO_ERROR,"%s: invalid or missing value",key); goto bad; } } while (0)
     CHECK("http.bind",bind && (!strcmp(bind,"127.0.0.1") || !strcmp(bind,"0.0.0.0")));

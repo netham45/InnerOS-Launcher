@@ -175,9 +175,28 @@ static void print_recipe(const char *root, const char *config, bool capable, con
     else puts(error);
 }
 
-static void test_pf_environment(const char *enabled)
+static void test_pf_targets_validation(void)
+{
+    const char *good[] = {"", "a", "Borderlands4.exe", "wineserver,Xwayland,kwin_wayland", "a-b.c_d,123456789012345",
+                          "Borderlands4.exe,wineserver"};
+    for (size_t i = 0; i < sizeof(good)/sizeof(*good); ++i) assert(pf_targets_valid(good[i]));
+    const char *bad[] = {",", "a,", ",a", "a,,b", "a b", "a/b", "a\n", "1234567890123456", "Borderlands4.exe0",
+                         "Borderlands4.ex,1234567890123456", "é"};
+    for (size_t i = 0; i < sizeof(bad)/sizeof(*bad); ++i) assert(!pf_targets_valid(bad[i]));
+    char many[IO_PF_TARGETS_MAX+3];
+    memset(many,'a',sizeof(many));
+    for (size_t i = 15; i < sizeof(many); i += 16) many[i] = ',';
+    many[IO_PF_TARGETS_MAX] = '\0';
+    assert(pf_targets_valid(many));
+    many[IO_PF_TARGETS_MAX] = 'a'; many[IO_PF_TARGETS_MAX+1] = '\0';
+    assert(!pf_targets_valid(many));
+}
+
+static void test_pf_environment(const char *enabled, const char *targets)
 {
     Launch launch = {.profiling = (unsigned)strtoul(enabled,NULL,0)};
+    assert(strlen(targets) <= IO_PF_TARGETS_MAX);
+    strcpy(launch.pf_targets,targets);
     strcpy(launch.target,"/usr/bin/env");
     char error[IO_ERROR] = "";
     pid_t pid = platform_compositor(&launch,false,error);
@@ -200,7 +219,7 @@ static void test_busy_session_reserve(void)
 int main(int argc, char **argv)
 {
     signal(SIGPIPE,SIG_IGN);
-    if (argc == 3 && !strcmp(argv[1],"pf-env")) { test_pf_environment(argv[2]); return 0; }
+    if (argc == 4 && !strcmp(argv[1],"pf-env")) { test_pf_environment(argv[2],argv[3]); return 0; }
     if (argc == 3 && !strcmp(argv[1],"pc-relay")) { pc_relay(argv[2]); return 0; }
     if (argc == 7 && !strcmp(argv[1],"recipe")) {
         print_recipe(argv[2],argv[3],!strcmp(argv[4],"true"),argv[5],!strcmp(argv[6],"install"));
@@ -209,6 +228,7 @@ int main(int argc, char **argv)
     if (argc == 1) {
         test_ps5_user_selection();
         test_busy_session_reserve();
+        test_pf_targets_validation();
         const struct {bool incomplete; pid_t recorded; Processes p; int expected;} table[] = {
             {false,0,{0},1}, {false,4,{.loader=4,.loaders=1},0},
             {true,0,{0},1}, {false,4,{0},1}, {false,0,{.loader=4,.loaders=1},0},

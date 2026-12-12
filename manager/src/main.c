@@ -157,6 +157,7 @@ int main(int argc, char **argv)
             .mesa_cache = IO_MESA_CACHE_DEFAULT,
             .failed_unit_diag = false,
             .profiling = IO_PF_ALL,
+            .pf_targets = IO_PF_TARGETS_DEFAULT,
             .dns_count = 3,.dns = {"1.1.1.1","8.8.8.8","9.9.9.9"}};
 #ifdef INNEROS_PS5
         strcpy(m.cfg.sockets,PS5_RUNTIME_SOCKETS);
