@@ -85,7 +85,7 @@ static int make_set(const char *set, uint64_t bytes)
     if (stripe_geometry(bytes,IO_DEFAULT_STRIPE_BYTES,&g) || mkdir(set,0700)) return -1;
     char file[PATH_MAX];
     for (size_t i = 0; i < g.count; ++i)
-        if (path_make(file,set,SET_PREFIX "-%zu.img",i) || image_allocate(file,stripe_part_size(&g,i),true,NULL)) return -1;
+        if (path_make(file,set,SET_PREFIX "-%zu.img",i) || image_allocate(file,stripe_part_size(&g,i),NULL)) return -1;
     return sync_parent(file);
 }
 
@@ -99,8 +99,8 @@ static int make_root(const char *root, uint64_t bytes)
 int root_create(const char *dir, uint64_t gib, bool striped)
 {
     char path[PATH_MAX];
-    if (path_make(path,dir,striped ? IO_ROOT_STRIPES : IO_ROOT_IMAGE) || space_check(dir,gib*IO_GIB,NULL,0)) return -1;
-    return striped ? make_root(path,gib*IO_GIB) : image_allocate(path,gib*IO_GIB,true,NULL);
+    if (path_make(path,dir,striped ? IO_ROOT_STRIPES : IO_ROOT_IMAGE)) return -1;
+    return striped ? make_root(path,gib*IO_GIB) : image_allocate(path,gib*IO_GIB,NULL);
 }
 
 static int remove_root_dir(const char *root)
@@ -156,8 +156,6 @@ int root_grow(const char *dir, json_object *cfg, uint64_t add_gib, const char *y
     json_object_array_add(sets,stripe_layout(add_gib*IO_GIB,IO_DEFAULT_STRIPE_BYTES));
     *step = "fit striped root disk in the session recipe";
     if (root_check_fit(dir,sets)) return -1;
-    *step = "check free space for the new root stripe set";
-    if (space_check(dir,add_gib*IO_GIB,NULL,0)) return -1;
     *step = "stage root stripe set";
     /* Neither path can be referenced by the persisted configuration yet. */
     if (stripe_remove(stage) || stripe_remove(target)) return -1;
@@ -450,8 +448,9 @@ int root_convert(const char *dir, json_object *cfg, const char *yaml, const char
     int rc = -1;
     if (!source) goto done;
     *step = "check free space for conversion";
-    /* The converted disk is fully preallocated while the legacy image still exists. */
-    if (space_check(dir,bytes,NULL,0)) goto done;
+    struct stat st;
+    if (fstat(source->legacy,&st)) goto done;
+    if ((uint64_t)st.st_blocks*512 > available(dir)) { errno = ENOSPC; goto done; }
     *step = "stage striped root disk";
     if (make_root(stage,bytes)) goto done;
     dest = open_root(stage,sets,bytes,true);

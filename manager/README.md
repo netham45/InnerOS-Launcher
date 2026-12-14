@@ -84,27 +84,17 @@ composefs-provided directory read-only.
 ## Root disks
 
 When the core and frontend both advertise `disk_stripe_v1`, new installations
-and imports use preallocated parts in `disks/<id>/root/set-0/`. Growing a striped
+and imports use sparse parts in `disks/<id>/root/set-0/`. Growing a striped
 disk appends one new set for the added space; it does not rewrite old sets.
 Each set has at least eight parts, each at most 8 GiB. A set records its own
 round-robin stripe size (64 KiB, 256 KiB, or 1 MiB; new sets default to 64 KiB).
 The manager checks the parts and refuses disks that cannot fit in the boot
 recipe or within the file-descriptor budget.
 
-Root disks are fully preallocated, never sparse, so the guest cannot later run
-the console's volume out of space. Creating, importing, growing, converting or
-resizing swap first checks free space and refuses unless the new storage plus a
-fixed reserve fits. The reserve is the larger of 32 GiB and 5% of the volume,
-and it is kept for the console's own data. After allocating, the manager checks
-with `fstat` that the blocks are really there (`st_blocks * 512 >= size`); if
-the filesystem cannot be shown to have allocated them, the operation fails
-instead of falling back to a sparse file. Both errors are returned through the
-API and shown in the web UI.
-
 Existing `root.img` disks continue to boot and grow as single files. To change
 an existing disk, stop the guest and use **Edit → Convert to stripes**, or
 send `POST /api/installs/<id>/convert` with `X-InnerOS: 1`. Conversion needs
-space for a full preallocated copy and is deferred if space is unavailable. The original
+space for a sparse copy and is deferred if space is unavailable. The original
 is kept until the replacement and configuration are committed. If interrupted,
 the same action can safely be retried. A converted disk needs a compatible
 bundle to boot; to move it to a bundle without striping, export and import it.

@@ -174,10 +174,10 @@ def check_archive(root, port):
     folder = root/'disks/sparse'; folder.mkdir()
     rf = folder/'root.img'; rand = random.Random(5)
     with rf.open('wb') as f:
-        f.truncate(2*GIB)
-        for off in (0, GIB//2, GIB, 2*GIB-4096):
+        f.truncate(8*GIB)
+        for off in (0, 2*GIB, 3*GIB, 8*GIB-4096):
             f.seek(off); f.write(rand.randbytes(4096))
-    c = install_config(root,'sparse',2)
+    c = install_config(root,'sparse',8)
     (root/'configs/sparse.yaml').write_text(json.dumps(c)); (root/'state/sparse.json').write_text('{"state":"complete"}')
     status, h, payload = request(LOCAL,port,'/api/installs/sparse/export')
     assert status==200 and h['Content-Type']=='application/gzip' and abs(len(payload)-rf.stat().st_blocks*512)<2048, (status,len(payload))
@@ -215,16 +215,16 @@ def check_archive(root, port):
     assert request(LOCAL,port,api+'/edit','POST',dict(edit,disk_gib=7),**HEAD)[0]==409
     code, _, body = request(LOCAL,port,api+'/grow')
     capacity = json.loads(body)
-    assert code == 200 and capacity['disk_gib'] == 2 and capacity['max_add_gib'] >= 1
+    assert code == 200 and capacity['disk_gib'] == 8 and capacity['max_add_gib'] >= 1
     for size in (-1, 0, 1.5, capacity['max_add_gib']+1):
         assert request(LOCAL,port,api+'/grow','POST',{'add_gib':size},**HEAD)[0]==409
-        assert imported.stat().st_size == 2*GIB
+        assert imported.stat().st_size == 8*GIB
     assert request(LOCAL,port,api+'/grow','POST',{'add_gib':1},**HEAD)[0]==204
     assert request(LOCAL,port,api+'/edit','POST',edit,**HEAD)[0]==204
-    assert imported.stat().st_size==3*GIB and imported.stat().st_blocks*512 >= 3*GIB
+    assert imported.stat().st_size==9*GIB
     edited = json.loads(yaml.read_text())
     assert edited['name'] == 'Grown'
-    assert edited['storage']['disk_gib'] == 3 and edited['memory'] == dict(system_ram_gib=6,vram_mib=4608)
+    assert edited['storage']['disk_gib'] == 9 and edited['memory'] == dict(system_ram_gib=6,vram_mib=4608)
     assert edited['boot']['extra_cmdline'] == 'test=1' and 'network' not in edited
     assert not (imported.parent/'swap.img').exists()
     shared = root/'swap.img'
@@ -267,10 +267,10 @@ def check_create(root, port, images, ident, profile, minimum, size=None):
     if size:
         assert not (disk/'root.img').exists()
         parts = check_set(disk/'root/set-0',size,STRIPE)
-        assert all(p.stat().st_blocks*512 >= p.stat().st_size for p in parts)
+        assert all(p.stat().st_blocks == 0 for p in parts)
         assert f'disk.2={set_recipe(size,STRIPE,parts)}:stripe1\n' in (root/'run/session.conf').read_text()
     else:
-        assert (disk/'root.img').stat().st_size==minimum*GIB and (disk/'root.img').stat().st_blocks*512 >= minimum*GIB
+        assert (disk/'root.img').stat().st_size==minimum*GIB and (disk/'root.img').stat().st_blocks==0
     assert not (disk/'swap.img').exists()
     data = verify_config(disk/'config.raw',images)
     assert json.loads(data)['profile']==profile and b'SecretPassword' not in (root/f'configs/{ident}.yaml').read_bytes()
@@ -367,24 +367,24 @@ def check_striped_storage(exe, session_helper, images):
                 (root/'core/lkl-core-ps5.blob').write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
                 (root/'installer/provisioner.squashfs').write_bytes(b'fixture')
                 (root/'installer/profiles.json').write_text('{"profiles":{"debian":{"minimum_disk_gib":2}}}')
-                for size in (2,3,4):
+                for size in (64,100,128):
                     check_create(root,port,images,f'new-{size}','debian',2,size=size)
 
-                cfg_path = root/'configs/new-2.yaml'
+                cfg_path = root/'configs/new-64.yaml'
                 cfg = json.loads(cfg_path.read_text())
                 cfg['storage']['root_sets'][0]['stripe'] = MIB  # same part sizes, different mapping
                 cfg_path.write_text(json.dumps(cfg))
-                sets = root/'disks/new-2/root'
-                first = check_set(sets/'set-0',2,MIB)
+                sets = root/'disks/new-64/root'
+                first = check_set(sets/'set-0',64,MIB)
                 inodes = [p.stat().st_ino for p in first]
                 orphan = sets/'set-1.new'
                 orphan.mkdir()
                 (orphan/'part-0.img').write_bytes(b'interrupted grow')
-                grow = post('/api/installs/new-2/grow',{'add_gib':1})
+                grow = post('/api/installs/new-64/grow',{'add_gib':20})
                 assert grow[0] == 204, grow
                 assert not orphan.exists() and [p.stat().st_ino for p in first] == inodes
-                second = check_set(sets/'set-1',1,STRIPE)
-                mixed = set_recipe(2,MIB,first) + '+' + set_recipe(1,STRIPE,second)
+                second = check_set(sets/'set-1',20,STRIPE)
+                mixed = set_recipe(64,MIB,first) + '+' + set_recipe(20,STRIPE,second)
                 assert f'disk.0={mixed}:grow:stripe1\n' in recipe(cfg_path)
                 assert 'do not support striped root disks' in recipe(cfg_path,cap=False)
                 with second[0].open('r+b') as f: f.truncate(1)
@@ -451,8 +451,6 @@ def main(exe, helper, images, session_helper):
     for pwd, salt in [('Hello world!', 'saltstring'),('a'*129,'0123456789ABCDEF'),('other','./')]:
         host = subprocess.check_output(['openssl','passwd','-6','-salt',salt,pwd],text=True).strip()
         assert subprocess.check_output([helper,'hash',pwd,salt],text=True).strip()==host
-    subprocess.run([helper,'space'],check=True)
-    with tempfile.TemporaryDirectory(prefix='inos-alloc-') as tmp: subprocess.run([helper,'alloc',tmp],check=True)
     check_migration(exe)
     check_striped_storage(exe,session_helper,images)
     with tempfile.TemporaryDirectory(prefix='inos-') as tmp:
@@ -467,20 +465,15 @@ def main(exe, helper, images, session_helper):
             enable_swap(root,port)
             (root/'core/lkl-core-ps5.blob').write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
             (root/'installer/provisioner.squashfs').write_bytes(b'fixture')
-            profiles = {name:{'minimum_disk_gib':2} for name in ('arch','kodi','retroarch')}
-            profiles['debian'] = {'minimum_disk_gib':3}
+            profiles = {name:{'minimum_disk_gib':40} for name in ('arch','kodi','retroarch')}
+            profiles['debian'] = {'minimum_disk_gib':24}
             (root/'installer/profiles.json').write_text(json.dumps({'profiles':profiles}))
             code, _, body = request(LOCAL,port,'/api/profiles')
             assert code == 200 and json.loads(body) == profiles
-            huge = dict(id='huge',name='New',hostname='huge',username='inneros',password='SecretPassword',profile='arch',
-                location='internal',disk_gib=1 << 20,system_ram_gib=5,vram_mib=4096,packages=['htop','curl'])
-            code, _, body = request(LOCAL,port,'/api/installs','POST',huge,**HEAD)
-            assert code == 409 and 'Not enough free space' in json.loads(body)['error'], (code,body)
-            assert not (root/'disks/huge').exists() and not (root/'disks/huge.new').exists()
-            check_create(root,port,images,'new-arch','arch',2)
-            check_create(root,port,images,'new-kodi','kodi',2)
-            check_create(root,port,images,'new-retroarch','retroarch',2)
-            data = check_create(root,port,images,'new','debian',3)
+            check_create(root,port,images,'new-arch','arch',40)
+            check_create(root,port,images,'new-kodi','kodi',40)
+            check_create(root,port,images,'new-retroarch','retroarch',40)
+            data = check_create(root,port,images,'new','debian',24)
             d = root/'disks/new'
             c=json.loads((root/'configs/new.yaml').read_text()); c['distro']['profile']='bazzite'
             test=root/'bz.json'; test.write_text(json.dumps(c))
