@@ -28,7 +28,7 @@
 #define IO_ERROR 512
 #define IO_MESA_CACHE_MAX 64
 #define IO_MESA_CACHE_DEFAULT "cache"
-#define IO_PF_COUNT 8
+#define IO_PF_COUNT 9
 #define IO_PF_ALL ((1U << IO_PF_COUNT) - 1)
 #define IO_PF_ENV_SIZE 128
 extern const char *const io_pf_names[IO_PF_COUNT];
