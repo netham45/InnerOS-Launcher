@@ -320,7 +320,12 @@ int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR])
             if (field(state,"os_release")) json_object_object_add(filtered,"os_release",json_object_get(field(state,"os_release")));
             json_object_put(state); state=filtered;
         } else if (state && !disk && !strcmp(name,IO_ROOT_IMAGE) && (uint64_t)size==disk_size) {
-            if (read_image(a,stage,sets,disk_size)) { why = "Could not write the imported root image (disk may be full)"; goto end; }
+            if (read_image(a,stage,sets,disk_size)) {
+                int err = errno;
+                snprintf(error,IO_ERROR,"Could not write the imported root image: %s",
+                    err == ENOSPC || err == ENOTSUP ? io_strerror(err) : "the disk may be full");
+                why = NULL; goto end;
+            }
             disk = true;
         } else if (disk && legacy_swap_size && !strcmp(name,IO_SWAP_IMAGE) && (uint64_t)size==legacy_swap_size) {
             if (archive_read_data_skip(a) != ARCHIVE_OK) goto end;

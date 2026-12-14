@@ -69,18 +69,83 @@ uint64_t available(const char *path)
     return (uint64_t)s.f_bavail * s.f_frsize;
 }
 
+/* Free space kept back for the console itself, never handed to a guest disk.
+ * The disk images live on the console's own user volume, which also holds
+ * saves, downloads and system-update staging. A volume filled to the brim by
+ * preallocated images makes those writes fail, and a console that cannot
+ * write to its own volume is exactly the failure this guards against. 32 GiB
+ * covers an update plus staging on a small volume; 5% scales that with a
+ * larger drive. Fixed on purpose: there is no setting to lower it. */
+#define SPACE_RESERVE_MIN (UINT64_C(32) * IO_GIB)
+
+static uint64_t space_usable_from(uint64_t avail, uint64_t total)
+{
+    uint64_t reserve = total / 20 > SPACE_RESERVE_MIN ? total / 20 : SPACE_RESERVE_MIN;
+    return avail > reserve ? avail - reserve : 0;
+}
+
+bool space_refused(uint64_t avail, uint64_t total, uint64_t need)
+{
+    return need > space_usable_from(avail,total);
+}
+
+uint64_t space_usable(const char *dir)
+{
+    struct statvfs s;
+    if (statvfs(dir,&s)) return 0;
+    return space_usable_from((uint64_t)s.f_bavail * s.f_frsize,(uint64_t)s.f_blocks * s.f_frsize);
+}
+
+int space_check(const char *dir, uint64_t need, char *message, size_t capacity)
+{
+    struct statvfs s;
+    if (statvfs(dir,&s)) {
+        if (message) snprintf(message,capacity,"Could not read free space: %s",strerror(errno));
+        return -1;
+    }
+    uint64_t avail = (uint64_t)s.f_bavail * s.f_frsize, total = (uint64_t)s.f_blocks * s.f_frsize;
+    if (!space_refused(avail,total,need)) return 0;
+    if (message)
+        snprintf(message,capacity,"Not enough free space: %" PRIu64 " GiB requested, but only %" PRIu64
+                 " GiB of the %" PRIu64 " GiB free can be used (the rest is kept for the console)",
+                 (need + IO_GIB - 1) / IO_GIB,space_usable_from(avail,total) / IO_GIB,avail / IO_GIB);
+    errno = ENOSPC;
+    return -1;
+}
+
+const char *io_strerror(int err)
+{
+    if (err == ENOSPC)
+        return "not enough free space (the disk plus a reserve of 32 GiB or 5% of the volume for the console must fit)";
+    if (err == ENOTSUP)
+        return "the filesystem did not allocate the disk image, so preallocation could not be verified";
+    return strerror(err);
+}
+
+/* posix_fallocate can report success without backing the file, so confirm the
+ * blocks are really there. A sparse image can still run the volume out of space
+ * during guest writeback. */
+int image_verify(int fd, uint64_t len)
+{
+    struct stat st;
+    if (fstat(fd,&st)) return errno;
+    return st.st_blocks >= 0 && (uint64_t)st.st_blocks * 512 >= len ? 0 : ENOTSUP;
+}
+
 static void storage_progress(Manager *m, const char *step, uint64_t done, uint64_t total)
 {
+    if (!m) return;
     pthread_mutex_lock(&m->lock);
     m->storage_step = step; m->storage_done = done; m->storage_total = total;
     pthread_mutex_unlock(&m->lock);
 }
 
-static int reserve_image(int fd, uint64_t len, Manager *m, uint64_t prior, uint64_t total)
+/* Backs [from,len) with real blocks, extending the file to len. */
+static int reserve_image(int fd, uint64_t from, uint64_t len, Manager *m, const char *label, uint64_t prior, uint64_t total)
 {
     static unsigned char zeros[256 * 1024];
     const uint64_t interval = UINT64_C(64) * 1024 * 1024;
-    uint64_t done = 0;
+    uint64_t done = from;
     bool zero_fill = false;
     while (done < len) {
         uint64_t end = len-done > interval ? done+interval : len;
@@ -94,21 +159,20 @@ static int reserve_image(int fd, uint64_t len, Manager *m, uint64_t prior, uint6
                 if (done && lseek(fd,(off_t)done,SEEK_SET) < 0) return errno;
             }
         }
-        /* A sparse swap image can run out of host space during guest writeback. */
         while (done < end) {
             size_t n = end-done > sizeof(zeros) ? sizeof(zeros) : (size_t)(end-done);
             if (fd_write(fd,zeros,n)) return errno;
             done += n;
         }
-        storage_progress(m,"allocating swap",prior+done,total);
+        storage_progress(m,label,prior+done-from,total);
     }
     return 0;
 }
 
-static int allocate_image(const char *path, uint64_t len, Manager *reserve, uint64_t prior, uint64_t total)
+static int allocate_image(const char *path, uint64_t len, bool preallocate, Manager *progress, uint64_t prior, uint64_t total)
 {
     if (len > INT64_MAX) { errno = EFBIG; return -1; }
-    if (reserve) {
+    if (preallocate) {
         char parent[PATH_MAX]; strcpy(parent,path);
         char *slash = strrchr(parent,'/');
         if (!slash) { errno = EINVAL; return -1; }
@@ -117,16 +181,17 @@ static int allocate_image(const char *path, uint64_t len, Manager *reserve, uint
     }
     int fd = open(path,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,0600);
     if (fd < 0) return -1;
-    int err = reserve ? reserve_image(fd,len,reserve,prior,total) : (ftruncate(fd,(off_t)len) ? errno : 0);
+    int err = preallocate ? reserve_image(fd,0,len,progress,"allocating swap",prior,total) : (ftruncate(fd,(off_t)len) ? errno : 0);
+    if (!err && preallocate) err = image_verify(fd,len);
     if (!err && fsync(fd)) err = errno;
     if (close(fd) && !err) err = errno;
     if (err) { unlink(path); errno = err; return -1; }
     return 0;
 }
 
-int image_allocate(const char *path, uint64_t len, Manager *reserve)
+int image_allocate(const char *path, uint64_t len, bool preallocate, Manager *progress)
 {
-    return allocate_image(path,len,reserve,0,len);
+    return allocate_image(path,len,preallocate,progress,0,len);
 }
 
 static int present(const char *path)
@@ -492,16 +557,16 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
     if (gib) {
         step = "allocate swap image";
         storage_progress(m,"allocating swap",0,bytes);
+        if (space_check(m->root,bytes,NULL,0)) goto fail;
         if (striped) {
             if (mkdir(p.stage,0700)) goto fail;
             staged = true;
-            if (bytes > available(p.stage)) { errno = ENOSPC; goto fail; }
             char image[PATH_MAX];
             uint64_t prior = 0;
             for (size_t i = 0; i < g.count; ++i) {
                 uint64_t part = stripe_part_size(&g,i);
                 if (path_make(image,p.stage,"stripe-%zu.img",i) ||
-                    allocate_image(image,part,m,prior,bytes)) goto fail;
+                    allocate_image(image,part,true,m,prior,bytes)) goto fail;
                 prior += part;
             }
             if (path_make(image,p.stage,IO_SWAP_LAYOUT)) goto fail;
@@ -510,7 +575,7 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
             json_object_put(layout);
             if (saved) goto fail;
         } else {
-            if (image_allocate(p.stage,bytes,m)) goto fail;
+            if (image_allocate(p.stage,bytes,true,m)) goto fail;
             staged = true;
         }
     } else storage_progress(m,"removing swap",0,0);
@@ -531,7 +596,7 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
 fail:;
     int err = errno;
     if (staged) remove_swap(p.stage,striped);
-    snprintf(error,IO_ERROR,"Could not %s (errno %d): %s",step,err,strerror(err));
+    snprintf(error,IO_ERROR,"Could not %s (errno %d): %s",step,err,io_strerror(err));
     log_line(m->ring,"manager","error",error);
     rc = -1;
 end:
@@ -634,11 +699,14 @@ static int create(Manager *m, json_object *form, char id[64], char error[IO_ERRO
         snprintf(error,IO_ERROR,"%s requires at least %" PRId64 " GiB",profile,json_object_get_int64(min)); goto end;
     }
     if (occupied(m,id)) { snprintf(error,IO_ERROR,"Installation ID is already in use"); goto end; }
+    char disks[PATH_MAX]; path_make(disks,m->root,"disks");
+    if ((uint64_t)size > INT64_MAX / IO_GIB) { snprintf(error,IO_ERROR,"Disk size is too large"); goto end; }
+    if (space_check(disks,(uint64_t)size*IO_GIB,error,IO_ERROR)) goto end;
     if (m->stripe_ok) {
         json_object *st = field(cfg,"storage"), *sets = root_single_set(size);
         json_object_object_add(st,IO_ROOT_SETS,sets);
         if (root_check_fit(string_field(st,"dir"),sets)) {
-            snprintf(error,IO_ERROR,"Striped root disk will not fit in a session: %s",strerror(errno)); goto end;
+            snprintf(error,IO_ERROR,"Striped root disk will not fit in a session: %s",io_strerror(errno)); goto end;
         }
     }
     char stage[PATH_MAX], path[PATH_MAX]; path_make(stage,m->root,"disks/%s.new",id);
@@ -646,7 +714,7 @@ static int create(Manager *m, json_object *form, char id[64], char error[IO_ERRO
     json_object_object_add(state,"state",json_object_new_string("pending"));
     if (root_create(stage,(uint64_t)size,m->stripe_ok) ||
         provision_config(cfg,password,stage) || commit_install(m,id,stage,cfg,state)) {
-        snprintf(error,IO_ERROR,"Could not create images: %s",strerror(errno)); remove_images(stage); goto end;
+        snprintf(error,IO_ERROR,"Could not create images: %s",io_strerror(errno)); remove_images(stage); goto end;
     }
     if (!session_run_reserved(m,id,true,false,error)) { rc = 0; goto end; }
     json_object_object_add(state,"state",json_object_new_string("failed"));
@@ -667,13 +735,21 @@ static int grow_image(Manager *m, const char *dir, uint64_t old_disk, uint64_t d
     int fd = -1;
     bool resized = false;
     const char *step = "check root disk capacity";
-    if (extent > available(dir)) { errno = ENOSPC; goto fail; }
+    if (space_check(dir,extent,NULL,0)) goto fail;
     step = "open root image";
     fd = open(root,O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) goto fail;
-    step = "grow root image";
-    if (ftruncate(fd,(off_t)(disk*IO_GIB))) goto fail;
+    step = "preallocate root image";
+    struct stat before, after;
+    if (fstat(fd,&before)) goto fail;
     resized = true;
+    int reserved = reserve_image(fd,old_disk*IO_GIB,disk*IO_GIB,m,"extending disk",0,extent);
+    if (reserved) { errno = reserved; goto fail; }
+    /* Only the new range counts: the old part of a legacy image may be sparse. */
+    if (fstat(fd,&after)) goto fail;
+    if (after.st_blocks < before.st_blocks || (uint64_t)(after.st_blocks-before.st_blocks)*512 < extent) {
+        errno = ENOTSUP; goto fail;
+    }
     step = "sync root image";
     if (fsync(fd)) goto fail;
     storage_progress(m,"extending disk",extent,extent);
@@ -685,7 +761,7 @@ fail:;
     int err = errno;
     if (resized && !ftruncate(fd,(off_t)(old_disk*IO_GIB))) fsync(fd);
     if (fd >= 0) close(fd);
-    snprintf(error,IO_ERROR,"Could not %s (errno %d): %s",step,err,strerror(err));
+    snprintf(error,IO_ERROR,"Could not %s (errno %d): %s",step,err,io_strerror(err));
     return -1;
 }
 
@@ -710,7 +786,7 @@ static int edit(Manager *m, const char *id, json_object *cfg, json_object *form,
 static uint64_t grow_limit(json_object *storage)
 {
     uint64_t remaining = INT64_MAX / IO_GIB - json_object_get_int64(field(storage,"disk_gib"));
-    uint64_t free_gib = available(string_field(storage,"dir")) / IO_GIB;
+    uint64_t free_gib = space_usable(string_field(storage,"dir")) / IO_GIB;
     return free_gib < remaining ? free_gib : remaining;
 }
 
@@ -736,7 +812,7 @@ static int grow(Manager *m, json_object *cfg, json_object *form, const char *yam
     storage_progress(m,"extending disk",0,(uint64_t)add_gib*IO_GIB);
     if (!root_grow(dir,cfg,(uint64_t)add_gib,yaml,&step)) return 0;
     int err = errno;
-    snprintf(error,IO_ERROR,"Could not %s (errno %d): %s",step,err,strerror(err));
+    snprintf(error,IO_ERROR,"Could not %s (errno %d): %s",step,err,io_strerror(err));
     return -1;
 }
 
@@ -749,7 +825,7 @@ static int convert(Manager *m, json_object *cfg, const char *yaml, char error[IO
     if (!root_convert(string_field(field(cfg,"storage"),"dir"),cfg,yaml,&step)) return 0;
     int err = errno;
     snprintf(error,IO_ERROR,"%s %s (errno %d): %s",
-        err == ENOSPC ? "Conversion deferred: could not" : "Could not",step,err,strerror(err));
+        err == ENOSPC ? "Conversion deferred: could not" : "Could not",step,err,io_strerror(err));
     return -1;
 }
 
