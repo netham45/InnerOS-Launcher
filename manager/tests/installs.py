@@ -367,7 +367,7 @@ def check_striped_storage(exe, session_helper, images):
                 (root/'core/lkl-core-ps5.blob').write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
                 (root/'installer/provisioner.squashfs').write_bytes(b'fixture')
                 (root/'installer/profiles.json').write_text('{"profiles":{"debian":{"minimum_disk_gib":2}}}')
-                for size in (2,3):
+                for size in (2,3,4):
                     check_create(root,port,images,f'new-{size}','debian',2,size=size)
 
                 cfg_path = root/'configs/new-2.yaml'
@@ -468,7 +468,7 @@ def main(exe, helper, images, session_helper):
             (root/'core/lkl-core-ps5.blob').write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
             (root/'installer/provisioner.squashfs').write_bytes(b'fixture')
             profiles = {name:{'minimum_disk_gib':2} for name in ('arch','kodi','retroarch')}
-            profiles['debian'] = {'minimum_disk_gib':2}
+            profiles['debian'] = {'minimum_disk_gib':3}
             (root/'installer/profiles.json').write_text(json.dumps({'profiles':profiles}))
             code, _, body = request(LOCAL,port,'/api/profiles')
             assert code == 200 and json.loads(body) == profiles
@@ -480,7 +480,7 @@ def main(exe, helper, images, session_helper):
             check_create(root,port,images,'new-arch','arch',2)
             check_create(root,port,images,'new-kodi','kodi',2)
             check_create(root,port,images,'new-retroarch','retroarch',2)
-            data = check_create(root,port,images,'new','debian',2)
+            data = check_create(root,port,images,'new','debian',3)
             d = root/'disks/new'
             c=json.loads((root/'configs/new.yaml').read_text()); c['distro']['profile']='bazzite'
             test=root/'bz.json'; test.write_text(json.dumps(c))

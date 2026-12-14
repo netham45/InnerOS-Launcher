@@ -47,9 +47,6 @@ $(BUILD)/host/session-test: manager/tests/session_host.c $(filter-out manager/sr
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) -DPC_RELAY_STALL_MS=1500 $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
 
-# Roots are preallocated and checked with st_blocks, and creation keeps a fixed
-# free-space reserve (32 GiB or 5%). Run this on a filesystem that reports real
-# blocks (not compressed ZFS) with well over 32 GiB free, e.g. TMPDIR=/mnt/big.
 .PHONY: test-b11
 IMAGES ?= $(HOME)/inneros/InnerOS-Images
 test-b11: all $(BUILD)/host/install-test $(BUILD)/host/session-test
