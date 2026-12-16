@@ -157,12 +157,17 @@ static void pc_relay(const char *root)
     ring_destroy(m.ring);
 }
 
-static void print_recipe(const char *root, const char *config, bool capable, const char *gib, bool install)
+static void print_recipe(const char *root, const char *config, bool capable, const char *gib, bool install, const char *batch)
 {
     Manager m = {0};
     strcpy(m.root,root);
     m.stripe_ok = capable;
     m.cfg.swap_gib = strtoumax(gib,NULL,10);
+    /* batch: "on", "setting-off" (components declare it), "no-feature" (setting on); default both off. */
+    if (batch) {
+        m.cfg.bfs_batch = strcmp(batch,"setting-off") != 0;
+        m.batch_ok = strcmp(batch,"no-feature") != 0;
+    }
     Launch launch = {0};
     char error[IO_ERROR];
     json_object *c = json_file(config), *state = json_object_new_object();
@@ -223,8 +228,8 @@ int main(int argc, char **argv)
     signal(SIGPIPE,SIG_IGN);
     if (argc == 4 && !strcmp(argv[1],"pf-env")) { test_pf_environment(argv[2],argv[3]); return 0; }
     if (argc == 3 && !strcmp(argv[1],"pc-relay")) { pc_relay(argv[2]); return 0; }
-    if (argc == 7 && !strcmp(argv[1],"recipe")) {
-        print_recipe(argv[2],argv[3],!strcmp(argv[4],"true"),argv[5],!strcmp(argv[6],"install"));
+    if ((argc == 7 || argc == 8) && !strcmp(argv[1],"recipe")) {
+        print_recipe(argv[2],argv[3],!strcmp(argv[4],"true"),argv[5],!strcmp(argv[6],"install"),argc == 8 ? argv[7] : NULL);
         return 0;
     }
     if (argc == 1) {

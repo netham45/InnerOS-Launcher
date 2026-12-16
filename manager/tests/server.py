@@ -106,6 +106,9 @@ if __name__ == '__main__':
                               *((json.dumps(dict(config(root,port), profiling={key:value})), f'profiling.{key}')
                                 for key in PF_NAMES for value in bad_boolean_values),
                               (json.dumps(dict(config(root,port), profiling={'unknown':True})), 'profiling.unknown'),
+                              *((json.dumps(dict(config(root,port), disk={'bfs_batch':value})), 'disk.bfs_batch')
+                                for value in bad_boolean_values),
+                              (json.dumps(dict(config(root,port), disk={'unknown':True})), 'disk.unknown'),
                               (json.dumps(dict(config(root,port), profiling=[])), 'profiling: expected mapping'),
                               *((json.dumps(dict(config(root,port), profiling={'targets':value})), 'profiling.targets')
                                 for value in bad_pf_targets),
@@ -152,6 +155,7 @@ if __name__ == '__main__':
             assert settings['failed_unit_diag'] is migrated['failed_unit_diag'] is False
             assert settings['streamer'] == migrated['streamer'] == {'wait_for_pc_collector':False}
             assert settings['profiling'] == migrated['profiling'] == dict(dict.fromkeys(PF_NAMES, True), targets=PF_TARGETS)
+            assert migrated['disk'] == {'bfs_batch':True} and settings['disk'] == {'bfs_batch':True,'bfs_batch_supported':False}
             change = {'bind':'0.0.0.0','wait_for_pc_collector':False}
             assert post(local,'/api/settings',dict(change,cpus='all'))[0] == 403
 
@@ -174,6 +178,13 @@ if __name__ == '__main__':
                 assert json.loads(get(local,'/api/settings')[2])['failed_unit_diag'] is enabled
             for value in bad_boolean_values:
                 assert post(local,'/api/settings',dict(change,failed_unit_diag=value),**csrf)[0] == 400
+            for enabled in (False, True, False, True):
+                assert post(local,'/api/settings',dict(change,disk={'bfs_batch':enabled}),**csrf)[0] == 204
+                assert json.loads(cfg.read_text())['disk'] == {'bfs_batch':enabled}
+                assert json.loads(get(local,'/api/settings')[2])['disk']['bfs_batch'] is enabled
+            for value in [*bad_boolean_values[1:], {'bfs_batch':None}, {'bfs_batch':1}, {'bfs_batch':True,'x':1}, {}]:
+                assert post(local,'/api/settings',dict(change,disk=value),**csrf)[0] == 400
+            assert post(local,'/api/settings',change,**csrf)[0] == 204 and json.loads(cfg.read_text())['disk'] == {'bfs_batch':True}
             for key in PF_NAMES:
                 assert post(local,'/api/settings',dict(change,profiling={key:False}),**csrf)[0] == 204
                 assert json.loads(cfg.read_text())['profiling'][key] is False

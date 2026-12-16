@@ -28,9 +28,14 @@ static bool image(const char *path, bool writeable)
     return image_stat(path,writeable,&st);
 }
 
+/* Effective per-disk BFS batch flag: the setting AND both components declare disk_bfs_batch_v1. Recipe token
+ * ":bfsbatch" maps to LKL_BOOT_F_DISK_BFS_BATCH (0x10) in the frontend's session.conf parser. */
+bool session_bfs_batch(const Manager *m) { return m->cfg.bfs_batch && m->batch_ok; }
+
 int session_recipe(Manager *m, json_object *c, json_object *state, bool install, Launch *launch, char error[IO_ERROR])
 {
     json_object *storage = field(c,"storage"), *sets = field(storage,IO_ROOT_SETS);
+    const char *bb = session_bfs_batch(m) ? ":bfsbatch" : "";   /* every writable guest disk; :ro disks never write */
     const char *dir = string_field(storage,"dir");
     const char *status = string_field(state,"state");
     if (!status || strcmp(status,install ? "pending" : "complete")) {
@@ -92,10 +97,10 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
         }
         n += root_len;
     } else if (ROOM) n += snprintf(text+n,capacity-(size_t)n,"%s",disk);
-    if (ROOM) n += snprintf(text+n,capacity-(size_t)n,"%s%s\n",install ? "" : ":grow",sets ? ":stripe1" : "");
+    if (ROOM) n += snprintf(text+n,capacity-(size_t)n,"%s%s%s\n",install ? "" : ":grow",sets ? ":stripe1" : "",bb);
     if (ROOM && install) n += snprintf(text+n,capacity-(size_t)n,
-        "disk.3=%s\nroot.part=0\nroot.fstype=squashfs\n"
-        "cmdline.extra=inneros.config_raw=/dev/vdb inneros.result_raw=/dev/vdd\n",raw);
+        "disk.3=%s%s\nroot.part=0\nroot.fstype=squashfs\n"
+        "cmdline.extra=inneros.config_raw=/dev/vdb inneros.result_raw=/dev/vdd\n",raw,bb);
     else if (ROOM) {
         bool bz = ostree_boot(field(state,"boot"));
         const char *extra = string_field(b,"extra_cmdline");
@@ -112,8 +117,8 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
                 int set = stripe_recipe_set(text+n,capacity-(size_t)n,swap,"stripe",bytes,swap_unit);
                 n = set < 0 ? -1 : n+set;
             }
-            if (ROOM) n += snprintf(text+n,capacity-(size_t)n,":swap:stripe1\n");
-        } else if (ROOM && has_swap) n += snprintf(text+n,capacity-(size_t)n,"disk.1=%s:swap\n",swap);
+            if (ROOM) n += snprintf(text+n,capacity-(size_t)n,":swap:stripe1%s\n",bb);
+        } else if (ROOM && has_swap) n += snprintf(text+n,capacity-(size_t)n,"disk.1=%s:swap%s\n",swap,bb);
         if (ROOM && bz) {
             int k = ostree_recipe(field(state,"boot"),text+n,capacity-(size_t)n,ostree);
             if (k < 0 || strstr(extra,"ostree=") || strlen(ostree)+strlen(extra)+1 > 674) {
@@ -760,8 +765,14 @@ int session_run_reserved(Manager *m, const char *id, bool install, bool dashboar
     }
     pthread_mutex_lock(&m->lock);
     int rc = session_recipe(m,r->config,r->state,install,&r->launch,error);
+    bool want_batch = m->cfg.bfs_batch, have_batch = m->batch_ok;
     pthread_mutex_unlock(&m->lock);
     if (rc) goto fail;
+    char batch_line[160];
+    snprintf(batch_line,sizeof(batch_line),"disk.bfs_batch=%s effective=%s%s",want_batch ? "on" : "off",
+        want_batch && have_batch ? "on" : "off",
+        want_batch && !have_batch ? " (core and frontend do not both declare disk_bfs_batch_v1; flag not sent)" : "");
+    log_line(m->ring,"manager","info",batch_line);
     pthread_t thread;
     if (!pthread_create(&thread,NULL,run,r)) { pthread_detach(thread); return 0; }
     snprintf(error,IO_ERROR,"Could not start the session worker");

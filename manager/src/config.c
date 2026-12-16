@@ -395,7 +395,7 @@ json_object *settings_json(const Settings *c)
 {
     json_object *o = json_object_new_object(), *h = json_object_new_object(), *s = json_object_new_object(),
         *l = json_object_new_object(), *p = json_object_new_object(), *d = json_object_new_object(),
-        *pf = json_object_new_object(), *a = json_object_new_array();
+        *pf = json_object_new_object(), *a = json_object_new_array(), *dk = json_object_new_object();
 #define ADD(obj, key, type, val) json_object_object_add(obj,key,json_object_new_##type(val))
     ADD(h,"bind",string,c->bind); ADD(h,"port",int,c->port);
     ADD(s,"wait_for_pc_collector",boolean,c->wait_for_pc_collector);
@@ -407,6 +407,8 @@ json_object *settings_json(const Settings *c)
         ADD(pf,io_pf_names[i],boolean,!!(c->profiling & (1U << i)));
     ADD(pf,"targets",string,c->pf_targets);
     json_object_object_add(o,"profiling",pf);
+    ADD(dk,"bfs_batch",boolean,c->bfs_batch);
+    json_object_object_add(o,"disk",dk);
     json_object_object_add(o,"http",h); json_object_object_add(o,"streamer",s);
     json_object_object_add(o,"logs",l); json_object_object_add(o,"sockets",p); json_object_object_add(o,"dns",d);
     ADD(o,"autoload_offered",boolean,c->autoload_offered);
@@ -437,7 +439,7 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
                 *d = field(o,"dns"), *a = field(d,"servers");
     const char *bind = string_field(h,"bind"), *sock = string_field(p,"dir");
     char problem[IO_ERROR];
-    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib reserve_gib reserve_percent cpus mesa_cache failed_unit_diag venus_linear profiling",problem,"manager") ||
+    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib reserve_gib reserve_percent cpus mesa_cache failed_unit_diag venus_linear profiling disk",problem,"manager") ||
         !allowed(h,"bind port",problem,"http") || !allowed(s,"wait_for_pc_collector wait wait_s",problem,"streamer") ||
         !allowed(l,"ring_lines max_mib",problem,"logs") || !allowed(p,"dir",problem,"sockets") ||
         !allowed(d,"servers",problem,"dns")) goto bad;
@@ -500,6 +502,12 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     json_object *diag;
     bool has_diag = json_object_object_get_ex(o,"failed_unit_diag",&diag);
     CHECK("failed_unit_diag",!has_diag || json_object_is_type(diag,json_type_boolean));
+    json_object *disk = NULL, *batch = NULL;
+    bool has_disk = json_object_object_get_ex(o,"disk",&disk);
+    CHECK("disk",!has_disk || json_object_is_type(disk,json_type_object));
+    if (has_disk && !allowed(disk,"bfs_batch",problem,"disk")) goto bad;
+    bool has_batch = has_disk && json_object_object_get_ex(disk,"bfs_batch",&batch);
+    CHECK("disk.bfs_batch",!has_batch || json_object_is_type(batch,json_type_boolean));
     bool old_browser = json_object_object_get_ex(o,"open_browser",&legacy);
     CHECK("open_browser",!old_browser || json_object_is_type(legacy,json_type_boolean));
     bool old_linear = json_object_object_get_ex(o,"venus_linear",&legacy);
@@ -522,8 +530,9 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     c->all_cpus = all_cpus;
     strcpy(c->mesa_cache,cache);
     c->failed_unit_diag = has_diag && json_object_get_boolean(diag);
+    c->bfs_batch = has_batch ? json_object_get_boolean(batch) : true;
     json_object_put(o);
-    if ((migrate || missing_pf || !has_cpus || !has_mesa_cache || !has_diag || !has_collector || has_old_wait || has_old_timeout) &&
+    if ((migrate || missing_pf || !has_batch || !has_cpus || !has_mesa_cache || !has_diag || !has_collector || has_old_wait || has_old_timeout) &&
         settings_save(path,c)) {
         snprintf(problem,sizeof(problem),"Could not migrate manager settings: %s",strerror(errno));
         with_location(path,problem,error);

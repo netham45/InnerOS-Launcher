@@ -130,7 +130,7 @@ PS5_MAIN := $(PS5_PLATFORM)/platform.c $(PS5_PLATFORM)/autoload.c $(PS5_PLATFORM
 PS5_HEADERS := $(wildcard $(PS5_PLATFORM)/*.h $(PS5_VENDOR)/*.h)
 BUNDLE_TABLE ?= $(BUILD)/ps5/resources.c
 
-ps5-manager: $(BUILD)/ps5/inneros-manager.elf $(BUILD)/ps5/close.elf
+ps5-manager: $(BUILD)/ps5/inneros-manager.elf $(BUILD)/ps5/close.elf $(BUILD)/ps5/prealloc-probe.elf
 $(BUILD)/ps5/inneros-manager.elf: $(COMMON) $(HEADERS) $(ASSETS) $(PS5_MAIN) $(PS5_HEADERS) $(HBLDR) $(PS5_VENDOR)/ps5log.c $(PS5_MANAGER_LIBS) Makefile
 	mkdir -p $(@D)
 	$(PS5_CC) $(PS5_CPP) $(PS5_RELEASE_FLAGS) $(filter %.c %.S,$^) $(PS5_MANAGER_LIBS) $(PS5_LINK) -o $@
@@ -156,3 +156,16 @@ ps5-probe: $(BUILD)/ps5/storage-probe.elf
 $(BUILD)/ps5/storage-probe.elf: probes/storage.c $(PS5_VENDOR)/ps5log.c $(PS5_VENDOR)/ps5log.h
 	mkdir -p $(@D)
 	$(PS5_CC) -D_FILE_OFFSET_BITS=64 $(PS5_FLAGS) -I$(PS5_VENDOR) $(filter %.c,$^) -lkernel_sys -o $@
+
+.PHONY: test-prealloc
+test-prealloc: $(BUILD)/host/prealloc-probe
+	python3 probes/test_prealloc.py $<
+
+$(BUILD)/host/prealloc-probe: probes/prealloc_run.c probes/prealloc_probe.c
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) probes/prealloc_run.c -o $@
+
+# PS5-only payload, bundled as bin/prealloc-probe.elf. Never started by the manager.
+$(BUILD)/ps5/prealloc-probe.elf: probes/prealloc_run.c probes/prealloc_probe.c
+	mkdir -p $(@D)
+	$(PS5_CC) -D_FILE_OFFSET_BITS=64 $(PS5_RELEASE_FLAGS) $< -lkernel_sys -o $@

@@ -166,6 +166,29 @@ The boolean `failed_unit_diag` is stored in `manager.yaml` and returned by
 `GET /api/settings`. Include it with `bind` and `wait_for_pc_collector` in
 `POST /api/settings` to change it; omitting it leaves the setting unchanged.
 
+## BFS batch writes (per-disk flag)
+
+**Settings → Batch BFS disk writes** (`disk.bfs_batch`, **on by default**) lets
+the core write several blocks per call into holes of the guest disks on /user
+and sync BFS's allocation bitmap after each write. Off, the core keeps the safe
+one-block-per-call split.
+
+When it is on, the manager appends `:bfsbatch` to every writable `disk.N=` line
+of `run/session.conf` (the root disk, plain or striped, the shared swap disk,
+and the installer's `result.raw`; `:ro` disks are never changed). The frontend's
+session parser turns the token into `LKL_BOOT_F_DISK_BFS_BATCH` (0x10) in that
+disk's `lkl_ctl_boot_args.disks[n].flags`. The token is sent only when both
+the core and the frontend list `disk_bfs_batch_v1` in the bundle's component
+features (`component-features.json`), because older parsers reject unknown
+suffixes and would refuse to boot. Every session start logs
+`disk.bfs_batch=on|off effective=on|off`, and says why when the flag is not sent.
+
+The setting is the `disk.bfs_batch` boolean in `manager.yaml`, returned by
+`GET /api/settings` as `disk: {bfs_batch, bfs_batch_supported}` and changed with
+`POST /api/settings` by including `disk: {"bfs_batch": true|false}`; omitting
+`disk` leaves it unchanged. An existing `manager.yaml` without it is migrated to
+on. It applies on the next launch.
+
 ## Developer diagnostics
 
 **Settings → Developer diagnostics → Download diagnostics** downloads a

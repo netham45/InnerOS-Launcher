@@ -52,6 +52,7 @@ int loader_accept_pc(Ring *ring, unsigned port, unsigned wait_ms);
 int loader_collect(Ring *ring,unsigned port,int *pc_fd,bool want_pc,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR]);
 int step_decision(bool incomplete, pid_t recorded, Processes p); /* 1 launch, 0 reuse */
 int session_recipe(Manager *m, json_object *c, json_object *state, bool install, Launch *launch, char error[IO_ERROR]);
+bool session_bfs_batch(const Manager *m);
 int session_reserve(Manager *m, const char *id, char error[IO_ERROR]);
 void session_release(Manager *m);
 int session_run_reserved(Manager *m, const char *id, bool install, bool dashboard, char error[IO_ERROR]);

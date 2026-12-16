@@ -51,7 +51,7 @@ typedef struct {
     unsigned port, max_mib;
     unsigned dns_count;
     uint64_t swap_gib, reserve_gib, reserve_percent;
-    bool wait_for_pc_collector, autoload_offered, all_cpus, failed_unit_diag;
+    bool wait_for_pc_collector, autoload_offered, all_cpus, failed_unit_diag, bfs_batch;
     unsigned profiling;
     char pf_targets[IO_PF_TARGETS_MAX+1];
 } Settings;
@@ -70,7 +70,7 @@ typedef struct Manager {
     uint64_t code_retry_at;
     unsigned code_failures;
     Settings cfg;
-    bool stripe_ok;
+    bool stripe_ok, batch_ok;   /* batch_ok: core and frontend both declare disk_bfs_batch_v1 */
     Ring *ring;
     pthread_mutex_t lock;
     pthread_cond_t changed;

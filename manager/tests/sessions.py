@@ -279,6 +279,7 @@ def end_to_end(exe, root):
             log = ring_log(port)
             assert 'PHASE3_ACK prepared a=' in log
             assert 'PHASE3_RESULT status=0 pid=' in log
+            assert 'disk.bfs_batch=on effective=off (core and frontend do not both declare disk_bfs_batch_v1; flag not sent)' in log
             assert not (root/'logs/manager.log').exists()
             assert not list((root/'logs').glob('loader-*.log'))
             if i == 1: first_pid = record['loader_pid']

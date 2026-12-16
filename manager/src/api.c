@@ -51,6 +51,10 @@ static void settings(Manager *m, Http *r, const char *action)
                 json_object_object_add(pf,io_pf_names[i],json_object_new_boolean(!!(m->cfg.profiling & (1U << i))));
             json_object_object_add(pf,"targets",json_object_new_string(m->cfg.pf_targets));
             json_object_object_add(o,"profiling",pf);
+            json_object *disk = json_object_new_object();
+            json_object_object_add(disk,"bfs_batch",json_object_new_boolean(m->cfg.bfs_batch));
+            json_object_object_add(disk,"bfs_batch_supported",json_object_new_boolean(m->batch_ok));
+            json_object_object_add(o,"disk",disk);
             json_object_object_add(o,"can_rotate_token",json_object_new_boolean(r->local));
             json_object_object_add(o,"token",json_object_new_string(m->token));
             int autoload = platform_autoload(-1);
@@ -121,6 +125,13 @@ static void settings(Manager *m, Http *r, const char *action)
         api_error(r,400,"Shader cache folder must be 1–64 letters, digits, dots, underscores or hyphens, excluding . and ..");
         json_object_put(o); return;
     }
+    json_object *disk, *batch;
+    bool set_disk = json_object_object_get_ex(o,"disk",&disk), set_batch = false;
+    if (set_disk) {
+        set_batch = json_object_is_type(disk,json_type_object) && json_object_object_get_ex(disk,"bfs_batch",&batch);
+        bool valid = set_batch && json_object_object_length(disk) == 1 && json_object_is_type(batch,json_type_boolean);
+        if (!valid) { api_error(r,400,"Disk settings must be an object with a boolean bfs_batch"); json_object_put(o); return; }
+    }
     json_object *diag;
     bool set_diag = json_object_object_get_ex(o,"failed_unit_diag",&diag);
     if (set_diag && !json_object_is_type(diag,json_type_boolean)) {
@@ -173,6 +184,7 @@ static void settings(Manager *m, Http *r, const char *action)
     if (set_cpus) cfg.all_cpus = all_cpus;
     if (cache) strcpy(cfg.mesa_cache,cache);
     if (set_diag) cfg.failed_unit_diag = json_object_get_boolean(diag);
+    if (set_batch) cfg.bfs_batch = json_object_get_boolean(batch);
     if (set_rg) cfg.reserve_gib = (uint64_t)json_object_get_int64(rg);
     if (set_rp) cfg.reserve_percent = (uint64_t)json_object_get_int64(rp);
     if (set_pf) for (unsigned i = 0; i < IO_PF_COUNT; ++i) {
@@ -193,6 +205,7 @@ static void settings(Manager *m, Http *r, const char *action)
         m->cfg.all_cpus = cfg.all_cpus;
         if (cache) strcpy(m->cfg.mesa_cache,cfg.mesa_cache);
         m->cfg.failed_unit_diag = cfg.failed_unit_diag;
+        m->cfg.bfs_batch = cfg.bfs_batch;
         m->cfg.reserve_gib = cfg.reserve_gib; m->cfg.reserve_percent = cfg.reserve_percent;
         volume_reserve_set(cfg.reserve_gib,cfg.reserve_percent);
         m->cfg.profiling = cfg.profiling;

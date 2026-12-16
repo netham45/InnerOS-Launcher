@@ -74,9 +74,30 @@ make test-b7     # HTTP/WebSocket and log tests
 make test-b8     # Session lifecycle tests
 make test-b11    # Installation workflow tests
 make test-b12    # Bundle extraction tests
+make test-prealloc  # prealloc probe harness (host emulation)
 ```
 
 Some tests use paths configured by `KERNEL` or `IMAGES` in the Makefile. See [`manager/tests/`](manager/tests/) for the test fixtures and [`package/test.py`](package/test.py) for packaging checks.
+
+### BFS preallocation probe payload
+
+`bin/prealloc-probe.elf` (installed under `/data/inneros/bin`) is a PS5-only console probe for BFS preallocation timing, built from `probes/prealloc_probe.c` by CI together with the manager (`make ps5-manager`, SDK build via `package/build.sh`). It is bundled but never started by the launcher or the manager; you run it yourself.
+
+The PS5 payload loader starts an ELF with no arguments, so first write the probe's command line, one line, to `/data/inneros/probe/prealloc.args` (create the folder if needed), for example one of:
+
+```
+/user/pp-test priv
+/user/pp-test fill -w 2 -g 8 -m hole
+```
+
+The form is `DIR command [options]` with commands `priv`, `matrix`, `scale`, `extent`, `fill`, `verify` and `clean`; the options are listed at the top of `probes/prealloc_probe.c` (`DIR` must be on /user to measure BFS; it creates `pp-*.img` files there and `clean` removes them). Then start it through the payload loader on TCP 9021, the same loader the manager uses for `close.elf` and `discover.elf`. Either send the file itself, or ask the loader to run the installed copy by sending its `file://` line (the manager's own launches use this form with `?pipe=0`, which discards the output; leave that off to read the output on the connection):
+
+```sh
+nc PS5_IP 9021 < prealloc-probe.elf
+printf 'file:///data/inneros/bin/prealloc-probe.elf\n' | nc PS5_IP 9021
+```
+
+With no args file the payload prints its usage and exits without touching any disk. Rewrite the args file for each run. `make test-prealloc` smoke-tests the harness on a Linux host with the probe's `-E` emulation.
 
 ### Session startup
 

@@ -436,6 +436,10 @@ async function open() {
         f.cpus.checked = cfg.cpus === 'all';
         f.mesa_cache.value = cfg.mesa_cache;
         f.failed_unit_diag.checked = cfg.failed_unit_diag;
+        f.bfs_batch.checked = cfg.disk.bfs_batch;
+        const batchNote = $('bfs-batch-note');
+        if (!batchNote.dataset.base) batchNote.dataset.base = batchNote.textContent;
+        batchNote.textContent = batchNote.dataset.base + (cfg.disk.bfs_batch_supported ? '' : ' The installed core or frontend does not support it yet, so it has no effect until they are updated.');
         for (const name of profilingNames) f[name].checked = cfg.profiling[name];
         f.pf_targets.value = cfg.profiling.targets;
         $('autoload-setting').hidden = !cfg.autoload_available;
@@ -481,7 +485,7 @@ async function saveSettings() {
         const settings = {bind:f.bind.checked ? '0.0.0.0' : '127.0.0.1',
             wait_for_pc_collector:f.wait_for_pc_collector.checked,
             cpus:f.cpus.checked ? 'all' : 'game', mesa_cache:f.mesa_cache.value,
-            failed_unit_diag:f.failed_unit_diag.checked,
+            failed_unit_diag:f.failed_unit_diag.checked, disk:{bfs_batch:f.bfs_batch.checked},
             profiling};
         await api('settings', settings);
         notice(null, 'Settings saved.');
