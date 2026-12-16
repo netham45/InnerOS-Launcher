@@ -437,12 +437,14 @@ if __name__ == '__main__':
         blob = root/'test.blob'; requestfile = root/'session.cfg'
         blob.write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
         subprocess.run([helper,'request',str(blob),str(requestfile)],check=True)
+        assert requestfile.read_text() == 'mode=core stage=2 prepare=1 digest='+bytes(range(32)).hex()+'\n'
+        subprocess.run([helper,'request',str(blob),str(requestfile),'9'],check=True)
+        assert requestfile.read_text() == 'mode=core stage=2 prepare=1 pdump=9 digest='+bytes(range(32)).hex()+'\n'
+        assert subprocess.run([helper,'request',str(blob),str(requestfile),'256']).returncode == 1
         if (kernel/'ps5/loader_session.py').is_file():
             sys.path.insert(0,str(kernel/'ps5')); from loader_session import parse
             decoded = parse(requestfile.read_text())
-            assert decoded['digest'] == bytes(range(32)).hex() and decoded['stage'] == '2' and decoded['prepare'] == '1'
-        else:
-            assert requestfile.read_text() == 'mode=core stage=2 prepare=1 digest='+bytes(range(32)).hex()+'\n'
+            assert decoded['digest'] == bytes(range(32)).hex() and decoded['stage'] == '2' and decoded['prepare'] == '1' and decoded['pdump'] == '9'
         a = recorded(kernel,'20261119T155112321106Z-loader-loop3',0)
         replay(helper,root,'success',a,'0 94')
         b = recorded(kernel,'20261120T032136031011Z-loader-core3-c1',52)

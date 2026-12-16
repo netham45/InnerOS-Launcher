@@ -79,6 +79,18 @@ $(BUILD)/host/reserve-test: manager/tests/reserve_host.c $(filter-out manager/sr
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) -DIO_NO_FALLOCATE $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
 
+.PHONY: test-sidecar
+test-sidecar: $(BUILD)/host/prealloc-test
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; $(BUILD)/host/prealloc-test "$$tmp"
+
+$(BUILD)/host/prealloc-test: manager/tests/prealloc_host.c $(filter-out manager/src/main.c,$(COMMON)) $(HOST) $(HEADERS) $(ASSETS)
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
+
+.PHONY: test-written
+test-written: $(BUILD)/host/session-test
+	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/written.py $(BUILD)/host/session-test
+
 .PHONY: test-bfs
 test-bfs: $(BUILD)/host/bfs-write-test
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; $(BUILD)/host/bfs-write-test "$$tmp"

@@ -162,6 +162,7 @@ static void print_recipe(const char *root, const char *config, bool capable, con
     Manager m = {0};
     strcpy(m.root,root);
     m.stripe_ok = capable;
+    m.written_ok = getenv("INNEROS_TEST_WRITTEN_OK") != NULL;     /* components declare disk_written_v1 (manager/tests/written.py) */
     m.cfg.swap_gib = strtoumax(gib,NULL,10);
     /* batch: "on", "setting-off" (components declare it), "no-feature" (setting on); default both off. */
     if (batch) {
@@ -264,7 +265,7 @@ int main(int argc, char **argv)
         }
         return 0;
     }
-    if (argc == 4 && !strcmp(argv[1],"request")) return loader_request(argv[2],argv[3]) ? 1 : 0;
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1],"request")) return loader_request(argv[2],argv[3],argc == 5 ? (unsigned)atoi(argv[4]) : 0) ? 1 : 0;
     assert(argc == 4 && !strcmp(argv[1],"ack"));
     AckResult a;
     char error[IO_ERROR];

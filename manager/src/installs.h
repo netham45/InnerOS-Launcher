@@ -2,6 +2,7 @@
 #ifndef INNEROS_INSTALLS_H
 #define INNEROS_INSTALLS_H
 #include "session.h"
+#include "prealloc.h"
 
 #define RAW_LIMIT 1048576
 #define RAW_RESULT_BYTES 1049088

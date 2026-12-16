@@ -292,6 +292,17 @@ static int back_up_swap(const SwapPaths *p)
 
 /* The intent is made durable only after preallocation. With it present,
  * recovery can finish a publication after any of the individual renames. */
+/* The staged swap's written-map goes live with it; a swap without one (zero-filled, or removed) must not leave the old swap's map behind. */
+static int swap_written_publish(Manager *m, bool staged, uint64_t gib)
+{
+    char side[PATH_MAX], fresh[PATH_MAX];
+    if (path_make(side,m->root,IO_SWAP_WRITTEN) || path_make(fresh,m->root,IO_SWAP_WRITTEN ".new")) return -1;
+    int have = present(fresh);
+    if (have < 0) return -1;
+    if (have) return rename(fresh,side) || sync_parent(side) ? -1 : 0;
+    return (staged || !gib) && unlink(side) && errno != ENOENT ? -1 : 0;
+}
+
 static int publish_swap(Manager *m, const char *settings, const char *pending,
     uint64_t gib, bool striped, const char **step)
 {
@@ -305,6 +316,8 @@ static int publish_swap(Manager *m, const char *settings, const char *pending,
         if (back_up_swap(&stripes) || (!striped && back_up_swap(&legacy))) return -1;
         *step = "install swap image";
         if (staged && rename(desired->stage,desired->target)) return -1;
+        *step = "install swap written-map";
+        if (swap_written_publish(m,staged != 0,gib)) return -1;
     }
     if (gib) {
         *step = "validate swap image";
@@ -353,6 +366,10 @@ static int recover_swap(Manager *m, const char *settings)
     char pending[PATH_MAX];
     const char *step;
     if (path_make(pending,m->root,IO_SWAP_PENDING) || resume_swap(m,settings,pending,&step)) return -1;
+    {   /* a staged written-map that no intent adopted */
+        char fresh[PATH_MAX];
+        if (path_make(fresh,m->root,IO_SWAP_WRITTEN ".new") || (unlink(fresh) && errno != ENOENT)) return -1;
+    }
     for (unsigned i = 0; i < 2; ++i) {
         bool striped = i == 0;
         SwapPaths p;
@@ -471,6 +488,7 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
     bool striped = gib && m->stripe_ok, staged = false;
     const char *step = "check swap size";
     StripeGeometry g;
+    PaList list = {0};          /* the part files of a metadata-only allocated swap */
     if (gib > IO_MAX_SWAP_GIB) { errno = EINVAL; goto fail; }
     uint64_t bytes = gib * IO_GIB;
     step = "check swap directory";
@@ -490,6 +508,7 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
     if (gib) {
         step = "allocate swap image";
         storage_progress(m,"allocating swap",0,bytes);
+        const bool fast = prealloc_enabled(m);       /* BFS allocation ioctl + written-map instead of writing the whole image */
         if (striped) {
             if (mkdir(p.stage,0700)) goto fail;
             staged = true;
@@ -499,7 +518,7 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
             for (size_t i = 0; i < g.count; ++i) {
                 uint64_t part = stripe_part_size(&g,i);
                 if (path_make(image,p.stage,"stripe-%zu.img",i) ||
-                    allocate_image(image,part,m,prior,bytes)) goto fail;
+                    allocate_image(image,part,fast ? NULL : m,prior,bytes) || (fast && pa_list_add(&list,image,part))) goto fail;
                 prior += part;
             }
             if (path_make(image,p.stage,IO_SWAP_LAYOUT)) goto fail;
@@ -508,8 +527,15 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
             json_object_put(layout);
             if (saved) goto fail;
         } else {
-            if (image_allocate(p.stage,bytes,m)) goto fail;
+            if (fast && volume_reserve_check(m->root,bytes)) goto fail;
+            if (image_allocate(p.stage,bytes,fast ? NULL : m)) goto fail;
             staged = true;
+            if (fast && pa_list_add(&list,p.stage,bytes)) goto fail;
+        }
+        if (fast) {
+            char fresh[PATH_MAX];
+            step = "allocate swap blocks and write the written-map";
+            if (path_make(fresh,m->root,IO_SWAP_WRITTEN ".new") || prealloc_new(m->ring,"swap",fresh,list.part,list.n)) goto fail;
         }
     } else storage_progress(m,"removing swap",0,0);
     step = "record swap resize";
@@ -529,17 +555,22 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
 fail:;
     int err = errno;
     if (staged) remove_swap(p.stage,striped);
+    {
+        char fresh[PATH_MAX];
+        if (!path_make(fresh,m->root,IO_SWAP_WRITTEN ".new")) unlink(fresh);
+    }
     snprintf(error,IO_ERROR,"Could not %s (errno %d): %s",step,err,strerror(err));
     log_line(m->ring,"manager","error",error);
     rc = -1;
 end:
+    pa_list_free(&list);
     session_release(m);
     return rc;
 }
 
 int remove_images(const char *dir)
 {
-    static const char *names[] = {IO_ROOT_IMAGE,"config.raw","result.raw"};
+    static const char *names[] = {IO_ROOT_IMAGE,"config.raw","result.raw","root.written","root.written.new"};
     int fd = open(dir,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return errno == ENOENT ? 0 : -1;
     int rc = 0;
@@ -643,6 +674,7 @@ static int create(Manager *m, json_object *form, char id[64], char error[IO_ERRO
     if (mkdir(stage,0700)) { snprintf(error,IO_ERROR,"Could not stage the installation: %s",strerror(errno)); goto end; }
     json_object_object_add(state,"state",json_object_new_string("pending"));
     if (root_create(stage,(uint64_t)size,m->stripe_ok) ||
+        (prealloc_enabled(m) && root_preallocate(m,id,stage,m->stripe_ok ? field(field(cfg,"storage"),IO_ROOT_SETS) : NULL,(uint64_t)size,false)) ||
         provision_config(cfg,password,stage) || commit_install(m,id,stage,cfg,state)) {
         snprintf(error,IO_ERROR,"Could not create images: %s",strerror(errno)); remove_images(stage); goto end;
     }
@@ -751,6 +783,30 @@ static int convert(Manager *m, json_object *cfg, const char *yaml, char error[IO
     return -1;
 }
 
+/* "Allocate holes": give an existing root disk the metadata-only preallocation (and the written-map that makes it safe), core stopped. Also rebuilds a damaged written-map from the extent query. */
+static int prealloc_action(Manager *m, const char *id, json_object *cfg, char error[IO_ERROR])
+{
+    if (!prealloc_enabled(m)) {
+        snprintf(error,IO_ERROR,"Preallocation is not available: %s%s%s",
+            m->cfg.prealloc ? "" : "turn on Settings > Preallocate disks; ",
+            m->prealloc_priv ? "" : "the BFS allocation privilege probe failed at startup; ",
+            m->written_ok ? "" : "the installed core and frontend do not both declare disk_written_v1");
+        return -1;
+    }
+    json_object *storage = field(cfg,"storage"), *sets = field(storage,IO_ROOT_SETS);
+    const char *dir = string_field(storage,"dir");
+    uint64_t gib = (uint64_t)json_object_get_int64(field(storage,"disk_gib"));
+    if (sets && !m->stripe_ok) {
+        snprintf(error,IO_ERROR,"Installed components do not support striped root disks"); return -1;
+    }
+    storage_progress(m,"allocating holes",0,gib*IO_GIB);
+    if (root_preallocate(m,id,dir,sets,gib,true)) {
+        snprintf(error,IO_ERROR,"Could not allocate holes (errno %d): %s",errno,strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
 static int dashboard(Manager *m, const char *id, json_object *c, const char *yaml, char error[IO_ERROR])
 {
     json_object *dash = field(c,"dashboard");
@@ -831,11 +887,11 @@ bool install_api(Manager *m, Http *r)
             return true;
         }
         if (!(get && !strcmp(p,"export")) && !(post && (!strcmp(p,"edit") || !strcmp(p,"grow") ||
-            !strcmp(p,"delete") || !strcmp(p,"dashboard") || !strcmp(p,"convert")))) return false;
+            !strcmp(p,"delete") || !strcmp(p,"dashboard") || !strcmp(p,"convert") || !strcmp(p,"prealloc")))) return false;
     }
     const char *operation = importing ? "Importing" : get ? "Exporting" :
         !strcmp(p,"edit") ? "Saving" : !strcmp(p,"grow") ? "Growing" :
-        !strcmp(p,"convert") ? "Converting" :
+        !strcmp(p,"convert") ? "Converting" : !strcmp(p,"prealloc") ? "Allocating holes in" :
         !strcmp(p,"dashboard") ? "Updating dashboard tile for" : "Deleting";
     if (operation_reserve(m,id,operation,error)) { api_error(r,409,error); return true; }
     if (importing) {
@@ -855,6 +911,7 @@ bool install_api(Manager *m, Http *r)
             json_object_put(form);
         } else if (c && !strcmp(p,"dashboard")) rc = dashboard(m,id,c,yaml,error);
         else if (c && !strcmp(p,"convert")) rc = convert(m,c,yaml,error);
+        else if (c && !strcmp(p,"prealloc")) rc = prealloc_action(m,id,c,error);
         else if (c) {
             const char *title = string_field(field(c,"dashboard"),"title_id");
             const char *dir = string_field(field(c,"storage"),"dir");

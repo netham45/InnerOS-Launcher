@@ -11,6 +11,7 @@
 #define ROOT_STAGE IO_ROOT_STRIPES ".new"
 #define SET_CAPACITY (IO_RECIPE_CAPACITY - 4096)
 #define SET_PREFIX "part"
+#define ROOT_WRITTEN "root.written"
 
 typedef struct { uint64_t start, bytes; StripeGeometry shape; size_t first; } RootSet;
 struct RootDisk {
@@ -19,6 +20,8 @@ struct RootDisk {
     size_t count, opened;
     RootSet *sets;
     int *fds;
+    uint64_t **words;           /* the 'written' sidecar's bits per part (NULL: no sidecar): blocks it does not list read as zeros */
+    PaList list;
 };
 
 bool root_sets_valid(json_object *sets, uint64_t gib)
@@ -77,6 +80,42 @@ int root_check_fit(const char *dir, json_object *sets)
 {
     size_t count;
     return root_recipe(NULL,SET_CAPACITY,dir,sets,&count) < 0 || stripe_fds(count) ? -1 : 0;
+}
+
+int root_written_path(char out[PATH_MAX], const char *dir)
+{
+    return path_make(out,dir,ROOT_WRITTEN);
+}
+
+/* The part files of the root disk in the order the core sees them (and the sidecar lists them): set 0's parts, set 1's, ..., or the single legacy image. */
+int root_part_list(const char *dir, json_object *sets, uint64_t gib, PaList *list)
+{
+    char path[PATH_MAX], root[PATH_MAX], set[PATH_MAX];
+    if (!sets) return path_make(path,dir,IO_ROOT_IMAGE) || pa_list_add(list,path,gib*IO_GIB) ? -1 : 0;
+    if (path_make(root,dir,IO_ROOT_STRIPES)) return -1;
+    for (size_t i = 0; i < json_object_array_length(sets); ++i) {
+        uint64_t bytes, unit;
+        StripeGeometry g;
+        if (stripe_read_layout(json_object_array_get_idx(sets,i),&bytes,&unit) || stripe_geometry(bytes,unit,&g) ||
+            path_make(set,root,"set-%zu",i)) return -1;
+        for (size_t j = 0; j < g.count; ++j)
+            if (path_make(path,set,SET_PREFIX "-%zu.img",j) || pa_list_add(list,path,stripe_part_size(&g,j))) return -1;
+    }
+    return list->n ? 0 : (errno = EINVAL, -1);
+}
+
+/* Allocate the root disk's holes with the BFS ioctl: new (sparse, nothing written) or existing (core stopped; keeps or seeds the sidecar). */
+int root_preallocate(Manager *m, const char *name, const char *dir, json_object *sets, uint64_t gib, bool existing)
+{
+    PaList list = {0};
+    char side[PATH_MAX];
+    int rc = -1;
+    if (!root_part_list(dir,sets,gib,&list) && !root_written_path(side,dir))
+        rc = existing ? prealloc_existing(m->ring,name,side,list.part,list.n) : prealloc_new(m->ring,name,side,list.part,list.n);
+    int err = errno;
+    pa_list_free(&list);
+    errno = err;
+    return rc;
 }
 
 static int make_set(const char *set, uint64_t bytes)
@@ -147,30 +186,98 @@ static bool config_names_sets(const char *yaml, size_t count)
     return names;
 }
 
+/* The sidecar of a disk that grows: the old parts' bits and complete flags kept, the new set's parts not written (they are new sparse files), written as root.written.new beside the old one
+ * and renamed over it once the new configuration is saved.  A crash between the two is repaired when the session starts (session.c promotes a valid .new). */
+typedef struct { PaList old; uint64_t **words; unsigned char *complete; bool have; } GrowSide;
+
+static void grow_side_free(GrowSide *g)
+{
+    if (g->words) for (size_t i = 0; i < g->old.n; ++i) free(g->words[i]);
+    free(g->words); free(g->complete);
+    pa_list_free(&g->old);
+    *g = (GrowSide){0};
+}
+
+static int grow_side_read(GrowSide *g, const char *dir, json_object *old_sets)
+{
+    char side[PATH_MAX];
+    if (root_written_path(side,dir) || root_part_list(dir,old_sets,0,&g->old)) return -1;
+    struct stat st;
+    if (lstat(side,&st)) return errno == ENOENT ? 0 : -1;
+    g->words = calloc(g->old.n,sizeof(*g->words));
+    g->complete = calloc(g->old.n,1);
+    if (!g->words || !g->complete) return -1;
+    if (pa_side_check(side,g->old.part,g->old.n,g->complete,g->words) != PA_SIDE_OK) { errno = EINVAL; return -1; }
+    g->have = true;
+    return 0;
+}
+
+static int grow_side_write(GrowSide *g, const char *dir, const char *stage, uint64_t bytes)
+{
+    char side[PATH_MAX], file[PATH_MAX];
+    StripeGeometry geometry;
+    if (!g->have) return 0;
+    if (stripe_geometry(bytes,IO_ROOT_STRIPE_BYTES,&geometry) || path_make(side,dir,ROOT_WRITTEN ".new")) return -1;
+    size_t old = g->old.n, total = old+geometry.count;
+    PaList list = {0};
+    uint64_t **words = calloc(total,sizeof(*words));
+    unsigned char *complete = calloc(total,1);
+    int rc = -1;
+    if (!words || !complete) goto done;
+    for (size_t i = 0; i < old; ++i) {
+        if (pa_list_add(&list,g->old.part[i].path,g->old.part[i].size)) goto done;
+        words[i] = g->words[i]; complete[i] = g->complete[i];
+    }
+    for (size_t j = 0; j < geometry.count; ++j)
+        if (path_make(file,stage,SET_PREFIX "-%zu.img",j) || pa_list_add(&list,file,stripe_part_size(&geometry,j))) goto done;
+    rc = pa_side_write(side,list.part,total,words,complete);
+done:;
+    int err = errno;
+    free(words); free(complete);
+    pa_list_free(&list);
+    errno = err;
+    return rc;
+}
+
 int root_grow(const char *dir, json_object *cfg, uint64_t add_gib, const char *yaml, const char **step)
 {
     json_object *storage = field(cfg,"storage"), *sets = field(storage,IO_ROOT_SETS);
     size_t next = json_object_array_length(sets);
     *step = "validate striped root disk";
-    char root[PATH_MAX], stage[PATH_MAX], target[PATH_MAX];
+    char root[PATH_MAX], stage[PATH_MAX], target[PATH_MAX], side[PATH_MAX], side_new[PATH_MAX];
     if (path_make(root,dir,IO_ROOT_STRIPES) || directory(root) ||
-        path_make(stage,root,"set-%zu.new",next) || path_make(target,root,"set-%zu",next)) return -1;
+        path_make(stage,root,"set-%zu.new",next) || path_make(target,root,"set-%zu",next) ||
+        root_written_path(side,dir) || path_make(side_new,dir,ROOT_WRITTEN ".new")) return -1;
     *step = "check free space for the new stripe set";
     if (add_gib > INT64_MAX / IO_GIB || volume_reserve_check(dir,add_gib*IO_GIB)) return -1;
+    GrowSide grown = {0};
+    *step = "read the root disk's written-map";
+    if (grow_side_read(&grown,dir,sets)) { int err = errno; grow_side_free(&grown); errno = err; return -1; }
     json_object_array_add(sets,stripe_layout(add_gib*IO_GIB,IO_ROOT_STRIPE_BYTES));
     *step = "fit striped root disk in the session recipe";
-    if (root_check_fit(dir,sets)) return -1;
+    if (root_check_fit(dir,sets)) goto fail;
     *step = "stage root stripe set";
     /* Neither path can be referenced by the persisted configuration yet. */
-    if (stripe_remove(stage) || stripe_remove(target)) return -1;
+    if (stripe_remove(stage) || stripe_remove(target)) goto fail;
     if (make_set(stage,add_gib*IO_GIB)) goto fail;
+    *step = "stage the written-map of the grown disk";
+    if (grow_side_write(&grown,dir,stage,add_gib*IO_GIB)) goto fail;
     *step = "publish root stripe set";
     if (rename(stage,target) || sync_parent(target)) goto fail;
     *step = "save installation configuration";
-    if (!save_json(yaml,cfg)) return 0;
-    if (config_names_sets(yaml,next+1)) return -1;
+    {
+        int saved = save_json(yaml,cfg);
+        if (!saved || config_names_sets(yaml,next+1)) {
+            /* The configuration names the new set: the new written-map goes live (a failed rename is repaired at the next session start). */
+            if (grown.have && !rename(side_new,side)) sync_parent(side);
+            grow_side_free(&grown);
+            return saved ? -1 : 0;
+        }
+    }
 fail:;
     int err = errno;
+    unlink(side_new);
+    grow_side_free(&grown);
     stripe_remove(stage); stripe_remove(target); sync_parent(target);
     errno = err;
     return -1;
@@ -235,11 +342,44 @@ fail:;
     return NULL;
 }
 
+/* Attach the disk's 'written' sidecar if there is one: reads then return zeros for blocks it does not list (BFS would fail them). A sidecar that does not describe these files refuses the open. */
+static int attach_written(RootDisk *disk, const char *dir, json_object *sets, uint64_t size)
+{
+    char side[PATH_MAX];
+    struct stat st;
+    if (root_written_path(side,dir)) return -1;
+    if (lstat(side,&st)) return errno == ENOENT ? 0 : -1;
+    PaList list = {0};
+    uint64_t **words = NULL;
+    unsigned char *complete = NULL;
+    int rc = -1, err = EINVAL;
+    if (root_part_list(dir,sets,size/IO_GIB,&list)) { err = errno; goto done; }
+    words = calloc(list.n,sizeof(*words));
+    complete = calloc(list.n,1);
+    if (!words || !complete) { err = ENOMEM; goto done; }
+    if (pa_side_check(side,list.part,list.n,complete,words) != PA_SIDE_OK) goto done;
+    disk->words = words; disk->list = list;
+    words = NULL; list = (PaList){0};
+    rc = 0;
+done:
+    if (words) for (size_t i = 0; i < list.n; ++i) free(words[i]);
+    free(words); free(complete);
+    pa_list_free(&list);
+    if (rc) errno = err;
+    return rc;
+}
+
 RootDisk *root_open(const char *dir, json_object *sets, uint64_t size, bool writable)
 {
     char path[PATH_MAX];
     if ((sets && root_check_fit(dir,sets)) || path_make(path,dir,sets ? IO_ROOT_STRIPES : IO_ROOT_IMAGE)) return NULL;
-    return open_root(path,sets,size,writable);
+    RootDisk *disk = open_root(path,sets,size,writable);
+    if (disk && attach_written(disk,dir,sets,size)) {
+        int err = errno;
+        root_close(disk); errno = err;
+        return NULL;
+    }
+    return disk;
 }
 
 void root_close(RootDisk *disk)
@@ -247,6 +387,8 @@ void root_close(RootDisk *disk)
     if (!disk) return;
     if (disk->legacy >= 0) close(disk->legacy);
     for (size_t i = 0; i < disk->opened; ++i) close(disk->fds[i]);
+    if (disk->words) for (size_t i = 0; i < disk->list.n; ++i) free(disk->words[i]);
+    free(disk->words); pa_list_free(&disk->list);
     free(disk->fds); free(disk->sets); free(disk);
 }
 
@@ -258,6 +400,22 @@ int root_sync(const RootDisk *disk)
     return 0;
 }
 
+/* Read from one part file; with a sidecar the blocks it does not list as written are zeros and never read (BFS fails an allocated block nobody wrote). */
+static int read_part(const RootDisk *disk, size_t part, int fd, uint64_t off, unsigned char *p, size_t len)
+{
+    if (!disk->words) return lseek(fd,(off_t)off,SEEK_SET) < 0 || fd_read(fd,p,len) ? -1 : 0;
+    while (len) {
+        uint64_t block = off/PA_BLOCK;
+        size_t n = (size_t)(PA_BLOCK - off%PA_BLOCK);
+        if (n > len) n = len;
+        if (disk->words[part][block/32] >> ((block%32)*2) & 1) {
+            if (lseek(fd,(off_t)off,SEEK_SET) < 0 || fd_read(fd,p,n)) return -1;
+        } else memset(p,0,n);
+        p += n; off += n; len -= n;
+    }
+    return 0;
+}
+
 static int transfer(const RootDisk *disk, uint64_t at, void *buf, size_t n, bool write)
 {
     if (at > disk->size || n > disk->size-at) { errno = EINVAL; return -1; }
@@ -265,7 +423,7 @@ static int transfer(const RootDisk *disk, uint64_t at, void *buf, size_t n, bool
     while (n) {
         int fd = disk->legacy;
         uint64_t off = at;
-        size_t len = n;
+        size_t len = n, part = 0;
         if (fd < 0) {
             size_t lo = 0, hi = disk->count;
             while (lo+1 < hi) {
@@ -277,11 +435,12 @@ static int transfer(const RootDisk *disk, uint64_t at, void *buf, size_t n, bool
             uint64_t unit = s->shape.unit, relative = at - s->start, stripe = relative/unit;
             uint64_t delta = relative % unit;
             off = (stripe/s->shape.count)*unit + delta;
-            fd = disk->fds[s->first + stripe%s->shape.count];
+            part = s->first + stripe%s->shape.count;
+            fd = disk->fds[part];
             if (len > unit-delta) len = unit-delta;
         }
         if (write) { if (io_write_bfs_safe(fd,p,len,(off_t)off)) return -1; }
-        else if (lseek(fd,(off_t)off,SEEK_SET) < 0 || fd_read(fd,p,len)) return -1;
+        else if (read_part(disk,part,fd,off,p,len)) return -1;
         p += len; at += len; n -= len;
     }
     return 0;
@@ -451,7 +610,7 @@ int root_convert(const char *dir, json_object *cfg, const char *yaml, const char
     unsigned char *buf = NULL;
     bool published = false, kept = false;
     int rc = -1;
-    if (!source) goto done;
+    if (!source || attach_written(source,dir,NULL,bytes)) goto done;      /* a preallocated legacy image reads through its written-map */
     *step = "check free space for conversion";
     struct stat st;
     if (fstat(source->legacy,&st)) goto done;
@@ -473,6 +632,10 @@ int root_convert(const char *dir, json_object *cfg, const char *yaml, const char
     kept = true;
     *step = "remove the legacy root image";
     if (unlink(legacy) || sync_parent(legacy)) goto done;
+    {   /* the new parts are sparse files: the legacy image's written-map is of no use */
+        char side[PATH_MAX];
+        if (!root_written_path(side,dir)) prealloc_side_remove(side);
+    }
     rc = 0;
 done:;
     int err = errno;

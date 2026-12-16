@@ -189,6 +189,28 @@ The setting is the `disk.bfs_batch` boolean in `manager.yaml`, returned by
 `disk` leaves it unchanged. An existing `manager.yaml` without it is migrated to
 on. It applies on the next launch.
 
+## Metadata-only preallocation (`disk.prealloc`, written-map sidecar)
+
+BFS allocates a file's holes one 64 KiB block per write, about 13 ms each, which caps bulk guest writes near 30 MiB/s. Sony's kernel has an ioctl that allocates the holes of a range
+without writing data (`0x802066be`, 1 GiB per call here); a block allocated that way and never written reads back as an error (NVMe 0x87). So preallocation always comes with a
+**written-map** (`root.written` in the installation directory, `swap.written` in the manager root): one fixed-size file per disk with a checksummed header (per part: inode, size,
+`prealloc_complete`) and two bits per 64 KiB block (written, proven). The core (`disk_written_v1`) never reads a block the map does not list: it answers zeros, and a partial write
+starts from zeros. The core persists new bits at guest FLUSH/FUA/teardown, after the part's fsync. The manager only ever replaces the map whole (temp file, fsync, rename), and a part is
+allocated only after a map describing it is durable.
+
+**Settings → Preallocate disks** (`disk.prealloc`, **off by default**) turns it on for disks created from then on: a new root disk (every part) and a new or resized shared swap (instead of zero-filling it
+on PS5). It is active only if all of these hold: the setting is on; the startup probe (ioctl `0x801066a3`, `priv_check`) succeeded (logged once at startup as `manager: prealloc probe ...`); and
+the core and the frontend both list `disk_written_v1`. `GET /api/settings` returns `disk: {prealloc, prealloc_supported}` and `GET /api/status` returns `prealloc_ok`. Each run logs
+`manager: prealloc disk=<name> gib=<n> ms=<n> calls=<n>`.
+
+**Allocate holes** (installation edit panel, `POST /api/installs/<id>/prealloc`, installation stopped) does the same for an existing root disk. A valid written-map is kept; otherwise the
+extent query (`0xc03866a7`) seeds it: mapped blocks become *written, not proven*. The core zeros such a block in memory if BFS fails its read (a mapped block nobody had written) and a
+later guest write proves it; a block it had proven that fails to read stays a real I/O error. The action also rebuilds a damaged or stale map.
+
+A root disk that has a written-map is never launched without it: the session start refuses (with the reason) when the map does not describe the part files as they are, or when the core and
+frontend do not both support it. Growing a striped disk extends the map; converting a legacy image to stripes reads through it and removes it. The map is a per-disk file named by
+`disk.N.written=<path>` in `run/session.conf`.
+
 ## Developer diagnostics
 
 **Settings → Developer diagnostics → Download diagnostics** downloads a

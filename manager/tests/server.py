@@ -155,7 +155,8 @@ if __name__ == '__main__':
             assert settings['failed_unit_diag'] is migrated['failed_unit_diag'] is False
             assert settings['streamer'] == migrated['streamer'] == {'wait_for_pc_collector':False}
             assert settings['profiling'] == migrated['profiling'] == dict(dict.fromkeys(PF_NAMES, True), targets=PF_TARGETS)
-            assert migrated['disk'] == {'bfs_batch':True} and settings['disk'] == {'bfs_batch':True,'bfs_batch_supported':False}
+            assert migrated['disk'] == {'bfs_batch':True,'prealloc':False}
+            assert settings['disk'] == {'bfs_batch':True,'bfs_batch_supported':False,'prealloc':False,'prealloc_supported':False}
             change = {'bind':'0.0.0.0','wait_for_pc_collector':False}
             assert post(local,'/api/settings',dict(change,cpus='all'))[0] == 403
 
@@ -180,11 +181,36 @@ if __name__ == '__main__':
                 assert post(local,'/api/settings',dict(change,failed_unit_diag=value),**csrf)[0] == 400
             for enabled in (False, True, False, True):
                 assert post(local,'/api/settings',dict(change,disk={'bfs_batch':enabled}),**csrf)[0] == 204
-                assert json.loads(cfg.read_text())['disk'] == {'bfs_batch':enabled}
+                assert json.loads(cfg.read_text())['disk'] == {'bfs_batch':enabled,'prealloc':False}
                 assert json.loads(get(local,'/api/settings')[2])['disk']['bfs_batch'] is enabled
             for value in [*bad_boolean_values[1:], {'bfs_batch':None}, {'bfs_batch':1}, {'bfs_batch':True,'x':1}, {}]:
                 assert post(local,'/api/settings',dict(change,disk=value),**csrf)[0] == 400
-            assert post(local,'/api/settings',change,**csrf)[0] == 204 and json.loads(cfg.read_text())['disk'] == {'bfs_batch':True}
+            assert post(local,'/api/settings',change,**csrf)[0] == 204 and json.loads(cfg.read_text())['disk'] == {'bfs_batch':True,'prealloc':False}
+            for enabled in (False, False):        # disk.prealloc: its own boolean, alone or with bfs_batch. Turning it ON is gated on the startup probe and disk_written_v1 (neither holds in this host test); off is always accepted
+                assert post(local,'/api/settings',dict(change,disk={'prealloc':enabled}),**csrf)[0] == 204
+                assert json.loads(cfg.read_text())['disk'] == {'bfs_batch':True,'prealloc':enabled}
+                got = json.loads(get(local,'/api/settings')[2])['disk']
+                assert got['prealloc'] is enabled and got['prealloc_supported'] is False
+            for value in ({'prealloc':True}, {'bfs_batch':False,'prealloc':True}):
+                assert post(local,'/api/settings',dict(change,disk=value),**csrf)[0] == 409
+                assert json.loads(cfg.read_text())['disk'] == {'bfs_batch':True,'prealloc':False}
+            assert post(local,'/api/settings',dict(change,disk={'bfs_batch':False,'prealloc':False}),**csrf)[0] == 204
+            assert json.loads(cfg.read_text())['disk'] == {'bfs_batch':False,'prealloc':False}
+            for value in [{'prealloc':None}, {'prealloc':1}, {'prealloc':'true'}, {'prealloc':True,'x':1}, {'bfs_batch':True,'prealloc':0}]:
+                assert post(local,'/api/settings',dict(change,disk=value),**csrf)[0] == 400
+            assert post(local,'/api/settings',dict(change,disk={'bfs_batch':True,'prealloc':False}),**csrf)[0] == 204
+            assert settings['panic'] == {'mode':'park','test':False,'synth':False,'panic':False}
+            for mode in ('graceful', 'immediate', 'park'):
+                assert post(local,'/api/settings',dict(change,panic={'mode':mode}),**csrf)[0] == 204
+                assert json.loads(cfg.read_text())['panic'] == {'mode':mode,'test':False,'synth':False,'panic':False}
+                assert json.loads(get(local,'/api/settings')[2])['panic']['mode'] == mode
+            for value in ({'mode':'Park'}, {'mode':'park\0x'}, {'mode':1}, {'test':1}, {'unknown':True}, {'synth':True}, {'panic':True}, {'test':False,'synth':True}, [], 'park'):
+                assert post(local,'/api/settings',dict(change,panic=value),**csrf)[0] == 400
+            assert post(local,'/api/settings',dict(change,panic={'mode':'graceful','test':True,'synth':True,'panic':True}),**csrf)[0] == 204
+            assert json.loads(cfg.read_text())['panic'] == {'mode':'graceful','test':True,'synth':True,'panic':True}
+            assert post(local,'/api/settings',dict(change,panic={'test':False}),**csrf)[0] == 204
+            assert json.loads(cfg.read_text())['panic'] == {'mode':'graceful','test':False,'synth':False,'panic':False}
+            assert post(local,'/api/settings',dict(change,panic={'mode':'park'}),**csrf)[0] == 204
             for key in PF_NAMES:
                 assert post(local,'/api/settings',dict(change,profiling={key:False}),**csrf)[0] == 204
                 assert json.loads(cfg.read_text())['profiling'][key] is False

@@ -47,7 +47,7 @@ int platform_title(Manager *m, const char *title, const char *id, const char *na
 int platform_untitle(const char *title);
 int platform_autoload(int request); /* -1=query, 0=disable, 1=enable; returns enabled or -1 */
 
-int loader_request(const char *blob, const char *config);
+int loader_request(const char *blob, const char *config, unsigned pdump);   /* pdump 0 omits the key; else the panic-dump control byte 1..255 */
 int loader_accept_pc(Ring *ring, unsigned port, unsigned wait_ms);
 int loader_collect(Ring *ring,unsigned port,int *pc_fd,bool want_pc,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR]);
 int step_decision(bool incomplete, pid_t recorded, Processes p); /* 1 launch, 0 reuse */

@@ -179,6 +179,7 @@ int main(int argc, char **argv)
     json_object *core_features = field(features,"core"), *frontend_features = field(features,"frontend");
     m.stripe_ok = declares_feature(core_features,"disk_stripe_v1") && declares_feature(frontend_features,"disk_stripe_v1");
     m.batch_ok = declares_feature(core_features,"disk_bfs_batch_v1") && declares_feature(frontend_features,"disk_bfs_batch_v1");
+    m.written_ok = declares_feature(core_features,"disk_written_v1") && declares_feature(frontend_features,"disk_written_v1");
     json_object_put(features);
 #ifdef INNEROS_PS5
     if (m.cfg.port != IO_PORT) return startup_failed("Load settings","http.port does not match the PS5 manager port");
@@ -200,6 +201,15 @@ int main(int argc, char **argv)
     if (mkdirs(m.cfg.sockets,0700) || !(m.ring = ring_create()))
         return startup_failed("Initialize sockets or log ring",NULL);
     startup_ring = m.ring;
+    {   /* Metadata-only preallocation needs BFS ioctl 0x801066a3 (priv_check) to succeed: probed once, with a scratch file next to the images, and logged either way. */
+        int probe = prealloc_probe(m.root);
+        char note[200];
+        m.prealloc_priv = probe == 0;
+        snprintf(note,sizeof(note),"prealloc probe ioctl 0x801066a3: %s (errno %d); disk.prealloc=%s written_sidecar=%s -> %s",
+            probe ? "unavailable" : "privileged",probe,m.cfg.prealloc ? "on" : "off",m.written_ok ? "supported" : "not declared by core and frontend",
+            prealloc_enabled(&m) ? "active" : "inactive");
+        log_line(m.ring,"manager","info",note);
+    }
     log_serve(&m);
     pc_collector_serve(&m);
     log_line(m.ring,"manager","info","InnerOS manager listening");

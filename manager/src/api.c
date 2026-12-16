@@ -54,6 +54,14 @@ static void settings(Manager *m, Http *r, const char *action)
             json_object *disk = json_object_new_object();
             json_object_object_add(disk,"bfs_batch",json_object_new_boolean(m->cfg.bfs_batch));
             json_object_object_add(disk,"bfs_batch_supported",json_object_new_boolean(m->batch_ok));
+            json_object_object_add(disk,"prealloc",json_object_new_boolean(m->cfg.prealloc));
+            json_object_object_add(disk,"prealloc_supported",json_object_new_boolean(m->prealloc_priv && m->written_ok));   /* privilege probe passed and core + frontend declare disk_written_v1 */
+            json_object *panic_o = json_object_new_object();
+            json_object_object_add(panic_o,"mode",json_object_new_string(io_panic_modes[m->cfg.panic_mode]));
+            json_object_object_add(panic_o,"test",json_object_new_boolean(m->cfg.panic_test));
+            json_object_object_add(panic_o,"synth",json_object_new_boolean(m->cfg.panic_test && m->cfg.panic_synth));
+            json_object_object_add(panic_o,"panic",json_object_new_boolean(m->cfg.panic_test && m->cfg.panic_panic));
+            json_object_object_add(o,"panic",panic_o);
             json_object_object_add(o,"disk",disk);
             json_object_object_add(o,"can_rotate_token",json_object_new_boolean(r->local));
             json_object_object_add(o,"token",json_object_new_string(m->token));
@@ -125,12 +133,45 @@ static void settings(Manager *m, Http *r, const char *action)
         api_error(r,400,"Shader cache folder must be 1–64 letters, digits, dots, underscores or hyphens, excluding . and ..");
         json_object_put(o); return;
     }
-    json_object *disk, *batch;
-    bool set_disk = json_object_object_get_ex(o,"disk",&disk), set_batch = false;
+    json_object *disk, *batch = NULL, *pre = NULL;
+    bool set_disk = json_object_object_get_ex(o,"disk",&disk), set_batch = false, set_pre = false;
     if (set_disk) {
-        set_batch = json_object_is_type(disk,json_type_object) && json_object_object_get_ex(disk,"bfs_batch",&batch);
-        bool valid = set_batch && json_object_object_length(disk) == 1 && json_object_is_type(batch,json_type_boolean);
-        if (!valid) { api_error(r,400,"Disk settings must be an object with a boolean bfs_batch"); json_object_put(o); return; }
+        bool valid = json_object_is_type(disk,json_type_object) && json_object_object_length(disk) > 0;
+        set_batch = valid && json_object_object_get_ex(disk,"bfs_batch",&batch);
+        set_pre = valid && json_object_object_get_ex(disk,"prealloc",&pre);
+        valid = valid && (int)set_batch + (int)set_pre == json_object_object_length(disk) &&
+            (!set_batch || json_object_is_type(batch,json_type_boolean)) && (!set_pre || json_object_is_type(pre,json_type_boolean));
+        if (!valid) { api_error(r,400,"Disk settings must be an object with boolean bfs_batch and/or prealloc"); json_object_put(o); return; }
+    }
+    if (set_pre && json_object_get_boolean(pre) && !m->cfg.prealloc && !(m->prealloc_priv && m->written_ok)) {   /* gated: the startup probe and disk_written_v1 */
+        api_error(r,409,"Preallocation is not available: the console did not grant the BFS allocation privilege at startup, or the installed core and frontend do not both support disk_written_v1");
+        json_object_put(o); return;
+    }
+    /* panic: {mode: park|immediate|graceful, test, synth, panic}. synth and panic are console test actions: they are accepted only together with an explicit test:true, and the manager clears all three after one session. */
+    json_object *panic;
+    bool set_panic = json_object_object_get_ex(o,"panic",&panic);
+    int panic_mode = -1, panic_flag[3] = {-1,-1,-1};
+    if (set_panic) {
+        static const char *const names[3] = {"test","synth","panic"};
+        bool valid = json_object_is_type(panic,json_type_object);
+        if (!valid) { api_error(r,400,"Panic settings must be an object"); json_object_put(o); return; }
+        json_object_object_foreach(panic, key, value) {
+            if (!valid) break;
+            if (!strcmp(key,"mode")) {
+                panic_mode = json_object_is_type(value,json_type_string) ? panic_mode_parse(json_object_get_string(value),(size_t)json_object_get_string_len(value)) : -1;
+                valid = panic_mode >= 0;
+                continue;
+            }
+            unsigned i = 0;
+            while (i < 3 && strcmp(key,names[i])) ++i;
+            valid = i < 3 && json_object_is_type(value,json_type_boolean);
+            if (valid) panic_flag[i] = json_object_get_boolean(value);
+        }
+        if (valid && (panic_flag[1] > 0 || panic_flag[2] > 0) && panic_flag[0] <= 0) valid = false;
+        if (!valid) {
+            api_error(r,400,"Panic settings must be an object with mode park, immediate or graceful and boolean test, synth and panic; synth and panic need test on");
+            json_object_put(o); return;
+        }
     }
     json_object *diag;
     bool set_diag = json_object_object_get_ex(o,"failed_unit_diag",&diag);
@@ -185,6 +226,14 @@ static void settings(Manager *m, Http *r, const char *action)
     if (cache) strcpy(cfg.mesa_cache,cache);
     if (set_diag) cfg.failed_unit_diag = json_object_get_boolean(diag);
     if (set_batch) cfg.bfs_batch = json_object_get_boolean(batch);
+    if (set_pre) cfg.prealloc = json_object_get_boolean(pre);
+    if (set_panic) {
+        if (panic_mode >= 0) cfg.panic_mode = (unsigned)panic_mode;
+        if (panic_flag[0] >= 0) cfg.panic_test = panic_flag[0];
+        if (panic_flag[1] >= 0) cfg.panic_synth = panic_flag[1];
+        if (panic_flag[2] >= 0) cfg.panic_panic = panic_flag[2];
+        if (!cfg.panic_test) cfg.panic_synth = cfg.panic_panic = false;
+    }
     if (set_rg) cfg.reserve_gib = (uint64_t)json_object_get_int64(rg);
     if (set_rp) cfg.reserve_percent = (uint64_t)json_object_get_int64(rp);
     if (set_pf) for (unsigned i = 0; i < IO_PF_COUNT; ++i) {
@@ -206,6 +255,9 @@ static void settings(Manager *m, Http *r, const char *action)
         if (cache) strcpy(m->cfg.mesa_cache,cfg.mesa_cache);
         m->cfg.failed_unit_diag = cfg.failed_unit_diag;
         m->cfg.bfs_batch = cfg.bfs_batch;
+        m->cfg.prealloc = cfg.prealloc;
+        m->cfg.panic_mode = cfg.panic_mode; m->cfg.panic_test = cfg.panic_test;
+        m->cfg.panic_synth = cfg.panic_synth; m->cfg.panic_panic = cfg.panic_panic;
         m->cfg.reserve_gib = cfg.reserve_gib; m->cfg.reserve_percent = cfg.reserve_percent;
         volume_reserve_set(cfg.reserve_gib,cfg.reserve_percent);
         m->cfg.profiling = cfg.profiling;
@@ -248,6 +300,7 @@ void api_dispatch(Manager *m, Http *r)
         json_object_object_add(o,"busy",json_object_new_boolean(m->busy));
         json_object_object_add(o,"swap_gib",json_object_new_int64(m->cfg.swap_gib));
         json_object_object_add(o,"stripe_ok",json_object_new_boolean(m->stripe_ok));
+        json_object_object_add(o,"prealloc_ok",json_object_new_boolean(prealloc_enabled(m)));   /* disk.prealloc on, the startup probe passed, core and frontend declare disk_written_v1 */
         json_object_object_add(o,"active",json_object_new_string(m->active));
         json_object_object_add(o,"pid",json_object_new_int(m->compositor));
         static const char *const phases[] = {"idle","collector","linux","frontend","ready"};
