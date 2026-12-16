@@ -5,6 +5,7 @@
 #include "console.h"
 #include "hbldr.h"
 #include "ps5log.h"
+#include "boot_forensics.h"
 #include "user.h"
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -170,6 +171,39 @@ int platform_untitle(const char *title)
     return 0;
 }
 
+static int forensics_read(uint64_t address, void *buffer, size_t size, void *context)
+{
+    (void)context;
+    return kernel_copyout(address,buffer,size);
+}
+
+static void forensics_emit(void *context, const char *line, bool bulk)
+{
+    (void)context;
+    ps5log_ring("manager: %s",line);
+    if (!bulk) log_line(logs,"manager","info",line);
+}
+
+/* Read-only, once per boot: Sony's SCEEVENT log, shutdown cause, FCRAM dump flag, coredump directory. Never fatal. */
+static void run_boot_forensics(void)
+{
+    char boot_id[32];
+    if (platform_boot_id(boot_id)) {
+        ps5log_ring("manager: boot-forensics skipped: no boot id (errno=%d)",errno);
+        return;
+    }
+    BootForensics f = {
+        .log_device = "/dev/ssd0.swapx1",
+        .coredump_dir = "/user/devlog/system/sce_coredumps.0",
+        .state_file = IO_ROOT "/state/sceevent-last",
+        .marker_file = IO_ROOT "/run/forensics-boot",
+        .boot_id = boot_id,
+        .kernel_base = (uint64_t)KERNEL_ADDRESS_TEXT_BASE,
+        .read_kernel = forensics_read,
+        .emit = forensics_emit };
+    boot_forensics_run(&f);
+}
+
 int platform_init(Manager *m, bool first)
 {
     logs = m->ring;
@@ -182,6 +216,7 @@ int platform_init(Manager *m, bool first)
         ps5log("Could not grant the fd census capability; the census is off");
         fd_census_disable();
     }
+    run_boot_forensics();
     if (load_shell_modules()) return -1;
     int user_rc = ps5_shell.sceUserServiceInitialize(NULL);
     ps5log("sceUserServiceInitialize rc=0x%x",user_rc);

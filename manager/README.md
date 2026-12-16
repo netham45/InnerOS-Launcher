@@ -209,3 +209,19 @@ On TCP 9634, manager log records are queued separately from the in-memory
 ring. If the roughly 1 MiB queue fills, new relay records are dropped and the
 next connection reports the loss. If sending stops making progress for 10
 seconds, the manager closes the connection so the PC can reconnect.
+
+## Boot forensics
+
+Once per boot (marker `/data/inneros/run/forensics-boot` holds the boot id) the PS5 manager logs, read-only, to the port 9645 stream:
+
+- Sony's SCEEVENT event log: one 512 KiB `O_RDONLY` read of `/dev/ssd0.swapx1`. Each entry newer than the last reported one is logged as
+  `manager: sceevent t=<sec>.<frac> text=<text>` (the first run logs the newest 64). The last reported timestamp and the number of
+  entries already reported at that second are kept in `/data/inneros/state/sceevent-last` (atomic, fsynced). A summary line gives the
+  entry count and the `KERNEL CRASH` count and newest crash.
+- `manager: shutdown-cause=0x..` (kernel data `0x38dc5f1`) and `manager: fcram-dump-flag=0x..` (`0x38b51cc`), read with `kernel_copyout`
+  at offsets from the kernel image base. The kernel only copies the cause byte from the ICC (4,0) reply and never compares it, so no
+  value names exist.
+- A listing of `/user/devlog/system/sce_coredumps.0/` (name, size, mtime).
+
+Failures to open or read are logged with the errno and startup continues. Parser and the log layout: `src/boot_forensics.h`;
+test: `make test-forensics` (optionally `SCEEVENT_DUMP=<kernel-10.60-data.bin>` to also parse the full dump copy).

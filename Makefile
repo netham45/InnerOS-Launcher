@@ -91,6 +91,14 @@ $(BUILD)/host/fd-census-test: manager/tests/fd_census_host.c manager/src/fd_cens
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) $(HOST_LIBS) -o $@
 
+.PHONY: test-forensics
+test-forensics: $(BUILD)/host/boot-forensics-test
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; $(BUILD)/host/boot-forensics-test "$$tmp" manager/tests/fixtures/sceevent-1060.bin $(SCEEVENT_DUMP)
+
+$(BUILD)/host/boot-forensics-test: manager/tests/boot_forensics_host.c manager/src/boot_forensics.c manager/src/common.c $(HEADERS)
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) $(HOST_LIBS) -o $@
+
 .PHONY: test-b12 ps5-manager ps5-bundle
 test-b12: $(BUILD)/host/bundle-test
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; $(BUILD)/host/bundle-test "$$tmp"
