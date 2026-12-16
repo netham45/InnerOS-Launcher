@@ -227,7 +227,7 @@ static int read_image(struct archive *a, const char *stage, json_object *sets, u
     size_t n;
     la_int64_t off;
     int rc;
-    uint64_t prev = 0, remaining = available(stage);
+    uint64_t prev = 0, remaining = available_above_reserve(stage);
     while ((rc=archive_read_data_block(a,&buf,&n,&off))==ARCHIVE_OK) {
         if (off<0 || (uint64_t)off<prev || (uint64_t)off>size || n>size-(uint64_t)off) { errno=EINVAL; break; }
         if (n > remaining) { errno = ENOSPC; break; }

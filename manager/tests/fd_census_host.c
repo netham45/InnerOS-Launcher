@@ -227,7 +227,7 @@ static void live(void)
     CHECK(fd_nofile_soft() == (limit.rlim_cur == RLIM_INFINITY ? -1 : (long long)limit.rlim_cur));
     /* the report: one summary line, then one line per rank, all from one sample; the tick is rate limited */
     logged_count = 0;
-    fd_census_report(NULL);
+    CHECK(fd_census_report(NULL) == 0);   /* a good sample returns 0; a failed one returns its errno and the tick stops sampling */
     CHECK(logged_count >= 2 && logged_count == 1+after.top_n);
     char want[512];
     fd_census_format_summary(want,sizeof(want),"manager:",&after,fd_nofile_soft());

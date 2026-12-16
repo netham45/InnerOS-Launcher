@@ -67,9 +67,17 @@ $(BUILD)/host/ps5log.o: $(PS5_VENDOR)/ps5log.c $(PS5_VENDOR)/ps5log.h
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(filter-out -Werror,$(CFLAGS)) -c $< -o $@
 
-$(BUILD)/host/log-test: manager/tests/log_host.c manager/src/log.c manager/src/hosterr.c manager/src/fd_census.c manager/src/common.c $(HEADERS) $(PS5_VENDOR)/ps5log.h $(BUILD)/host/ps5log.o
+$(BUILD)/host/log-test: manager/tests/log_host.c manager/src/log.c manager/src/volume.c manager/src/hosterr.c manager/src/fd_census.c manager/src/common.c $(HEADERS) $(PS5_VENDOR)/ps5log.h $(BUILD)/host/ps5log.o
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -I$(PS5_VENDOR) $(filter %.c %.o,$^) $(HOST_LIBS) -o $@
+
+.PHONY: test-reserve
+test-reserve: $(BUILD)/host/reserve-test
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; $(BUILD)/host/reserve-test "$$tmp"
+
+$(BUILD)/host/reserve-test: manager/tests/reserve_host.c $(filter-out manager/src/main.c,$(COMMON)) $(HOST) $(HEADERS) $(ASSETS)
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) -DIO_NO_FALLOCATE $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
 
 $(BUILD)/host/ws-test: manager/tests/ws_host.c $(filter-out manager/src/main.c,$(COMMON)) $(HOST) $(HEADERS) $(ASSETS)
 	mkdir -p $(@D)

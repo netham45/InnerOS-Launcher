@@ -26,6 +26,8 @@ along with this program; see the file COPYING. If not, see
 #include <string.h>
 #include <unistd.h>
 #include <libgen.h>
+#include <stdatomic.h>
+#include <time.h>
 
 #include <sys/mman.h>
 #include <sys/mount.h>
@@ -81,33 +83,126 @@ static const char param_json[] = "{\n"
 
 
 
+/* system_ex is normally read-only. Open it for writing synchronously (never async: a crash would lose the
+ * eboot copy that is rewritten rarely) and put it back read-only when the files are published. */
 static int
-remount_system_ex(void) {
+remount_system_ex(int writable) {
   struct iovec iov[] = {
     IOVEC_ENTRY("from"),      IOVEC_ENTRY("/dev/ssd0.system_ex"),
     IOVEC_ENTRY("fspath"),    IOVEC_ENTRY("/system_ex"),
     IOVEC_ENTRY("fstype"),    IOVEC_ENTRY("exfatfs"),
     IOVEC_ENTRY("large"),     IOVEC_ENTRY("yes"),
     IOVEC_ENTRY("timezone"),  IOVEC_ENTRY("static"),
-    IOVEC_ENTRY("async"),     IOVEC_ENTRY(NULL),
+    IOVEC_ENTRY(writable ? "sync" : "ro"), IOVEC_ENTRY(NULL),
     IOVEC_ENTRY("ignoreacl"), IOVEC_ENTRY(NULL),
   };
 
-  int result=nmount(iov, IOVEC_SIZE(iov), MNT_UPDATE);
-  ps5log("nmount system_ex writable result=%d errno=%d", result, errno);
+  int result=nmount(iov, IOVEC_SIZE(iov), writable ? MNT_UPDATE : (MNT_UPDATE | MNT_RDONLY));
+  int saved=errno;
+  ps5log("nmount system_ex %s result=%d errno=%d", writable ? "writable (sync)" : "read-only", result, result ? saved : 0);
+  errno=saved;
   if(result) return -1;
 
   return 0;
 }
 
-
+static int
+write_all(int fd, const void* data, size_t size) {
+  const uint8_t* p = data;
+  while(size) {
+    ssize_t n = write(fd, p, size);
+    if(n < 0 && errno == EINTR) continue;
+    if(n <= 0) {
+      if(n == 0) errno = EIO;
+      return -1;
+    }
+    p += n;
+    size -= (size_t)n;
+  }
+  return 0;
+}
 
 static int
-fakeapp_create_if_missing(void) {
+sync_dir(const char* dir) {
+  int fd = open(dir, O_RDONLY);
+  if(fd < 0) return -1;
+  int rc = fsync(fd);
+  int saved = errno;
+  close(fd);
+  errno = saved;
+  return rc;
+}
+
+/* Publish path atomically: temp file, fsync, rename, fsync the directory, then read the file back and
+ * compare it with data (size and every byte, which is stronger than a hash of it). */
+static int
+write_durable(const char* path, const void* data, size_t size, mode_t mode) {
+  char tmp[PATH_MAX];
+  char dir[PATH_MAX];
   struct stat info;
+  int fd;
+
+  if(snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp)) {
+    errno = ENAMETOOLONG;
+    return -1;
+  }
+  strncpy(dir, path, sizeof(dir)-1);
+  dir[sizeof(dir)-1] = 0;
+  unlink(tmp);
+  if((fd=open(tmp, O_CREAT|O_EXCL|O_WRONLY, mode)) < 0) {
+    return -1;
+  }
+  if(write_all(fd, data, size) || fsync(fd)) {
+    int saved = errno;
+    close(fd);
+    unlink(tmp);
+    errno = saved;
+    return -1;
+  }
+  if(close(fd)) {
+    int saved = errno;
+    unlink(tmp);
+    errno = saved;
+    return -1;
+  }
+  if(rename(tmp, path)) {
+    int saved = errno;
+    unlink(tmp);
+    errno = saved;
+    return -1;
+  }
+  if(sync_dir(dirname(dir))) {
+    return -1;
+  }
+  if(stat(path, &info) || !S_ISREG(info.st_mode) || (uint64_t)info.st_size != size ||
+     !fs_file_matches(path, data, size)) {
+    ps5log("system_ex write verify failed path=%s", path);
+    errno = EIO;
+    return -1;
+  }
+  return 0;
+}
+
+/* True when the fake app is complete: param.json has the expected bytes and eboot.bin is a regular file the size
+ * of the PS Now eboot it is copied from.  The size is re-checked at every launch; a short copy is rewritten. */
+static int
+fakeapp_current(void) {
+  struct stat source, copy;
+  if(stat(PSNOW_EBOOT, &source) || stat(FAKE_PATH "/eboot.bin", &copy)) {
+    return 0;
+  }
+  if(!S_ISREG(copy.st_mode) || copy.st_size != source.st_size) {
+    return 0;
+  }
+  return fs_file_matches(FAKE_PATH "/sce_sys/param.json", param_json, sizeof(param_json)-1);
+}
+
+static int
+fakeapp_write(void) {
+  struct stat info;
+  struct stat copy;
   uint8_t* buf;
   size_t size;
-  int fd;
 
   if(stat(FAKE_PATH, &info)) {
     if(mkdir(FAKE_PATH, 0755)) {
@@ -122,31 +217,51 @@ fakeapp_create_if_missing(void) {
   }
 
   if(!fs_file_matches(FAKE_PATH "/sce_sys/param.json", param_json, sizeof(param_json)-1)) {
-    if((fd=open(FAKE_PATH "/sce_sys/param.json", O_CREAT|O_WRONLY|O_TRUNC, 0644)) < 0) {
+    if(write_durable(FAKE_PATH "/sce_sys/param.json", param_json, sizeof(param_json)-1, 0644)) {
       return -1;
     }
-    if(write(fd, param_json, sizeof(param_json)-1) != sizeof(param_json)-1) {
-      close(fd);
-      return -1;
-    }
-    close(fd);
   }
 
-  if(stat(FAKE_PATH "/eboot.bin", &info)) {
-    if(!(buf=fs_readfile(PSNOW_EBOOT, &size))) {
-      return -1;
-    }
-    if((fd=open(FAKE_PATH "/eboot.bin", O_CREAT|O_WRONLY, 0755)) < 0) {
+  if(!(buf=fs_readfile(PSNOW_EBOOT, &size))) {
+    return -1;
+  }
+  if(stat(FAKE_PATH "/eboot.bin", &copy) || !S_ISREG(copy.st_mode) || (uint64_t)copy.st_size != size ||
+     !fs_file_matches(FAKE_PATH "/eboot.bin", buf, size)) {
+    if(write_durable(FAKE_PATH "/eboot.bin", buf, size, 0755)) {
+      int saved = errno;
       free(buf);
+      errno = saved;
       return -1;
     }
-    if(write(fd, buf, size) != size) {
-      free(buf);
-      close(fd);
-      return -1;
-    }
-    free(buf);
-    close(fd);
+  }
+  free(buf);
+  return 0;
+}
+
+/* Make sure the fake app is current, opening system_ex only when it is not. */
+static int
+fakeapp_ensure(void) {
+  if(fakeapp_current()) {
+    return 0;
+  }
+  if(remount_system_ex(1)) {
+    perror("remount_system_ex");
+    return -1;
+  }
+  int rc = fakeapp_write();
+  int saved = errno;
+  if(remount_system_ex(0)) {
+    perror("remount_system_ex read-only");
+  }
+  errno = saved;
+  if(rc) {
+    perror("fakeapp_write");
+    return -1;
+  }
+  if(!fakeapp_current()) {
+    ps5log("BigApp files differ from the expected param.json/eboot.bin after publishing");
+    errno = EIO;
+    return -1;
   }
   return 0;
 }
@@ -213,10 +328,95 @@ find_pid(const char* name) {
 }
 
 
+#define BIGAPP_TITLE "INOS00002"
+#define BIGAPP_LAUNCH_MS 15000
+#define BIGAPP_BREAKPOINT_MS 15000
+
+/* Shared by bigapp_launch and the thread that calls sceSystemServiceLaunchApp.  That call can return after
+ * bigapp_launch has given up (it only waits 15 s); an app it then starts is an untouched copy of the PS Now eboot
+ * and must never be mistaken for the compositor, so whoever finishes second kills it. */
 struct BigAppLaunch {
   char** argv;
   uint32_t user_id;
+  pthread_mutex_t lock;
+  int refs;
+  int finished;  /* the LaunchApp call has returned */
+  int abandoned; /* bigapp_launch no longer wants the app */
 };
+
+/* A launch thread that has not returned yet; a new launch would race its late app. */
+static atomic_int bigapp_pending;
+
+static void
+bigapp_release(struct BigAppLaunch* launch) {
+  pthread_mutex_lock(&launch->lock);
+  int last = --launch->refs == 0;
+  pthread_mutex_unlock(&launch->lock);
+  if(last) {
+    pthread_mutex_destroy(&launch->lock);
+    free(launch);
+  }
+}
+
+/* SIGKILL every process whose title id is the BigApp's.  Returns how many were signalled. */
+static int
+kill_bigapp_title(void) {
+  int mib[4] = {1, 14, 8, 0};
+  pid_t mypid = getpid();
+  size_t buf_size;
+  uint8_t *buf;
+  int killed = 0;
+
+  if(sysctl(mib, 4, 0, &buf_size, 0, 0)) {
+    return 0;
+  }
+  buf_size += buf_size / 8;
+  if(!(buf=malloc(buf_size))) {
+    return 0;
+  }
+  if(sysctl(mib, 4, buf, &buf_size, 0, 0)) {
+    free(buf);
+    return 0;
+  }
+  for(uint8_t *ptr=buf; ptr<(buf+buf_size);) {
+    if((size_t)(buf + buf_size - ptr) < sizeof(int)) break;
+    int ki_structsize = *(int*)ptr;
+    if(ki_structsize < 480 || (size_t)ki_structsize > (size_t)(buf + buf_size - ptr)) break;
+    pid_t ki_pid = *(pid_t*)&ptr[72];
+    ptr += ki_structsize;
+    struct AppInfo info = {0};
+    if(ki_pid > 1 && ki_pid != mypid && !sceKernelGetAppInfo(ki_pid, &info) &&
+       !strncmp(info.title_id, BIGAPP_TITLE, sizeof(info.title_id))) {
+      ps5log("Killing unadopted BigApp process pid=%d", ki_pid);
+      kill(ki_pid, SIGKILL);
+      killed++;
+    }
+  }
+  free(buf);
+  return killed;
+}
+
+static void
+bigapp_kill_late(void) {
+  /* The app can appear a moment after LaunchApp returns: sweep twice. */
+  int killed = kill_bigapp_title();
+  usleep(300000);
+  killed += kill_bigapp_title();
+  ps5log("Unadopted BigApp launch cleanup killed=%d", killed);
+}
+
+/* bigapp_launch no longer wants the app: kill it now if it exists, else the launch thread will. */
+static void
+bigapp_abandon(struct BigAppLaunch* launch) {
+  pthread_mutex_lock(&launch->lock);
+  launch->abandoned = 1;
+  int finished = launch->finished;
+  pthread_mutex_unlock(&launch->lock);
+  if(finished) {
+    bigapp_kill_late();
+  }
+  bigapp_release(launch);
+}
 
 /**
  *
@@ -226,15 +426,40 @@ bigapp_launch_thread(void* arg) {
   struct BigAppLaunch* launch = arg;
   char** argv = launch->argv;
   Ps5LaunchContext ctx = {.user_id=launch->user_id};
-  free(launch);
 
-  int rc = ps5_shell.sceSystemServiceLaunchApp("INOS00002", argv, &ctx);
-  ps5log("sceSystemServiceLaunchApp title=INOS00002 user=%u rc=0x%x",
+  int rc = ps5_shell.sceSystemServiceLaunchApp(BIGAPP_TITLE, argv, &ctx);
+  ps5log("sceSystemServiceLaunchApp title=" BIGAPP_TITLE " user=%u rc=0x%x",
          ctx.user_id, rc);
 
+  pthread_mutex_lock(&launch->lock);
+  launch->finished = 1;
+  int abandoned = launch->abandoned;
+  pthread_mutex_unlock(&launch->lock);
+  if(abandoned) {
+    ps5log("BigApp launch returned after bigapp_launch gave up; killing it");
+    bigapp_kill_late();
+  }
+  bigapp_release(launch);
+  atomic_fetch_sub(&bigapp_pending, 1);
   return 0;
 }
 
+/* 1: pid belongs to the BigApp title; 0: it belongs to another title; -1: title id not available (yet). */
+static int
+bigapp_title_matches(pid_t pid) {
+  struct AppInfo info = {0};
+  if(sceKernelGetAppInfo(pid, &info) || !info.title_id[0]) {
+    return -1;
+  }
+  return !strncmp(info.title_id, BIGAPP_TITLE, sizeof(info.title_id));
+}
+
+static uint64_t
+now_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
 
 /**
  *
@@ -247,6 +472,11 @@ bigapp_launch(char** argv, uint32_t user_id) {
   pthread_t trd;
   int kq = -1;
 
+  if(atomic_load(&bigapp_pending)) {
+    ps5log("Refusing launch: an earlier BigApp launch call has not returned");
+    errno = EBUSY;
+    return -1;
+  }
   if((parent=find_pid("SceSysCore.elf")) < 0) {
     perror("findpid");
     return -1;
@@ -271,9 +501,13 @@ bigapp_launch(char** argv, uint32_t user_id) {
     close(kq);
     return -1;
   }
-  *launch = (struct BigAppLaunch){.argv=argv, .user_id=user_id};
+  *launch = (struct BigAppLaunch){.argv=argv, .user_id=user_id, .refs=2};
+  pthread_mutex_init(&launch->lock, 0);
+  atomic_fetch_add(&bigapp_pending, 1);
   int rc = pthread_create(&trd, 0, &bigapp_launch_thread, launch);
   if(rc) {
+    atomic_fetch_sub(&bigapp_pending, 1);
+    pthread_mutex_destroy(&launch->lock);
     free(launch);
     ps5log("pthread_create rc=%d", rc);
     close(kq);
@@ -281,54 +515,90 @@ bigapp_launch(char** argv, uint32_t user_id) {
   }
   pthread_detach(trd);
 
-  struct timespec timeout = {.tv_sec = 15};
-  if(kevent(kq, 0, 0, &evt, 1, &timeout) != 1) {
-    perror("kevent waiting for BigApp child");
-    close(kq);
-    return -1;
+  /* SceSysCore forks for other reasons too (and NOTE_TRACK reports its descendants): keep waiting until the
+   * child of the expected title appears or the 15 s are over. */
+  const uint64_t deadline = now_ms() + BIGAPP_LAUNCH_MS;
+  for(;;) {
+    uint64_t now = now_ms();
+    if(now >= deadline) {
+      ps5log("BigApp child did not appear within %d ms; abandoning the launch", BIGAPP_LAUNCH_MS);
+      errno = ETIMEDOUT;
+      goto abandon;
+    }
+    uint64_t left = deadline - now;
+    struct timespec timeout = {.tv_sec = (time_t)(left / 1000), .tv_nsec = (long)(left % 1000) * 1000000};
+    int n = kevent(kq, 0, 0, &evt, 1, &timeout);
+    if(n < 0 && errno == EINTR) continue;
+    if(n < 0) {
+      perror("kevent waiting for BigApp child");
+      goto abandon;
+    }
+    if(n == 0) continue; /* the deadline check above reports the timeout */
+    if(!(evt.fflags & NOTE_CHILD)) continue;
+    if(evt.ident <= 0 || (pid_t)evt.ident == parent || evt.data != parent) {
+      ps5log("Ignoring BigApp event ident=%llu parent=%lld flags=0x%x",
+             (unsigned long long)evt.ident, (long long)evt.data, evt.fflags);
+      continue;
+    }
+    child = (pid_t)evt.ident;
+    int match = bigapp_title_matches(child);
+    if(match == 0) {
+      ps5log("Ignoring SceSysCore child=%d: it is not title " BIGAPP_TITLE, child);
+      continue;
+    }
+    if(match < 0) {
+      /* Attaching cannot wait: the child must be stopped before it execs. The title is checked again at exec. */
+      ps5log("BigApp child=%d title id not available before exec", child);
+    }
+    break;
   }
 
   close(kq);
-
-  if(!(evt.fflags & NOTE_CHILD)) {
-    return -1;
-  }
-
-  child = evt.ident;
-  if(child <= 0 || child == parent || evt.data != parent) {
-    ps5log("Refusing unexpected BigApp event ident=%llu parent=%lld flags=0x%x",
-           (unsigned long long)evt.ident, (long long)evt.data, evt.fflags);
-    errno = EINVAL;
-    return -1;
-  }
+  kq = -1;
   ps5log("BigApp child=%d parent=%d; attaching before exec", child, parent);
 
   if(pt_attach(child)) {
     perror("pt_attach");
-    return -1;
+    goto abandon;
   }
 
   ps5log("BigApp child=%d attached; following exec", child);
   if(pt_follow_exec(child) < 0) {
     perror("pt_follow_exec");
     pt_detach(child, SIGKILL);
-    return -1;
+    goto abandon;
   }
 
   if(pt_continue(child, SIGCONT) < 0) {
     perror("pt_continue");
     pt_detach(child, SIGKILL);
-    return -1;
+    goto abandon;
   }
 
   if(pt_await_exec(child)) {
     perror("pt_await_exec");
     pt_detach(child, SIGKILL);
-    return -1;
+    goto abandon;
   }
   ps5log("BigApp child=%d stopped at exec", child);
 
+  if(bigapp_title_matches(child) == 0) {
+    /* Not ours: let it run. */
+    ps5log("BigApp child=%d is not title " BIGAPP_TITLE "; releasing it", child);
+    pt_detach(child, 0);
+    errno = ECHILD;
+    goto abandon;
+  }
+
+  bigapp_release(launch); /* adopted: the thread owns the last reference */
   return child;
+
+abandon:;
+  int saved = errno;
+  if(kq >= 0) close(kq);
+  bigapp_abandon(launch);
+  errno = saved;
+  return -1;
 }
 
 
@@ -412,9 +682,28 @@ bigapp_replace(pid_t pid, uint8_t* elf, const char* progname, int stdio,
     perror("pt_continue");
     return -1;
   }
-  if(waitpid(pid, 0, 0) == -1) {
-    perror("waitpid");
-    return -1;
+  /* The child may never reach the breakpoint (it crashes, or SIGSTOPs elsewhere): do not wait forever. */
+  {
+    uint64_t until = now_ms() + BIGAPP_BREAKPOINT_MS;
+    int status = 0;
+    pid_t got;
+    while((got=waitpid(pid, &status, WNOHANG)) == 0) {
+      if(now_ms() >= until) {
+        ps5log("BigApp child=%d did not reach its entry breakpoint in %d ms", pid, BIGAPP_BREAKPOINT_MS);
+        errno = ETIMEDOUT;
+        return -1;
+      }
+      usleep(10000);
+    }
+    if(got == -1) {
+      perror("waitpid");
+      return -1;
+    }
+    if(!WIFSTOPPED(status)) {
+      ps5log("BigApp child=%d ended before its entry breakpoint (status=0x%x)", pid, status);
+      errno = ECHILD;
+      return -1;
+    }
   }
   if(pt_copyin(pid, &orginstr, brkpoint, sizeof(orginstr))) {
     perror("pt_copyin");
@@ -464,15 +753,8 @@ hbldr_launch(const char*cwd, const char* path, int stdio, char** argv,
     return -1;
   }
 
-  if(fakeapp_create_if_missing()) {
-    if(remount_system_ex()) {
-      perror("remount_system_ex");
-      return -1;
-    }
-    if(fakeapp_create_if_missing()) {
-      perror("fakeapp_create_if_missing");
-      return -1;
-    }
+  if(fakeapp_ensure()) {
+    return -1;
   }
 
 
@@ -504,7 +786,7 @@ hbldr_launch(const char*cwd, const char* path, int stdio, char** argv,
 int hbldr_remove(void) {
   struct stat st;
   if(stat(FAKE_PATH, &st)) return errno == ENOENT ? 0 : -1;
-  if(remount_system_ex()) {
+  if(remount_system_ex(1)) {
     perror("remove BigApp remount writable");
     return -1;
   }
@@ -518,5 +800,6 @@ int hbldr_remove(void) {
   if(rmdir(FAKE_PATH "/sce_sys") && errno != ENOENT) { perror("remove BigApp sce_sys"); rc = -1; }
   if(rmdir(FAKE_PATH) && errno != ENOENT) { perror("remove BigApp root"); rc = -1; }
   ps5log("remove BigApp directory rc=%d errno=%d", rc, errno);
+  if(remount_system_ex(0)) rc = -1;
   return rc;
 }

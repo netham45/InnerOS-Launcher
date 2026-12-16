@@ -131,15 +131,38 @@ done:;
     return rc;
 }
 
+/* posix_fallocate is syscall 530, nosys on PS5 10.60: it raises SIGSYS and kills the process.  Only the Linux host build may call it;
+ * everywhere else the probe zero-fills, exactly as the manager's reserve_image does on the console. */
+static int reserve_fill(int fd, int64_t len)
+{
+#ifdef __linux__
+    return posix_fallocate(fd,0,len);
+#else
+    static unsigned char zeros[256*1024];
+    for (int64_t done=0; done<len;) {
+        size_t n=len-done>(int64_t)sizeof(zeros) ? sizeof(zeros) : (size_t)(len-done);
+        ssize_t w=write(fd,zeros,n);
+        if (w<0 && errno==EINTR) continue;
+        if (w<=0) return w<0 ? errno : EIO;
+        done+=w;
+    }
+    return fsync(fd) ? errno : 0;
+#endif
+}
+
 static int reserve_test(void)
 {
     int fd=open(reserved,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
     if (fd<0) return -1;
     reserved_created=1;
-    int rc=posix_fallocate(fd,0,GIB);
+    int rc=reserve_fill(fd,GIB);
     struct stat st;
     int stat_rc=fstat(fd,&st);
+#ifdef __linux__
     ps5log("posix_fallocate size=%" PRId64 " result=%d st_blocks=%" PRIdMAX,GIB,rc,stat_rc ? -1 : (intmax_t)st.st_blocks);
+#else
+    ps5log("zero_fill size=%" PRId64 " result=%d st_blocks=%" PRIdMAX,GIB,rc,stat_rc ? -1 : (intmax_t)st.st_blocks);
+#endif
     close(fd);
     if (!unlink(reserved)) reserved_created=0;
     if (rc) errno=rc;

@@ -100,6 +100,8 @@ int root_create(const char *dir, uint64_t gib, bool striped)
 {
     char path[PATH_MAX];
     if (path_make(path,dir,striped ? IO_ROOT_STRIPES : IO_ROOT_IMAGE)) return -1;
+    /* The image is sparse, but guest writes fill it without the manager seeing them. */
+    if (gib > INT64_MAX / IO_GIB || volume_reserve_check(dir,gib*IO_GIB)) { if (gib > INT64_MAX / IO_GIB) errno = EFBIG; return -1; }
     return striped ? make_root(path,gib*IO_GIB) : image_allocate(path,gib*IO_GIB,NULL);
 }
 
@@ -153,6 +155,8 @@ int root_grow(const char *dir, json_object *cfg, uint64_t add_gib, const char *y
     char root[PATH_MAX], stage[PATH_MAX], target[PATH_MAX];
     if (path_make(root,dir,IO_ROOT_STRIPES) || directory(root) ||
         path_make(stage,root,"set-%zu.new",next) || path_make(target,root,"set-%zu",next)) return -1;
+    *step = "check free space for the new stripe set";
+    if (add_gib > INT64_MAX / IO_GIB || volume_reserve_check(dir,add_gib*IO_GIB)) return -1;
     json_object_array_add(sets,stripe_layout(add_gib*IO_GIB,IO_ROOT_STRIPE_BYTES));
     *step = "fit striped root disk in the session recipe";
     if (root_check_fit(dir,sets)) return -1;
@@ -450,7 +454,7 @@ int root_convert(const char *dir, json_object *cfg, const char *yaml, const char
     *step = "check free space for conversion";
     struct stat st;
     if (fstat(source->legacy,&st)) goto done;
-    if ((uint64_t)st.st_blocks*512 > available(dir)) { errno = ENOSPC; goto done; }
+    if (volume_reserve_check(dir,(uint64_t)st.st_blocks*512)) goto done;
     *step = "stage striped root disk";
     if (make_root(stage,bytes)) goto done;
     dest = open_root(stage,sets,bytes,true);

@@ -138,6 +138,8 @@ int main(int argc, char **argv)
     startup_note("Compositor library search",IO_ROOT "/native/lib");
 #endif
     signal(SIGPIPE,SIG_IGN);
+    /* SDK syscall stubs that are nosys on PS5 10.60 raise SIGSYS; ignore it so they return ENOSYS instead of killing the manager. */
+    signal(SIGSYS,SIG_IGN);
     char startup_path[PATH_MAX];
     if (path_make(startup_path,root,"run") || mkdirs(startup_path,0700))
         return startup_failed("Startup directory",NULL);
@@ -156,6 +158,7 @@ int main(int argc, char **argv)
         m.cfg = (Settings){.bind = "127.0.0.1",.port = IO_PORT,.max_mib = 16,
             .mesa_cache = IO_MESA_CACHE_DEFAULT,
             .failed_unit_diag = false,
+            .reserve_gib = IO_RESERVE_GIB_DEFAULT,.reserve_percent = IO_RESERVE_PERCENT_DEFAULT,
             .profiling = IO_PF_ALL,
             .pf_targets = IO_PF_TARGETS_DEFAULT,
             .dns_count = 3,.dns = {"1.1.1.1","8.8.8.8","9.9.9.9"}};
@@ -168,6 +171,7 @@ int main(int argc, char **argv)
     }
     startup_note("Loading settings",NULL);
     if (settings_load(settings,&m.cfg,error)) return startup_failed("Load settings",error);
+    volume_reserve_set(m.cfg.reserve_gib,m.cfg.reserve_percent);
     char features_path[PATH_MAX];
     if (path_make(features_path,root,IO_FEATURES)) return startup_failed("Component features path",NULL);
     json_object *features = json_file(features_path);

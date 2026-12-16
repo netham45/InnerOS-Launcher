@@ -592,6 +592,7 @@ static void *serve_log(void *context)
         pthread_mutex_unlock(&m->lock);
 
         if (poll(sockets,count,100) < 0) continue;
+        volume_watch_tick(m);
         fd_census_tick(m->ring);   /* the relay thread runs for the manager's whole life: its 100 ms poll is the 15 s clock of the fd census lines */
         pthread_mutex_lock(&m->lock);
         if (m->exiting || lan != false) {

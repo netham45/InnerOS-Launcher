@@ -66,8 +66,11 @@ size_t fd_census_format_failure(char *out, size_t cap, const char *prefix, int s
 int fd_census_sample(FdCensus *out, size_t *required);
 /* RLIMIT_NOFILE soft limit: -1 unlimited, -2 unavailable. */
 long long fd_nofile_soft(void);
-/* Samples and logs the lines above to the ring (source "manager", level "info"); silent on ENOSYS. */
-void fd_census_report(Ring *ring);
+/* Samples and logs the lines above to the ring (source "manager", level "info"); silent on ENOSYS.  Returns 0, or the errno
+ * of a failed sample (its failure line is logged). */
+int fd_census_report(Ring *ring);
+/* Stop fd_census_tick for good (the platform could not grant what the sampler needs). */
+void fd_census_disable(void);
 /* fd_census_report at most once per FD_CENSUS_PERIOD_MS (the first call reports at once).  One caller thread: it keeps its schedule in a static. */
 void fd_census_tick(Ring *ring);
 #endif

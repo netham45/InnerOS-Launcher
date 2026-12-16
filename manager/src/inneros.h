@@ -16,6 +16,8 @@
 #define IO_TOKEN 8
 #define IO_SESSION 32
 #define IO_GIB (UINT64_C(1) << 30)
+#define IO_RESERVE_GIB_DEFAULT 32
+#define IO_RESERVE_PERCENT_DEFAULT 5
 #define IO_MAX_SWAP_GIB (INT64_MAX / IO_GIB)
 #define IO_SWAP_IMAGE "swap.img"
 #define IO_SWAP_DIR "swap"
@@ -48,7 +50,7 @@ typedef struct {
     char mesa_cache[IO_MESA_CACHE_MAX+1];
     unsigned port, max_mib;
     unsigned dns_count;
-    uint64_t swap_gib;
+    uint64_t swap_gib, reserve_gib, reserve_percent;
     bool wait_for_pc_collector, autoload_offered, all_cpus, failed_unit_diag;
     unsigned profiling;
     char pf_targets[IO_PF_TARGETS_MAX+1];
@@ -85,6 +87,16 @@ typedef struct Manager {
     uint64_t storage_done, storage_total;
     pid_t compositor;
 } Manager;
+
+/* Free-space reserve on the volume that holds manager storage: max(gib GiB, percent of the volume). */
+void volume_reserve_set(uint64_t gib, uint64_t percent);
+uint64_t volume_reserve_bytes(uint64_t total);
+bool volume_stats(const char *path, uint64_t *avail, uint64_t *total);
+uint64_t available_above_reserve(const char *path);
+/* 0 if need bytes can be written under path and still leave the reserve free; else -1 with errno ENOSPC. */
+/* Logs "manager: volume free=... total=..." at most every 60 s while a session runs; call from a periodic thread. */
+void volume_watch_tick(Manager *m);
+int volume_reserve_check(const char *path, uint64_t need);
 
 int path_make(char *out, const char *root, const char *fmt, ...) __attribute__((format(printf,3,4)));
 int mkdirs(const char *path, mode_t mode);

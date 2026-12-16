@@ -62,13 +62,6 @@ static int unlink_install_file(int dir, const char *name)
 #endif
 }
 
-uint64_t available(const char *path)
-{
-    struct statvfs s;
-    if (statvfs(path,&s)) return 0;
-    return (uint64_t)s.f_bavail * s.f_frsize;
-}
-
 static void storage_progress(Manager *m, const char *step, uint64_t done, uint64_t total)
 {
     pthread_mutex_lock(&m->lock);
@@ -81,7 +74,12 @@ static int reserve_image(int fd, uint64_t len, Manager *m, uint64_t prior, uint6
     static unsigned char zeros[256 * 1024];
     const uint64_t interval = UINT64_C(64) * 1024 * 1024;
     uint64_t done = 0;
+#if defined(INNEROS_PS5) || defined(IO_NO_FALLOCATE)
+    /* posix_fallocate is syscall 530, nosys on PS5 10.60: it raises SIGSYS. Never call it there. */
+    bool zero_fill = true;
+#else
     bool zero_fill = false;
+#endif
     while (done < len) {
         uint64_t end = len-done > interval ? done+interval : len;
         if (!zero_fill) {
@@ -113,7 +111,7 @@ static int allocate_image(const char *path, uint64_t len, Manager *reserve, uint
         char *slash = strrchr(parent,'/');
         if (!slash) { errno = EINVAL; return -1; }
         *slash = 0;
-        if (len > available(parent)) { errno = ENOSPC; return -1; }
+        if (volume_reserve_check(parent,len)) return -1;
     }
     int fd = open(path,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,0600);
     if (fd < 0) return -1;
@@ -495,7 +493,7 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
         if (striped) {
             if (mkdir(p.stage,0700)) goto fail;
             staged = true;
-            if (bytes > available(p.stage)) { errno = ENOSPC; goto fail; }
+            if (volume_reserve_check(p.stage,bytes)) goto fail;
             char image[PATH_MAX];
             uint64_t prior = 0;
             for (size_t i = 0; i < g.count; ++i) {
@@ -667,7 +665,7 @@ static int grow_image(Manager *m, const char *dir, uint64_t old_disk, uint64_t d
     int fd = -1;
     bool resized = false;
     const char *step = "check root disk capacity";
-    if (extent > available(dir)) { errno = ENOSPC; goto fail; }
+    if (volume_reserve_check(dir,extent)) goto fail;
     step = "open root image";
     fd = open(root,O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) goto fail;
@@ -710,7 +708,7 @@ static int edit(Manager *m, const char *id, json_object *cfg, json_object *form,
 static uint64_t grow_limit(json_object *storage)
 {
     uint64_t remaining = INT64_MAX / IO_GIB - json_object_get_int64(field(storage,"disk_gib"));
-    uint64_t free_gib = available(string_field(storage,"dir")) / IO_GIB;
+    uint64_t free_gib = available_above_reserve(string_field(storage,"dir")) / IO_GIB;
     return free_gib < remaining ? free_gib : remaining;
 }
 
@@ -723,7 +721,7 @@ static int grow(Manager *m, json_object *cfg, json_object *form, const char *yam
     }
     uint64_t limit = grow_limit(storage);
     if ((uint64_t)add_gib > limit) {
-        snprintf(error,IO_ERROR,"Not enough free space to grow the disk (maximum %" PRIu64 " GiB)",limit); return -1;
+        snprintf(error,IO_ERROR,"Not enough free space to grow the disk while keeping the free-space reserve (maximum %" PRIu64 " GiB)",limit); return -1;
     }
     uint64_t old_disk = json_object_get_int64(field(storage,"disk_gib")), disk = old_disk+add_gib;
     json_object_object_add(storage,"disk_gib",json_object_new_int64(disk));

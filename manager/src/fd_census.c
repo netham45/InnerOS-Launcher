@@ -245,17 +245,17 @@ int fd_census_sample(FdCensus *out, size_t *required)
 }
 #endif
 
-void fd_census_report(Ring *ring)
+int fd_census_report(Ring *ring)
 {
     char line[512];
     FdCensus census;
     size_t required;
     int error = fd_census_sample(&census,&required);
-    if (error == ENOSYS) return;
+    if (error == ENOSYS) return 0;
     if (error) {
         fd_census_format_failure(line,sizeof(line),"manager:",error,required);
         log_line(ring,"manager","info",line);
-        return;
+        return error;
     }
     fd_census_format_summary(line,sizeof(line),"manager:",&census,fd_nofile_soft());
     log_line(ring,"manager","info",line);
@@ -263,13 +263,22 @@ void fd_census_report(Ring *ring)
         fd_census_format_top(line,sizeof(line),"manager:",&census,rank);
         log_line(ring,"manager","info",line);
     }
+    return 0;
 }
+
+static bool census_off;
+
+void fd_census_disable(void) { census_off = true; }
 
 void fd_census_tick(Ring *ring)
 {
     static uint64_t next;
     const uint64_t now = mono_ms();
-    if (now < next) return;
+    if (census_off || now < next) return;
     next = now+FD_CENSUS_PERIOD_MS;
-    fd_census_report(ring);
+    /* A failed sample (on PS5: the kernel's capability gate, ENOENT) would fail every 15 s: log it once and stop. */
+    if (fd_census_report(ring)) {
+        census_off = true;
+        log_line(ring,"manager","info","manager: own-fds census stopped after the failure above");
+    }
 }

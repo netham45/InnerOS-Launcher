@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "session.h"
 #include "digest.h"
+#include "fd_census.h"
 #include "console.h"
 #include "hbldr.h"
 #include "ps5log.h"
@@ -173,7 +174,15 @@ int platform_init(Manager *m, bool first)
 {
     logs = m->ring;
     int rc = kernel_set_ucred_authid(-1,UINT64_C(0x4801000000000013));
-    if (rc || load_shell_modules()) return -1;
+    if (rc) return -1;
+    /* The kern.proc.filedesc handler (raw 0x74b940 in kernel_1060.bin) first calls 0x627cb0, which returns bit 62 of
+     * ucred+0x60 (sceCaps[0]) and fails with ENOENT when it is clear; set just that bit so the fd census can run. */
+    uint8_t caps[16];
+    if (kernel_get_ucred_caps(getpid(),caps) || (caps[7] |= 0x40, kernel_set_ucred_caps(getpid(),caps))) {
+        ps5log("Could not grant the fd census capability; the census is off");
+        fd_census_disable();
+    }
+    if (load_shell_modules()) return -1;
     int user_rc = ps5_shell.sceUserServiceInitialize(NULL);
     ps5log("sceUserServiceInitialize rc=0x%x",user_rc);
     if (ps5_autoload_refresh()<0) ps5log("Could not refresh Payload Manager autoload: %s",strerror(errno));
@@ -347,7 +356,11 @@ pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
     }
     if (dashboard) {
         char detail[IO_ERROR];
-        if (leave_dashboard_page((uint32_t)user,detail)) log_line(logs,"manager","error",detail);
+        if (leave_dashboard_page((uint32_t)user,detail)) {
+            log_line(logs,"manager","error",detail);
+            snprintf(error,IO_ERROR,"%s",detail);
+            return -1;
+        }
     }
     char config[PATH_MAX+32], runtime[PATH_MAX+32];
     char cache[sizeof("PS5WL_MESA_CACHE_NAME=")+IO_MESA_CACHE_MAX];

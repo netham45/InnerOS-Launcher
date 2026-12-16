@@ -27,7 +27,6 @@ int stripe_validate(const char *dir, const char *prefix, const StripeGeometry *g
 json_object *stripe_layout(uint64_t bytes, uint64_t stripe);
 int stripe_read_layout(json_object *layout, uint64_t *bytes, uint64_t *stripe);
 int stripe_remove(const char *dir);
-uint64_t available(const char *path);
 int remove_images(const char *path);
 int commit_install(Manager *m, const char *id, const char *stage, json_object *cfg, json_object *state);
 json_object *install_profiles(Manager *m);

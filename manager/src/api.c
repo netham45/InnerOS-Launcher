@@ -127,6 +127,14 @@ static void settings(Manager *m, Http *r, const char *action)
         api_error(r,400,"Failed-unit diagnostic setting must be a boolean");
         json_object_put(o); return;
     }
+    json_object *rg, *rp;
+    bool set_rg = json_object_object_get_ex(o,"reserve_gib",&rg), set_rp = json_object_object_get_ex(o,"reserve_percent",&rp);
+    if ((set_rg && (!json_object_is_type(rg,json_type_int) || json_object_get_int64(rg) < 0 ||
+            (uint64_t)json_object_get_int64(rg) > IO_MAX_SWAP_GIB)) ||
+        (set_rp && (!json_object_is_type(rp,json_type_int) || json_object_get_int64(rp) < 0 || json_object_get_int64(rp) > 100))) {
+        api_error(r,400,"Free-space reserve must be 0-100 percent and a non-negative whole number of GiB");
+        json_object_put(o); return;
+    }
     json_object *pf;
     bool set_pf = json_object_object_get_ex(o,"profiling",&pf);
     if (set_pf && !json_object_is_type(pf,json_type_object)) {
@@ -165,6 +173,8 @@ static void settings(Manager *m, Http *r, const char *action)
     if (set_cpus) cfg.all_cpus = all_cpus;
     if (cache) strcpy(cfg.mesa_cache,cache);
     if (set_diag) cfg.failed_unit_diag = json_object_get_boolean(diag);
+    if (set_rg) cfg.reserve_gib = (uint64_t)json_object_get_int64(rg);
+    if (set_rp) cfg.reserve_percent = (uint64_t)json_object_get_int64(rp);
     if (set_pf) for (unsigned i = 0; i < IO_PF_COUNT; ++i) {
         json_object *v;
         if (json_object_object_get_ex(pf,io_pf_names[i],&v)) {
@@ -183,6 +193,8 @@ static void settings(Manager *m, Http *r, const char *action)
         m->cfg.all_cpus = cfg.all_cpus;
         if (cache) strcpy(m->cfg.mesa_cache,cfg.mesa_cache);
         m->cfg.failed_unit_diag = cfg.failed_unit_diag;
+        m->cfg.reserve_gib = cfg.reserve_gib; m->cfg.reserve_percent = cfg.reserve_percent;
+        volume_reserve_set(cfg.reserve_gib,cfg.reserve_percent);
         m->cfg.profiling = cfg.profiling;
         strcpy(m->cfg.pf_targets,cfg.pf_targets);
     }

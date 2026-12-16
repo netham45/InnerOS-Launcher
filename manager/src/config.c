@@ -412,6 +412,7 @@ json_object *settings_json(const Settings *c)
     ADD(o,"autoload_offered",boolean,c->autoload_offered);
     ADD(o,"failed_unit_diag",boolean,c->failed_unit_diag);
     ADD(o,"swap_gib",int64,c->swap_gib);
+    ADD(o,"reserve_gib",int64,(int64_t)c->reserve_gib); ADD(o,"reserve_percent",int64,(int64_t)c->reserve_percent);
     ADD(o,"cpus",string,c->all_cpus ? "all" : "game");
     ADD(o,"mesa_cache",string,c->mesa_cache);
 #undef ADD
@@ -436,7 +437,7 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
                 *d = field(o,"dns"), *a = field(d,"servers");
     const char *bind = string_field(h,"bind"), *sock = string_field(p,"dir");
     char problem[IO_ERROR];
-    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib cpus mesa_cache failed_unit_diag venus_linear profiling",problem,"manager") ||
+    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib reserve_gib reserve_percent cpus mesa_cache failed_unit_diag venus_linear profiling",problem,"manager") ||
         !allowed(h,"bind port",problem,"http") || !allowed(s,"wait_for_pc_collector wait wait_s",problem,"streamer") ||
         !allowed(l,"ring_lines max_mib",problem,"logs") || !allowed(p,"dir",problem,"sockets") ||
         !allowed(d,"servers",problem,"dns")) goto bad;
@@ -484,6 +485,10 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     json_object *legacy;
     CHECK("swap_gib",!json_object_object_get_ex(o,"swap_gib",&legacy) || range(o,"swap_gib",0,IO_MAX_SWAP_GIB));
     c->swap_gib = json_object_get_int64(field(o,"swap_gib"));
+    CHECK("reserve_gib",!json_object_object_get_ex(o,"reserve_gib",&legacy) || range(o,"reserve_gib",0,IO_MAX_SWAP_GIB));
+    c->reserve_gib = json_object_object_get_ex(o,"reserve_gib",&legacy) ? (uint64_t)json_object_get_int64(legacy) : IO_RESERVE_GIB_DEFAULT;
+    CHECK("reserve_percent",!json_object_object_get_ex(o,"reserve_percent",&legacy) || range(o,"reserve_percent",0,100));
+    c->reserve_percent = json_object_object_get_ex(o,"reserve_percent",&legacy) ? (uint64_t)json_object_get_int64(legacy) : IO_RESERVE_PERCENT_DEFAULT;
     bool has_cpus = json_object_object_get_ex(o,"cpus",&legacy);
     const char *cpus = string_field(o,"cpus");
     bool all_cpus = cpus && !strcmp(cpus,"all");
