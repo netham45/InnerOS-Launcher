@@ -173,6 +173,26 @@ int main(int argc, char **argv)
         if (strstr(l.text,"ps5: unrelated")) ++not_captured;
     }
     assert(captured == 4 && not_captured == 0);
+    /* manager self lines: one self and one relay line with every field, plus the session timeline format */
+    {
+        Manager self = {.ring = ring_create(), .pc_collector = -1, .clients = 3, .client_rejects = 7};
+        assert(self.ring);
+        pthread_mutex_init(&self.lock,NULL);
+        manager_self_report(&self);
+        LogLine s1, s2;
+        uint64_t at = 0;
+        assert(ring_next(self.ring,&at,&s1) == 1 && ring_next(self.ring,&at,&s2) == 1 && ring_next(self.ring,&at,&l) == 0);
+        unsigned long long up = 0; long rss = 0; int thr = 0, rss_errno = 9; unsigned clients = 0, rejects = 0; unsigned long long next = 0, oldest = 0;
+        assert(sscanf(s1.text,"manager: self up_ms=%llu rss_kb=%ld thr=%d clients=%u rejects=%u rss_errno=%d ring=%llu/%llu",
+            &up,&rss,&thr,&clients,&rejects,&rss_errno,&next,&oldest) == 8);
+        assert(rss > 0 && thr >= 1 && clients == 3 && rejects == 7 && rss_errno == 0 && next >= 1 && oldest == 1);
+        size_t queued = 99; unsigned long long dropped = 99, filt = 99; unsigned relay_clients = 99;
+        assert(sscanf(s2.text,"manager: relay pc_q=%zu pc_drop=%llu filt_drop=%llu relay_clients=%u",&queued,&dropped,&filt,&relay_clients) == 4);
+        assert(relay_clients == 0 && queued == 0);
+        char timeline[160];
+        assert(log_follow_timeline(timeline,sizeof(timeline)) == strlen(timeline) && strstr(timeline,"first_line_ms=") && strstr(timeline,"last_line_age_ms="));
+        ring_destroy(self.ring);
+    }
     char raw[5000] = "PHASE3_ACK ring off=0000000000000000 len=0800 ";
     size_t start = strlen(raw);
     memset(raw+start,'a',4096);

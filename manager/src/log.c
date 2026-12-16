@@ -7,6 +7,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#ifdef INNEROS_PS5
+#include "ps5log.h"
+#endif
 #include <poll.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -16,6 +19,9 @@
 #include <sys/wait.h>
 #if defined(INNEROS_PS5) || defined(__FreeBSD__)
 #include <sys/event.h>
+#include <sys/time.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
 #endif
 #include <unistd.h>
 
@@ -40,6 +46,7 @@ struct Ring {
     bool pf_seen;
     Filter filters[SOURCES];
     uint64_t next, oldest;
+    uint64_t filtered;   /* lines the per-source rate filter discarded, cumulative */
 };
 
 Ring *ring_create(void)
@@ -290,6 +297,10 @@ void log_line(Ring *r, const char *source, const char *level, const char *text)
 {
     char b[1025], src[24];
     clean(b,text);
+#ifdef INNEROS_PS5
+    /* the manager's own metric lines (self, session end, relay, own-fds, volume) also go to the TCP ring that survives a dead WebSocket collector */
+    if (!strcmp(source,"manager") && !strncmp(b,"manager: ",9)) ps5log_ring("%s",b);
+#endif
     snprintf(src,sizeof(src),"%s",source);
     pthread_mutex_lock(&r->lock);
     if (profiling_line(src,b)) {
@@ -312,7 +323,7 @@ void log_line(Ring *r, const char *source, const char *level, const char *text)
     f->at = now; f->credit = credit > BURST ? BURST : (unsigned)credit;
     bool receipt = donor_receipt(src,b) || capture_receipt(src,b);
     if (!receipt && !strcmp(b,f->previous) && !strcmp(level,f->level)) ++f->repeats;
-    else if (!receipt && f->credit < 1000) ++f->dropped;
+    else if (!receipt && f->credit < 1000) { ++f->dropped; ++r->filtered; }
     else {
         if (f->repeats || f->dropped) {
             char summary[100];
@@ -407,6 +418,17 @@ static int process_exit_status(int watch)
 }
 #endif
 
+/* What the last log_follow saw of the compositor's stream (one session runs at a time; read by the same thread right after log_follow returns). */
+typedef struct { long long up_ms, first_line_ms, ready_ms, last_line_age_ms; unsigned long long lines; } SessionTimeline;
+static SessionTimeline timeline;
+
+size_t log_follow_timeline(char *out, size_t cap)
+{
+    int n = snprintf(out,cap,"up_ms=%lld first_line_ms=%lld ready_ms=%lld lines=%llu last_line_age_ms=%lld",
+        timeline.up_ms,timeline.first_line_ms,timeline.ready_ms,timeline.lines,timeline.last_line_age_ms);
+    return n < 0 ? 0 : (size_t)n < cap ? (size_t)n : cap ? cap-1 : 0;
+}
+
 int log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
 {
     int fd = -1;
@@ -430,7 +452,11 @@ int log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
         }
     } else status = -errno;
 #endif
-    uint64_t grace = mono_ms()+500;
+    const uint64_t began = mono_ms();
+    uint64_t last_line = began;
+    unsigned long long lines = 0;
+    timeline = (SessionTimeline){.first_line_ms = -1,.ready_ms = -1,.last_line_age_ms = -1};
+    uint64_t grace = began+500;
     bool exited = false;
     for (;;) {
 #if defined(INNEROS_PS5) || defined(__FreeBSD__)
@@ -469,11 +495,16 @@ int log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
             if (buf[i] == '\n') {
                 if (used && line[used-1] == '\r') --used;
                 line[used] = 0;
-                if (ingest(m->ring,line,swap) && !ready) {
+                const bool became_ready = ingest(m->ring,line,swap);
+                ++lines;
+                last_line = mono_ms();
+                if (lines == 1) timeline.first_line_ms = (long long)(last_line-began);
+                if (became_ready && !ready) {
                     pthread_mutex_lock(&m->lock);
                     if (m->phase == RUN_FRONTEND) m->phase = RUN_READY;
                     pthread_mutex_unlock(&m->lock);
                     ready = true;
+                    timeline.ready_ms = (long long)(last_line-began);
                 }
                 used = 0; clipped = false;
             } else if (!clipped) {
@@ -490,6 +521,9 @@ int log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
         close(watch);
     }
 #endif
+    timeline.up_ms = (long long)(mono_ms()-began);
+    timeline.last_line_age_ms = lines ? (long long)(mono_ms()-last_line) : -1;
+    timeline.lines = lines;
     return status;
 }
 
@@ -566,6 +600,85 @@ void log_relay_raw(Ring *r, const char *source, const char *text)
     pthread_mutex_unlock(&r->lock);
 }
 
+/* Manager self lines, every MANAGER_SELF_PERIOD_MS from the relay thread (manager_self_tick), mirrored to the ps5log ring by log_line:
+ *   manager: self up_ms=%llu rss_kb=%ld thr=%d clients=%u rejects=%u rss_errno=%d ring=%llu/%llu
+ *   manager: relay pc_q=%zu pc_drop=%llu filt_drop=%llu relay_clients=%u
+ * up_ms counts from the first report (the relay thread starts with the manager); rss_kb/thr are -1 when kern.proc.pid refuses (rss_errno says why); rejects is
+ * the cumulative count of HTTP connections refused at the client cap; ring is the next and oldest sequence of the log ring; pc_q/pc_drop are the TCP 9634 queue
+ * depth and its cumulative overflow drops; filt_drop is the cumulative count of lines the per-source rate filter discarded. */
+#define MANAGER_SELF_PERIOD_MS 15000
+
+#if defined(INNEROS_PS5) || defined(__FreeBSD__)
+static int self_sample(long *rss_kb, int *threads)
+{
+    int mib[] = {CTL_KERN,KERN_PROC,KERN_PROC_PID,getpid()};
+    struct kinfo_proc proc;
+    size_t size = sizeof(proc);
+    memset(&proc,0,sizeof(proc));
+    if (sysctl(mib,4,&proc,&size,NULL,0)) return errno ? errno : EIO;
+    *rss_kb = (long)proc.ki_rssize*(sysconf(_SC_PAGESIZE)/1024);
+    *threads = proc.ki_numthreads;
+    return 0;
+}
+#else
+static int self_sample(long *rss_kb, int *threads)
+{
+    FILE *f = fopen("/proc/self/status","r");
+    if (!f) return errno ? errno : EIO;
+    char text[256];
+    long rss = -1, count = -1;
+    while (fgets(text,sizeof(text),f)) {
+        if (!strncmp(text,"VmRSS:",6)) rss = atol(text+6);
+        else if (!strncmp(text,"Threads:",8)) count = atol(text+8);
+    }
+    fclose(f);
+    *rss_kb = rss;
+    *threads = (int)count;
+    return 0;
+}
+#endif
+
+void manager_self_report(Manager *m)
+{
+    static uint64_t started;
+    char line[256];
+    long rss_kb = -1;
+    int threads = -1;
+    const uint64_t now = mono_ms();
+    if (!started) started = now;
+    const int rss_errno = self_sample(&rss_kb,&threads);
+    if (rss_errno) { rss_kb = -1; threads = -1; }
+    pthread_mutex_lock(&m->lock);
+    const unsigned clients = m->clients, rejects = m->client_rejects;
+    pthread_mutex_unlock(&m->lock);
+    uint64_t next, oldest, filtered;
+    pthread_mutex_lock(&m->ring->lock);
+    next = m->ring->next; oldest = m->ring->oldest; filtered = m->ring->filtered;
+    pthread_mutex_unlock(&m->ring->lock);
+    snprintf(line,sizeof(line),"manager: self up_ms=%" PRIu64 " rss_kb=%ld thr=%d clients=%u rejects=%u rss_errno=%d ring=%" PRIu64 "/%" PRIu64,
+        now-started,rss_kb,threads,clients,rejects,rss_errno,next,oldest);
+    log_line(m->ring,"manager","info",line);
+    pthread_mutex_lock(&pc_lock);
+    const size_t queued = pc_queued;
+    const uint64_t dropped = pc_dropped;
+    pthread_mutex_unlock(&pc_lock);
+    unsigned relay_clients = 0;
+    pthread_mutex_lock(&relay_lock);
+    for (size_t i = 0; i < RELAY_SLOTS; ++i) if (relay_fds[i] >= 0 && !relay_dead[i]) ++relay_clients;
+    pthread_mutex_unlock(&relay_lock);
+    snprintf(line,sizeof(line),"manager: relay pc_q=%zu pc_drop=%" PRIu64 " filt_drop=%" PRIu64 " relay_clients=%u",queued,dropped,filtered,relay_clients);
+    log_line(m->ring,"manager","info",line);
+}
+
+static void manager_self_tick(Manager *m)
+{
+    static uint64_t next;
+    const uint64_t now = mono_ms();
+    if (now < next) return;
+    next = now+MANAGER_SELF_PERIOD_MS;
+    manager_self_report(m);
+}
+
 static void *serve_log(void *context)
 {
     Manager *m = context;
@@ -594,6 +707,7 @@ static void *serve_log(void *context)
         if (poll(sockets,count,100) < 0) continue;
         volume_watch_tick(m);
         fd_census_tick(m->ring);   /* the relay thread runs for the manager's whole life: its 100 ms poll is the 15 s clock of the fd census lines */
+        manager_self_tick(m);
         pthread_mutex_lock(&m->lock);
         if (m->exiting || lan != false) {
             pthread_mutex_unlock(&m->lock);

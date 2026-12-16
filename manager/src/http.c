@@ -381,7 +381,7 @@ int http_serve(Manager *m, int fd)
         int conn = accept(fd,(struct sockaddr *)&peer,&len);
         if (conn < 0) continue;
         pthread_mutex_lock(&m->lock);
-        if (m->clients >= CLIENTS || m->exiting) { pthread_mutex_unlock(&m->lock); close(conn); continue; }
+        if (m->clients >= CLIENTS || m->exiting) { if (!m->exiting) ++m->client_rejects; pthread_mutex_unlock(&m->lock); close(conn); continue; }
         ++m->clients;
         pthread_mutex_unlock(&m->lock);
         Client *c = malloc(sizeof(*c));
@@ -392,6 +392,7 @@ int http_serve(Manager *m, int fd)
         }
         free(c); close(conn);
         pthread_mutex_lock(&m->lock);
+        ++m->client_rejects;
         --m->clients;
         pthread_mutex_unlock(&m->lock);
     }

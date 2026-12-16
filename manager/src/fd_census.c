@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "fd_census.h"
 #include <errno.h>
+#include <stdio.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <netinet/in.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
@@ -149,6 +154,87 @@ long long fd_nofile_soft(void)
     return limit.rlim_cur == RLIM_INFINITY ? -1 : (long long)limit.rlim_cur;
 }
 
+#define SWEEP_BUCKETS 64
+#define SWEEP_FLOOR 256u
+#define SWEEP_UNLIMITED 65536u
+typedef struct { char label[FD_CENSUS_PATH]; unsigned count; } SweepBucket;
+
+static void sweep_count(SweepBucket *buckets, unsigned *used, const char *label)
+{
+    for (unsigned i = 0; i < *used; ++i) if (!strcmp(buckets[i].label,label)) { ++buckets[i].count; return; }
+    if (*used == SWEEP_BUCKETS) { buckets[SWEEP_BUCKETS-1].count++; return; }   /* the last bucket takes the overflow */
+    keep_path(buckets[*used].label,label,strlen(label));
+    buckets[(*used)++].count = 1;
+}
+
+static void sweep_socket_label(int fd, char *label, size_t cap)
+{
+    struct sockaddr_storage address;
+    socklen_t length = sizeof(address);
+    memset(&address,0,sizeof(address));
+    if (!getsockname(fd,(struct sockaddr *)&address,&length)) {
+        if (address.ss_family == AF_UNIX) {
+            const struct sockaddr_un *un = (const struct sockaddr_un *)&address;
+            if (un->sun_path[0]) { snprintf(label,cap,"sock:%.*s",(int)sizeof(un->sun_path),un->sun_path); return; }
+            struct sockaddr_storage peer;
+            socklen_t peer_length = sizeof(peer);
+            memset(&peer,0,sizeof(peer));
+            if (!getpeername(fd,(struct sockaddr *)&peer,&peer_length) && peer.ss_family == AF_UNIX &&
+                ((const struct sockaddr_un *)&peer)->sun_path[0]) {
+                snprintf(label,cap,"sock:peer:%.*s",(int)sizeof(un->sun_path),((const struct sockaddr_un *)&peer)->sun_path);
+                return;
+            }
+            snprintf(label,cap,"sock:unix-unnamed");
+            return;
+        }
+        if (address.ss_family == AF_INET) { snprintf(label,cap,"sock:inet:%u",ntohs(((const struct sockaddr_in *)&address)->sin_port)); return; }
+        if (address.ss_family == AF_INET6) { snprintf(label,cap,"sock:inet6:%u",ntohs(((const struct sockaddr_in6 *)&address)->sin6_port)); return; }
+    }
+    snprintf(label,cap,"sock:other");
+}
+
+int fd_census_sweep(FdCensus *out, size_t *required)
+{
+    static unsigned highest;   /* highest descriptor number seen: the sweep covers twice that plus a floor, so a leak is seen while it grows */
+    SweepBucket buckets[SWEEP_BUCKETS];
+    unsigned used = 0;
+    memset(out,0,sizeof(*out));
+    *required = 0;
+    long long soft = fd_nofile_soft();
+    unsigned limit = soft < 0 ? SWEEP_UNLIMITED : soft > (long long)SWEEP_UNLIMITED*16 ? SWEEP_UNLIMITED*16 : (unsigned)soft;
+    unsigned span = 2*highest+SWEEP_FLOOR;
+    if (span < 1024) span = 1024;
+    if (span > limit) span = limit;
+    for (unsigned fd = 0; fd < span; ++fd) {
+        struct stat st;
+        if (fstat((int)fd,&st)) continue;
+        char label[FD_CENSUS_PATH];
+        unsigned kind;
+        if (S_ISSOCK(st.st_mode)) { kind = FD_CENSUS_SOCKET; sweep_socket_label((int)fd,label,sizeof(label)); }
+        else if (S_ISFIFO(st.st_mode)) kind = FD_CENSUS_PIPE;
+        else if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) || S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode)) { kind = FD_CENSUS_VNODE; strcpy(label,"-"); }
+        else kind = FD_CENSUS_OTHER;   /* kqueue, epoll, eventfd, shm: fstat gives no mode that names them */
+        ++out->total;
+        ++out->kind[kind];
+        if (fd > highest) highest = fd;
+        if (kind == FD_CENSUS_SOCKET || kind == FD_CENSUS_VNODE) sweep_count(buckets,&used,label);
+    }
+    out->swept = span;
+    out->vnode_paths = used;
+    *required = out->total;
+    for (unsigned i = 0; i < used; ++i) {
+        unsigned rank = out->top_n;
+        while (rank > 0 && out->top[rank-1].count < buckets[i].count) --rank;
+        if (rank >= FD_CENSUS_TOP) continue;
+        const unsigned last = out->top_n < FD_CENSUS_TOP ? out->top_n : FD_CENSUS_TOP-1;
+        for (unsigned j = last; j > rank; --j) out->top[j] = out->top[j-1];
+        out->top[rank].count = buckets[i].count;
+        memcpy(out->top[rank].path,buckets[i].label,sizeof(out->top[rank].path));
+        if (out->top_n < FD_CENSUS_TOP) ++out->top_n;
+    }
+    return 0;
+}
+
 #if defined(INNEROS_PS5) || defined(__FreeBSD__)
 #define FD_CENSUS_MAP_MAX (64u*1024u*1024u)
 _Static_assert(KF_TYPE_VNODE == FD_KF_VNODE && KF_TYPE_SOCKET == FD_KF_SOCKET && KF_TYPE_PIPE == FD_KF_PIPE &&
@@ -159,6 +245,14 @@ _Static_assert(offsetof(struct kinfo_file,kf_structsize) == 0,"kf_structsize mus
  * kf_fd at +8, kf_path at +0x170, and kf_structsize = ((strlen(path) & ~7) + 0x178) per record (0x570 when no path).  The parser steps by kf_structsize. */
 _Static_assert(offsetof(struct kinfo_file,kf_type) == 4 && offsetof(struct kinfo_file,kf_fd) == 8 && offsetof(struct kinfo_file,kf_path) == 0x170 &&
     sizeof(struct kinfo_file) == 0x570,"the SDK's kinfo_file differs from the layout verified in Sony's kernel");
+
+/* Sony's kernel refuses kern.proc.filedesc to this process (ENOENT): the sweep gives the same counts, and the errno is kept for the report line. */
+static int sysctl_errno;
+static int sweep_fallback(FdCensus *out, size_t *required, int error)
+{
+    sysctl_errno = error;
+    return fd_census_sweep(out,required);
+}
 
 int fd_census_sample(FdCensus *out, size_t *required)
 {
@@ -171,7 +265,7 @@ int fd_census_sample(FdCensus *out, size_t *required)
     int mib[] = {CTL_KERN,KERN_PROC,KERN_PROC_FILEDESC,getpid()};
     size_t size = 0;
     *required = 0;
-    if (sysctl(mib,4,NULL,&size,NULL,0)) return errno ? errno : EIO;
+    if (sysctl(mib,4,NULL,&size,NULL,0)) return sweep_fallback(out,required,errno ? errno : EIO);
     *required = size;
     if (!size || size > FD_CENSUS_MAP_MAX/2) return size ? E2BIG : EIO;
     size += size/2;   /* descriptors opened between the two calls */
@@ -180,7 +274,7 @@ int fd_census_sample(FdCensus *out, size_t *required)
     if (!records) return ENOMEM;
     int error = sysctl(mib,4,records,&size,NULL,0) ? (errno ? errno : EIO) : fd_census_parse(records,size,&layout,out);
     free(records);
-    return error;
+    return error == ENOENT ? sweep_fallback(out,required,error) : error;
 }
 #elif defined(__linux__)
 /* /proc/self/fd holds one link per descriptor: build the records fd_census_parse reads. */
@@ -245,6 +339,10 @@ int fd_census_sample(FdCensus *out, size_t *required)
 }
 #endif
 
+#if !(defined(INNEROS_PS5) || defined(__FreeBSD__))
+static const int sysctl_errno = 0;
+#endif
+
 int fd_census_report(Ring *ring)
 {
     char line[512];
@@ -256,6 +354,10 @@ int fd_census_report(Ring *ring)
         fd_census_format_failure(line,sizeof(line),"manager:",error,required);
         log_line(ring,"manager","info",line);
         return error;
+    }
+    if (census.swept) {
+        snprintf(line,sizeof(line),"manager: own-fds via=sweep scanned=%u limit=%lld sysctl_errno=%d",census.swept,fd_nofile_soft(),sysctl_errno);
+        log_line(ring,"manager","info",line);
     }
     fd_census_format_summary(line,sizeof(line),"manager:",&census,fd_nofile_soft());
     log_line(ring,"manager","info",line);

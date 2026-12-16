@@ -11,6 +11,8 @@
  *   manager: own-fds status=0 total=%u vnode=%u socket=%u pipe=%u kqueue=%u shm=%u other=%u special=%u vnode_paths=%u nofile_soft=%lld
  *   manager: own-fds vnode-top rank=%u count=%u path=%s          (one per rank, up to FD_CENSUS_TOP, most descriptors first)
  *   manager: own-fds status=%d required=%zu                      (the sysctl or the parse failed)
+ *   manager: own-fds via=sweep scanned=%u limit=%u sysctl_errno=%d   (before the summary, when the fstat sweep replaced a refused sysctl; the top paths are then
+ *                                                                 socket buckets "sock:..." and "-" for unnamed vnodes)
  * total counts descriptors (kf_fd >= 0) and equals the sum of the six kinds; special counts the process's cwd/root/jail/text/ctty vnode references (kf_fd < 0),
  * which hold no descriptor number.  nofile_soft is the RLIMIT_NOFILE soft limit (-1: unlimited). */
 
@@ -50,6 +52,7 @@ typedef struct {
     unsigned kind[FD_CENSUS_KINDS];
     unsigned vnode_paths;                     /* distinct vnode paths (an unnamed vnode counts as one path) */
     unsigned top_n;
+    unsigned swept;                           /* descriptors the fstat sweep scanned (0: the kernel table gave the census) */
     FdCensusTop top[FD_CENSUS_TOP];           /* by count, then by path */
 } FdCensus;
 
@@ -61,6 +64,11 @@ int fd_census_parse(const void *buf, size_t size, const FdCensusLayout *layout, 
 size_t fd_census_format_summary(char *out, size_t cap, const char *prefix, const FdCensus *census, long long nofile_soft);
 size_t fd_census_format_top(char *out, size_t cap, const char *prefix, const FdCensus *census, unsigned rank /* 0-based, < top_n */);
 size_t fd_census_format_failure(char *out, size_t cap, const char *prefix, int status, size_t required);
+
+/* Fallback census with fstat on descriptor numbers 0..min(RLIMIT_NOFILE, 2*highest seen+256), bucketing sockets by listener path ("sock:<unix path>" from
+ * getsockname, "sock:peer:<path>" when only getpeername has one, "sock:inet:<port>") and leaving vnodes unnamed ("-").  Used where kern.proc.filedesc is refused
+ * (Sony's kernel returns ENOENT).  Sets out->swept; *required is the number of descriptors found.  0 or an errno. */
+int fd_census_sweep(FdCensus *out, size_t *required);
 
 /* This process's census: 0 or an errno (ENOSYS where neither kern.proc.filedesc nor /proc/self/fd exists).  *required is the buffer size the failing step needed. */
 int fd_census_sample(FdCensus *out, size_t *required);

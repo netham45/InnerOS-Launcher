@@ -592,6 +592,23 @@ static void report(Manager *m, const char *error)
     log_line(m->ring,"manager","error",error);
 }
 
+/* manager: session end pid=%d up_ms=%lld first_line_ms=%lld ready_ms=%lld lines=%llu last_line_age_ms=%lld status=%d reason=%s
+ * The compositor stream's timeline from log_follow (-1: never happened); status is the encoded wait status, or a negative errno when the exit status was
+ * unavailable; reason is last_session.reason ("none" when the compositor wrote no session result). */
+static void session_end_line(Manager *m, pid_t pid, int wait_status, const char *reason)
+{
+    char timeline[160], safe[32], line[320];
+    size_t n = 0;
+    for (; reason && reason[n] && n < sizeof(safe)-1; ++n) {
+        const char c = reason[n];
+        safe[n] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ? c : '_';
+    }
+    safe[n] = 0;
+    log_follow_timeline(timeline,sizeof(timeline));
+    snprintf(line,sizeof(line),"manager: session end pid=%d %s status=%d reason=%s",(int)pid,timeline,wait_status,n ? safe : "none");
+    log_line(m->ring,"manager","info",line);
+}
+
 typedef struct { Manager *m; bool install, dashboard; char id[64]; json_object *config, *state; Launch launch; } Run;
 
 static void apply_venus_profile(const Run *r)
@@ -676,10 +693,12 @@ static void *run(void *arg)
         else
             snprintf(detail,sizeof(detail),"Compositor pid=%d wait status=0x%x",pid,wait_status);
         log_line(m->ring,"manager","error",detail);
+        session_end_line(m,pid,wait_status,NULL);
         report(m,"Compositor did not write a session result"); json_object_put(reply); goto end;
     }
     const char *reason = string_field(last,"reason");
     const char *boot_error = string_field(last,"boot_error");
+    session_end_line(m,pid,wait_status,reason);
     int boot_errno = json_object_get_int(field(last,"boot_errno"));
     if (!r->install && (boot_errno == 92 || (!boot_errno && reason && !strcmp(reason,"startup_error")))) {
         swap_failure(boot_error,&swap);

@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/epoll.h>
@@ -222,6 +223,35 @@ static void live(void)
     bool found = false;
     for (unsigned i = 0; i < after.top_n; ++i) found |= after.top[i].count >= 3 && !strcmp(after.top[i].path,path);
     CHECK(found);
+    /* the fstat sweep (the fallback where kern.proc.filedesc is refused) sees the same descriptors; sockets bucket by listener path */
+    char sock_path[] = "/tmp/fd-sweep-XXXXXX";
+    int tmp = mkstemp(sock_path);
+    CHECK(tmp >= 0);
+    close(tmp);
+    unlink(sock_path);
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    strcpy(address.sun_path,sock_path);
+    int listener = socket(AF_UNIX,SOCK_STREAM,0), client = socket(AF_UNIX,SOCK_STREAM,0);
+    CHECK(listener >= 0 && client >= 0 && !bind(listener,(struct sockaddr *)&address,sizeof(address)) && !listen(listener,2));
+    CHECK(!connect(client,(struct sockaddr *)&address,sizeof(address)));
+    int accepted = accept(listener,NULL,NULL);
+    CHECK(accepted >= 0);
+    FdCensus swept, whole;
+    CHECK(!fd_census_sample(&whole,&required));
+    CHECK(!fd_census_sweep(&swept,&required));
+    CHECK(swept.swept >= 1024 && required == swept.total);
+    CHECK(swept.total == whole.total && swept.kind[FD_CENSUS_SOCKET] == whole.kind[FD_CENSUS_SOCKET] && swept.kind[FD_CENSUS_PIPE] == whole.kind[FD_CENSUS_PIPE]);
+    char want_label[FD_CENSUS_PATH], peer_label[FD_CENSUS_PATH];
+    snprintf(want_label,sizeof(want_label),"sock:%s",sock_path);
+    snprintf(peer_label,sizeof(peer_label),"sock:peer:%s",sock_path);
+    bool listener_bucket = false, peer_bucket = false;
+    for (unsigned i = 0; i < swept.top_n; ++i) {
+        listener_bucket |= swept.top[i].count == 2 && !strcmp(swept.top[i].path,want_label);   /* the listener and the accepted socket */
+        peer_bucket |= swept.top[i].count == 1 && !strcmp(swept.top[i].path,peer_label);       /* the client end names only its peer */
+    }
+    CHECK(listener_bucket && peer_bucket);
+    close(accepted); close(client); close(listener);
+    unlink(sock_path);
     struct rlimit limit;
     CHECK(!getrlimit(RLIMIT_NOFILE,&limit));
     CHECK(fd_nofile_soft() == (limit.rlim_cur == RLIM_INFINITY ? -1 : (long long)limit.rlim_cur));
