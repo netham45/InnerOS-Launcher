@@ -266,9 +266,9 @@ def check_create(root, port, images, ident, profile, minimum, size=None):
     disk = root/'disks'/ident
     if size:
         assert not (disk/'root.img').exists()
-        parts = check_set(disk/'root/set-0',size,STRIPE)
+        parts = check_set(disk/'root/set-0',size,MIB)  # new root sets use 1 MiB stripes
         assert all(p.stat().st_blocks == 0 for p in parts)
-        assert f'disk.2={set_recipe(size,STRIPE,parts)}:stripe1\n' in (root/'run/session.conf').read_text()
+        assert f'disk.2={set_recipe(size,MIB,parts)}:stripe1\n' in (root/'run/session.conf').read_text()
     else:
         assert (disk/'root.img').stat().st_size==minimum*GIB and (disk/'root.img').stat().st_blocks==0
     assert not (disk/'swap.img').exists()
@@ -372,10 +372,10 @@ def check_striped_storage(exe, session_helper, images):
 
                 cfg_path = root/'configs/new-64.yaml'
                 cfg = json.loads(cfg_path.read_text())
-                cfg['storage']['root_sets'][0]['stripe'] = MIB  # same part sizes, different mapping
+                cfg['storage']['root_sets'][0]['stripe'] = STRIPE  # an existing 64 KiB install: same part sizes, different mapping
                 cfg_path.write_text(json.dumps(cfg))
                 sets = root/'disks/new-64/root'
-                first = check_set(sets/'set-0',64,MIB)
+                first = check_set(sets/'set-0',64,STRIPE)
                 inodes = [p.stat().st_ino for p in first]
                 orphan = sets/'set-1.new'
                 orphan.mkdir()
@@ -383,8 +383,8 @@ def check_striped_storage(exe, session_helper, images):
                 grow = post('/api/installs/new-64/grow',{'add_gib':20})
                 assert grow[0] == 204, grow
                 assert not orphan.exists() and [p.stat().st_ino for p in first] == inodes
-                second = check_set(sets/'set-1',20,STRIPE)
-                mixed = set_recipe(64,MIB,first) + '+' + set_recipe(20,STRIPE,second)
+                second = check_set(sets/'set-1',20,MIB)
+                mixed = set_recipe(64,STRIPE,first) + '+' + set_recipe(20,MIB,second)
                 assert f'disk.0={mixed}:grow:stripe1\n' in recipe(cfg_path)
                 assert 'do not support striped root disks' in recipe(cfg_path,cap=False)
                 with second[0].open('r+b') as f: f.truncate(1)
@@ -397,8 +397,8 @@ def check_striped_storage(exe, session_helper, images):
                 converted = post('/api/installs/legacy/convert')
                 assert converted[0] == 204, converted
                 assert not interrupted.exists() and not (legacy/'root.img').exists()
-                parts = check_set(legacy/'root/set-0',1,STRIPE)
-                assert f'disk.0={set_recipe(1,STRIPE,parts)}:grow:stripe1\n' in recipe()
+                parts = check_set(legacy/'root/set-0',1,MIB)
+                assert f'disk.0={set_recipe(1,MIB,parts)}:grow:stripe1\n' in recipe()
                 code,_,payload = request(LOCAL,port,'/api/installs/legacy/export')
                 assert code == 200
                 conn = http.client.HTTPConnection(LOCAL,port,timeout=3)

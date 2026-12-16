@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "inneros.h"
+#include "fd_census.h"
+#include "hosterr.h"
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <errno.h>
@@ -255,6 +257,9 @@ static bool capture_receipt(const char *source, const char *text)
     if (!prefix) return false;
     const char *line = prefix + sizeof("] guest-console: ") - 1;
     return !strncmp(line, "ps5: blkdiag ", 13) ||
+        !strncmp(line, "ps5: blk host-error ", 20) ||
+        !strncmp(line, "ps5: blk hosterr ", 17) ||
+        !strncmp(line, "ps5: blk hostprobe ", 19) ||
         !strncmp(line, "ps5: ft blk.", 12) ||
         !strncmp(line, "ps5: gpu SET_SCANOUT rejected", 29);
 }
@@ -382,6 +387,7 @@ static bool ingest(Ring *r, char *b, SwapFailure *swap)
     else if (strstr(text,"guest-process:")) source = "guest-process";
     if (!strcmp(source,"compositor")) swap_failure(text,swap);
     log_line(r,source,"info",text);
+    hosterr_line(r,text);
     /* The compositor reports this only after successful guest BOOT. */
     const char *location = *text == '[' ? strstr(text,"] ") : NULL;
     if (location) text = location+2;
@@ -586,6 +592,7 @@ static void *serve_log(void *context)
         pthread_mutex_unlock(&m->lock);
 
         if (poll(sockets,count,100) < 0) continue;
+        fd_census_tick(m->ring);   /* the relay thread runs for the manager's whole life: its 100 ms poll is the 15 s clock of the fd census lines */
         pthread_mutex_lock(&m->lock);
         if (m->exiting || lan != false) {
             pthread_mutex_unlock(&m->lock);

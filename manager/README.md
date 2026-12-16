@@ -30,7 +30,7 @@ compile-in switches.
 
 `profiling.targets` is a string, not a toggle: the comma-separated process
 (Linux `comm`) names whose guest tasks get detailed traces. Default
-`Borderlands4.exe`; absent key means the default. Each name must be 1–63 characters
+`kwin_wayland,Xwayland,Borderlands4.exe` (the compositor, X bridge and the BL4 lane); absent key means the default. Each name must be 1–63 characters
 from `A-Z a-z 0-9 . _ -`, with no empty entries and at most 255 characters in total
 (the kernel's `pf_targets` buffer). Names longer than 15 characters are valid: the
 kernel matches every name by its first 15 characters (the Linux comm length). An invalid
@@ -87,7 +87,7 @@ When the core and frontend both advertise `disk_stripe_v1`, new installations
 and imports use sparse parts in `disks/<id>/root/set-0/`. Growing a striped
 disk appends one new set for the added space; it does not rewrite old sets.
 Each set has at least eight parts, each at most 8 GiB. A set records its own
-round-robin stripe size (64 KiB, 256 KiB, or 1 MiB; new sets default to 64 KiB).
+round-robin stripe size (64 KiB, 256 KiB, or 1 MiB; new root sets use 1 MiB so the core can send several 64 KiB BFS blocks of one stripe in a single host write; swap sets and existing sets keep their saved width, 64 KiB for swap).
 The manager checks the parts and refuses disks that cannot fit in the boot
 recipe or within the file-descriptor budget.
 
@@ -99,6 +99,22 @@ is kept until the replacement and configuration are committed. If interrupted,
 the same action can safely be retried. A converted disk needs a compatible
 bundle to boot; to move it to a bundle without striping, export and import it.
 Archives always contain one logical sparse `root.img`, regardless of layout.
+
+## Host read error map
+
+When the core logs `ps5: blk hosterr disk=vdX ... op=read` (a host read of a disk part file failed), the manager opens that part file read-only and logs one ring line (source `manager`):
+
+`hosterr-map disk=vdX part=P file=<path> off=0x.. blk=B state=hole|mapped|partial|beyond-file|seek-failed nb=-2:<s>,-1:<s>,+1:<s>,+2:<s> row=<s per part of the set> st_blocks=N st_size=N seek_errno=E`
+
+`state` is the 64 KiB block at `off` by `lseek(SEEK_DATA)` / `lseek(SEEK_HOLE)` on the part file (`hole` no data, `mapped` all data, `partial` both); `nb` the same for the blocks two before to two after (`-` outside the file) and `row` one letter per part of the set at the same offset (`H` hole, `D` mapped, `P` partly mapped, `-` beyond the file, `E` failed). The host file system sets the granularity (ZFS reports 128 KiB records; a file system without hole support reports everything mapped), so `st_blocks` and `st_size` of the whole part file are logged too. The part files come from the last launched session (`session_recipe` registers them; unregistered disks log `state=unmapped-part`). At most 64 maps per session, one per distinct (disk, part, block); the line is exempt from the console rate limit like the other capture receipts. This is the manager's only action: it reads extent state and never changes the part files.
+
+## Open descriptors
+
+Every 15 seconds the manager's log relay thread logs its own open descriptors to the ring (source `manager`; the PC collector relays them as `manager info: manager: own-fds ...`):
+
+`manager: own-fds status=0 total=N vnode=N socket=N pipe=N kqueue=N shm=N other=N special=N vnode_paths=N nofile_soft=N`
+
+followed by up to five `manager: own-fds vnode-top rank=R count=N path=<path>` lines, the vnode paths held by the most descriptors (`-`: the kernel gave no path). On the PS5 the table is `kern.proc.filedesc`; a Linux host build reads `/proc/self/fd`. `total` counts descriptors and equals the sum of the six kinds (pipes include fifos); `special` counts the cwd/root/text vnode references, which have no descriptor number; `nofile_soft` is the `RLIMIT_NOFILE` soft limit (-1 unlimited). A leak is a growing `total` or a growing count under one path. A failed read prints `manager: own-fds status=<errno> required=<bytes>`. The compositor prints the same lines with the prefix `host-memory:`. `make test-fds` runs the parser/formatter tests and a live `/proc/self/fd` check.
 
 ## Shared swap
 

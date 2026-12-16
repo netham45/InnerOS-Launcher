@@ -21,7 +21,8 @@
 #define IO_SWAP_DIR "swap"
 #define IO_SWAP_PENDING IO_SWAP_DIR ".pending"
 #define IO_STRIPE_MIN_PARTS 8
-#define IO_DEFAULT_STRIPE_BYTES UINT64_C(65536)
+#define IO_DEFAULT_STRIPE_BYTES UINT64_C(65536) /* swap: 64 KiB measured best for 32 KiB clusters with concurrent reads */
+#define IO_ROOT_STRIPE_BYTES UINT64_C(1048576)  /* new root sets: one 1 MiB stripe lets the core send 64 KiB BFS blocks in multi-block host calls */
 #define IO_SWAP_LAYOUT "layout.json"
 #define IO_STRIPE_PART_MAX (8 * IO_GIB)
 #define IO_FEATURES "component-features.json"
@@ -37,7 +38,7 @@ void profiling_env(char out[IO_PF_ENV_SIZE], unsigned enabled);
  * kernel matches every name by its first 15 characters (Linux comm), so longer names are valid. */
 #define IO_PF_TARGET_NAME_MAX 63
 #define IO_PF_TARGETS_MAX 255
-#define IO_PF_TARGETS_DEFAULT "Borderlands4.exe"
+#define IO_PF_TARGETS_DEFAULT "kwin_wayland,Xwayland,Borderlands4.exe"
 #define IO_PF_TARGETS_ENV_SIZE (sizeof("INNEROS_PF_TARGETS=") + IO_PF_TARGETS_MAX)
 bool pf_targets_valid(const char *targets);
 /* Writes INNEROS_PF_TARGETS=<targets>; returns false (out untouched) when targets is empty. */

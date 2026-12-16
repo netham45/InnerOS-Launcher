@@ -36,7 +36,7 @@ bool root_sets_valid(json_object *sets, uint64_t gib)
 json_object *root_single_set(uint64_t gib)
 {
     json_object *sets = json_object_new_array();
-    json_object_array_add(sets,stripe_layout(gib*IO_GIB,IO_DEFAULT_STRIPE_BYTES));
+    json_object_array_add(sets,stripe_layout(gib*IO_GIB,IO_ROOT_STRIPE_BYTES));
     return sets;
 }
 
@@ -82,7 +82,7 @@ int root_check_fit(const char *dir, json_object *sets)
 static int make_set(const char *set, uint64_t bytes)
 {
     StripeGeometry g;
-    if (stripe_geometry(bytes,IO_DEFAULT_STRIPE_BYTES,&g) || mkdir(set,0700)) return -1;
+    if (stripe_geometry(bytes,IO_ROOT_STRIPE_BYTES,&g) || mkdir(set,0700)) return -1;
     char file[PATH_MAX];
     for (size_t i = 0; i < g.count; ++i)
         if (path_make(file,set,SET_PREFIX "-%zu.img",i) || image_allocate(file,stripe_part_size(&g,i),NULL)) return -1;
@@ -153,7 +153,7 @@ int root_grow(const char *dir, json_object *cfg, uint64_t add_gib, const char *y
     char root[PATH_MAX], stage[PATH_MAX], target[PATH_MAX];
     if (path_make(root,dir,IO_ROOT_STRIPES) || directory(root) ||
         path_make(stage,root,"set-%zu.new",next) || path_make(target,root,"set-%zu",next)) return -1;
-    json_object_array_add(sets,stripe_layout(add_gib*IO_GIB,IO_DEFAULT_STRIPE_BYTES));
+    json_object_array_add(sets,stripe_layout(add_gib*IO_GIB,IO_ROOT_STRIPE_BYTES));
     *step = "fit striped root disk in the session recipe";
     if (root_check_fit(dir,sets)) return -1;
     *step = "stage root stripe set";

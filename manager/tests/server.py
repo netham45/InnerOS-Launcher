@@ -13,7 +13,7 @@ import time
 
 
 PF_NAMES = ('core_rec', 'core_prof', 'core_coord', 'comp', 'gpud', 'radv', 'venus', 'hcpu', 'core_hostwait')
-PF_TARGETS = 'Borderlands4.exe'
+PF_TARGETS = 'kwin_wayland,Xwayland,Borderlands4.exe'
 bad_pf_targets = [None, True, 1, [], {}, 'a,', ',a', 'a,,b', 'a b', 'a/b', 'a\nb', 'é', 'x'*64,
                   'Borderlands4.exe,' + 'x'*64, ','.join(['abcdefghijklmn']*18)]
 
@@ -225,7 +225,7 @@ if __name__ == '__main__':
             assert b'<h2>Profiling</h2>' in html
             for key in PF_NAMES:
                 assert html.count(f'name="{key}" type="checkbox"'.encode()) == 1
-            assert html.count(b'name="pf_targets" type="text"') == 1 and b'value="Borderlands4.exe"' in html
+            assert html.count(b'name="pf_targets" type="text"') == 1 and b'value="kwin_wayland,Xwayland,Borderlands4.exe"' in html
             status, _, js = get(lan,'/app.js')
             assert status == 200 and b"f.cpus.checked = cfg.cpus === 'all'" in js
             assert b"cpus:f.cpus.checked ? 'all' : 'game'" in js

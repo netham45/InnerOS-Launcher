@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "root.h"
+#include "hosterr.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -127,6 +128,22 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
     if (root_parts && stripe_fds(root_parts)) {
         snprintf(error,IO_ERROR,"Not enough file descriptors for the striped session"); return -1;
     }
+    /* Diagnostics only (a failure here never stops a launch): where the part files are, for the answer to a core host read error. */
+    hosterr_reset();
+    if (sets) {
+        for (size_t i = 0, count = json_object_array_length(sets); i < count; ++i) {
+            uint64_t bytes, unit;
+            StripeGeometry g;
+            char set_dir[PATH_MAX];
+            if (!stripe_read_layout(json_object_array_get_idx(sets,i),&bytes,&unit) && !stripe_geometry(bytes,unit,&g) &&
+                !path_make(set_dir,dir,IO_ROOT_STRIPES "/set-%zu",i))
+                (void)hosterr_add_set(install ? 2 : 0,set_dir,"part",&g);
+        }
+    } else (void)hosterr_add_file(install ? 2 : 0,disk);
+    if (!install && striped) {
+        StripeGeometry g;
+        if (!stripe_geometry(m->cfg.swap_gib * IO_GIB,swap_unit,&g)) (void)hosterr_add_set(1,swap,"stripe",&g);
+    } else if (!install && has_swap) (void)hosterr_add_file(1,swap);
     launch->size = (size_t)n;
     return 0;
 too_large:

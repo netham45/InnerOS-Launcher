@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "hosterr.h"
+#include <fcntl.h>
 #include "inneros.h"
 #include "ps5log.h"
 #include <assert.h>
@@ -196,6 +198,50 @@ int main(int argc, char **argv)
     }
     replay[replay_len] = 0;
     assert(part == parts && parts > 1 && !strcmp(replay,raw));
+    /* A core `blk hosterr ... op=read` line is answered with the state of that block in the part file: mapped or hole, its neighbours, and the same offset of the other
+     * parts of its set.  The data runs are 128 KiB at 128 KiB multiples so that a host file system that allocates in 128 KiB records (ZFS) shows the same holes as one that
+     * allocates in 4 KiB. */
+    {
+        char set[PATH_MAX], file[PATH_MAX], text[400];
+        static unsigned char data[131072];
+        StripeGeometry g = {.count = 8,.extra = 0,.base = 8*65536,.unit = 65536};      /* 8 parts of 8 stripes (stripe_geometry lives in installs.c, not linked here) */
+        memset(data,0xa5,sizeof(data));
+        assert(!path_make(set,argv[1],"hosterr") && !mkdirs(set,0700));
+        for (unsigned p = 0; p < 8; ++p) {
+            assert(!path_make(file,set,"part-%u.img",p));
+            int fd = open(file,O_RDWR|O_CREAT|O_TRUNC,0600);
+            assert(fd >= 0 && !ftruncate(fd,8*65536));
+            if (p == 2) assert(pwrite(fd,data,sizeof(data),0) == (ssize_t)sizeof(data));
+            close(fd);
+        }
+        assert(!path_make(file,argv[1],"hosterr/single.img"));
+        int fd = open(file,O_RDWR|O_CREAT|O_TRUNC,0600);
+        assert(fd >= 0 && !ftruncate(fd,8*65536) && pwrite(fd,data,sizeof(data),131072) == (ssize_t)sizeof(data));
+        close(fd);
+        hosterr_reset();
+        assert(!hosterr_add_set(0,set,"part",&g) && !hosterr_add_file(1,file));
+        #define HOSTERR(disk,part,op,off) do { snprintf(text,sizeof(text), \
+            "[../../../compositor/src/session_ps5.c:157] guest-console: ps5: blk hosterr disk=vd" disk " n=1 part=%u op=" op " off=0x" off \
+            " len=0x1000 errno=5 blk=0 sector=0 bsector=0",part); assert(hosterr_line(m.ring,text)); } while (0)
+        while (ring_next(m.ring,&seq,&l) == 1) {}
+        HOSTERR("a",2,"read","1000");
+        assert(ring_next(m.ring,&seq,&l) == 1 && !strcmp(l.source,"manager") && strstr(l.text,"hosterr-map disk=vda part=2 ") &&
+               strstr(l.text," off=0x1000 blk=0 state=mapped nb=-2:-,-1:-,+1:D,+2:H row=HHDHHHHH st_blocks="));
+        HOSTERR("a",3,"read","1000");
+        assert(ring_next(m.ring,&seq,&l) == 1 && strstr(l.text,"part=3 ") && strstr(l.text," state=hole nb=-2:-,-1:-,+1:H,+2:H row=HHDHHHHH "));
+        HOSTERR("a",3,"read","1800");                                   /* the same block: reported once */
+        HOSTERR("a",3,"write","1000");                                  /* only reads are mapped */
+        assert(!hosterr_line(m.ring,"ps5: blk hosterr disk=vda summary n=9 lines=2 suppressed=4"));
+        assert(!hosterr_line(m.ring,"ps5: blk hostprobe disk=vda n=1 part=3 blk=0"));
+        assert(ring_next(m.ring,&seq,&l) == 0);
+        HOSTERR("b",0,"read","22000");                                  /* a single image: blocks 2 and 3 are mapped, the rest holes */
+        assert(ring_next(m.ring,&seq,&l) == 1 && strstr(l.text,"hosterr-map disk=vdb part=0 ") &&
+               strstr(l.text," off=0x22000 blk=2 state=mapped nb=-2:H,-1:H,+1:D,+2:H") && strstr(l.text," row=- "));
+        HOSTERR("c",0,"read","1000");                                   /* no disk registered there */
+        assert(ring_next(m.ring,&seq,&l) == 1 && strstr(l.text,"state=unmapped-part"));
+        #undef HOSTERR
+        hosterr_reset();
+    }
     ring_destroy(m.ring);
     assert(access(old,F_OK) < 0);
     return 0;

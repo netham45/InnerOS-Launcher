@@ -67,13 +67,21 @@ $(BUILD)/host/ps5log.o: $(PS5_VENDOR)/ps5log.c $(PS5_VENDOR)/ps5log.h
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(filter-out -Werror,$(CFLAGS)) -c $< -o $@
 
-$(BUILD)/host/log-test: manager/tests/log_host.c manager/src/log.c manager/src/common.c $(HEADERS) $(PS5_VENDOR)/ps5log.h $(BUILD)/host/ps5log.o
+$(BUILD)/host/log-test: manager/tests/log_host.c manager/src/log.c manager/src/hosterr.c manager/src/fd_census.c manager/src/common.c $(HEADERS) $(PS5_VENDOR)/ps5log.h $(BUILD)/host/ps5log.o
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -I$(PS5_VENDOR) $(filter %.c %.o,$^) $(HOST_LIBS) -o $@
 
 $(BUILD)/host/ws-test: manager/tests/ws_host.c $(filter-out manager/src/main.c,$(COMMON)) $(HOST) $(HEADERS) $(ASSETS)
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
+
+.PHONY: test-fds
+test-fds: $(BUILD)/host/fd-census-test
+	$(BUILD)/host/fd-census-test
+
+$(BUILD)/host/fd-census-test: manager/tests/fd_census_host.c manager/src/fd_census.c manager/src/common.c $(HEADERS)
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) $(HOST_LIBS) -o $@
 
 .PHONY: test-b12 ps5-manager ps5-bundle
 test-b12: $(BUILD)/host/bundle-test

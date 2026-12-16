@@ -1,0 +1,275 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "fd_census.h"
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/types.h>
+#include <unistd.h>
+#if defined(INNEROS_PS5) || defined(__FreeBSD__)
+#include <sys/time.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
+#elif defined(__linux__)
+#include <dirent.h>
+#include <limits.h>
+#endif
+
+typedef struct { const char *p; size_t n; } VnodePath;
+
+static int compare_vnode_path(const void *left, const void *right)
+{
+    const VnodePath *a = left, *b = right;
+    const size_t shorter = a->n < b->n ? a->n : b->n;
+    const int order = shorter ? memcmp(a->p,b->p,shorter) : 0;
+    return order ? order : (a->n > b->n) - (a->n < b->n);
+}
+
+static unsigned census_kind(int type)
+{
+    switch (type) {
+    case FD_KF_VNODE: return FD_CENSUS_VNODE;
+    case FD_KF_SOCKET: return FD_CENSUS_SOCKET;
+    case FD_KF_PIPE:
+    case FD_KF_FIFO: return FD_CENSUS_PIPE;
+    case FD_KF_KQUEUE: return FD_CENSUS_KQUEUE;
+    case FD_KF_SHM: return FD_CENSUS_SHM;
+    default: return FD_CENSUS_OTHER;
+    }
+}
+
+static void keep_path(char *to, const char *from, size_t n)
+{
+    if (!n) { to[0] = '-'; to[1] = 0; return; }
+    if (n > FD_CENSUS_PATH-1) n = FD_CENSUS_PATH-1;
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned char c = (unsigned char)from[i];
+        to[i] = c <= 0x20 || c == 0x7f || c == '=' ? '_' : (char)c;
+    }
+    to[n] = 0;
+}
+
+int fd_census_parse(const void *buf, size_t size, const FdCensusLayout *layout, FdCensus *out)
+{
+    memset(out,0,sizeof(*out));
+    size_t header = (layout->type_off > layout->fd_off ? layout->type_off : layout->fd_off)+sizeof(int);
+    const unsigned char *bytes = buf;
+    VnodePath *paths = NULL;
+    size_t count = 0, capacity = 0, offset = 0;
+    int error = 0;
+    while (offset < size) {
+        int structsize, type, fd;
+        if (size-offset < header) { error = EPROTO; break; }
+        memcpy(&structsize,bytes+offset,sizeof(structsize));
+        if (structsize < 0 || (size_t)structsize < header || (size_t)structsize > size-offset) { error = EPROTO; break; }
+        const unsigned char *record = bytes+offset;
+        offset += (size_t)structsize;
+        memcpy(&type,record+layout->type_off,sizeof(type));
+        memcpy(&fd,record+layout->fd_off,sizeof(fd));
+        if (fd < 0) { ++out->special; continue; }
+        const unsigned kind = census_kind(type);
+        ++out->total;
+        ++out->kind[kind];
+        if (kind != FD_CENSUS_VNODE) continue;
+        const size_t room = (size_t)structsize > layout->path_off ? (size_t)structsize-layout->path_off : 0;
+        const char *path = (const char *)record+layout->path_off;
+        const size_t limit = room < layout->path_max ? room : layout->path_max;
+        size_t length = 0;
+        while (length < limit && path[length]) ++length;
+        if (count == capacity) {
+            const size_t grown = capacity ? capacity*2 : 64;
+            VnodePath *bigger = realloc(paths,grown*sizeof(*paths));
+            if (!bigger) { error = ENOMEM; break; }
+            paths = bigger;
+            capacity = grown;
+        }
+        paths[count].p = path;
+        paths[count].n = length;
+        ++count;
+    }
+    if (!error) {
+        if (count) qsort(paths,count,sizeof(*paths),compare_vnode_path);
+        for (size_t i = 0; i < count;) {
+            size_t end = i+1;
+            while (end < count && !compare_vnode_path(&paths[i],&paths[end])) ++end;
+            const unsigned run = (unsigned)(end-i);
+            ++out->vnode_paths;
+            /* Ascending path order: a later path displaces an earlier one only with a strictly larger count. */
+            unsigned rank = out->top_n;
+            while (rank > 0 && out->top[rank-1].count < run) --rank;
+            if (rank < FD_CENSUS_TOP) {
+                const unsigned last = out->top_n < FD_CENSUS_TOP ? out->top_n : FD_CENSUS_TOP-1;
+                for (unsigned j = last; j > rank; --j) out->top[j] = out->top[j-1];
+                out->top[rank].count = run;
+                keep_path(out->top[rank].path,paths[i].p,paths[i].n);
+                if (out->top_n < FD_CENSUS_TOP) ++out->top_n;
+            }
+            i = end;
+        }
+    }
+    free(paths);
+    if (error) memset(out,0,sizeof(*out));
+    return error;
+}
+
+static size_t formatted_length(int written, size_t cap)
+{
+    if (written < 0) return 0;
+    return (size_t)written < cap ? (size_t)written : cap-1;
+}
+
+size_t fd_census_format_summary(char *out, size_t cap, const char *prefix, const FdCensus *census, long long nofile_soft)
+{
+    if (!cap) return 0;
+    return formatted_length(snprintf(out,cap,
+        "%s own-fds status=0 total=%u vnode=%u socket=%u pipe=%u kqueue=%u shm=%u other=%u special=%u vnode_paths=%u nofile_soft=%lld",
+        prefix,census->total,census->kind[FD_CENSUS_VNODE],census->kind[FD_CENSUS_SOCKET],census->kind[FD_CENSUS_PIPE],
+        census->kind[FD_CENSUS_KQUEUE],census->kind[FD_CENSUS_SHM],census->kind[FD_CENSUS_OTHER],census->special,
+        census->vnode_paths,nofile_soft),cap);
+}
+
+size_t fd_census_format_top(char *out, size_t cap, const char *prefix, const FdCensus *census, unsigned rank)
+{
+    if (!cap) return 0;
+    if (rank >= census->top_n) { out[0] = 0; return 0; }
+    return formatted_length(snprintf(out,cap,"%s own-fds vnode-top rank=%u count=%u path=%s",
+        prefix,rank+1,census->top[rank].count,census->top[rank].path),cap);
+}
+
+size_t fd_census_format_failure(char *out, size_t cap, const char *prefix, int status, size_t required)
+{
+    if (!cap) return 0;
+    return formatted_length(snprintf(out,cap,"%s own-fds status=%d required=%zu",prefix,status,required),cap);
+}
+
+long long fd_nofile_soft(void)
+{
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_NOFILE,&limit)) return -2;
+    return limit.rlim_cur == RLIM_INFINITY ? -1 : (long long)limit.rlim_cur;
+}
+
+#if defined(INNEROS_PS5) || defined(__FreeBSD__)
+#define FD_CENSUS_MAP_MAX (64u*1024u*1024u)
+_Static_assert(KF_TYPE_VNODE == FD_KF_VNODE && KF_TYPE_SOCKET == FD_KF_SOCKET && KF_TYPE_PIPE == FD_KF_PIPE &&
+    KF_TYPE_FIFO == FD_KF_FIFO && KF_TYPE_KQUEUE == FD_KF_KQUEUE && KF_TYPE_SHM == FD_KF_SHM,
+    "fd_census.h KF_TYPE values differ from the SDK's sys/user.h");
+_Static_assert(offsetof(struct kinfo_file,kf_structsize) == 0,"kf_structsize must lead the kinfo_file record");
+/* Verified against Sony's 10.60 kernel (kernel_1060.bin): the kern.proc.filedesc handler (raw 0x74b940 -> 0x74aa50 with flags 1) fills a 0x570-byte record: kf_type at +4,
+ * kf_fd at +8, kf_path at +0x170, and kf_structsize = ((strlen(path) & ~7) + 0x178) per record (0x570 when no path).  The parser steps by kf_structsize. */
+_Static_assert(offsetof(struct kinfo_file,kf_type) == 4 && offsetof(struct kinfo_file,kf_fd) == 8 && offsetof(struct kinfo_file,kf_path) == 0x170 &&
+    sizeof(struct kinfo_file) == 0x570,"the SDK's kinfo_file differs from the layout verified in Sony's kernel");
+
+int fd_census_sample(FdCensus *out, size_t *required)
+{
+    static const FdCensusLayout layout = {
+        .type_off = offsetof(struct kinfo_file,kf_type),
+        .fd_off = offsetof(struct kinfo_file,kf_fd),
+        .path_off = offsetof(struct kinfo_file,kf_path),
+        .path_max = sizeof(((struct kinfo_file *)0)->kf_path),
+    };
+    int mib[] = {CTL_KERN,KERN_PROC,KERN_PROC_FILEDESC,getpid()};
+    size_t size = 0;
+    *required = 0;
+    if (sysctl(mib,4,NULL,&size,NULL,0)) return errno ? errno : EIO;
+    *required = size;
+    if (!size || size > FD_CENSUS_MAP_MAX/2) return size ? E2BIG : EIO;
+    size += size/2;   /* descriptors opened between the two calls */
+    *required = size;
+    char *records = malloc(size);
+    if (!records) return ENOMEM;
+    int error = sysctl(mib,4,records,&size,NULL,0) ? (errno ? errno : EIO) : fd_census_parse(records,size,&layout,out);
+    free(records);
+    return error;
+}
+#elif defined(__linux__)
+/* /proc/self/fd holds one link per descriptor: build the records fd_census_parse reads. */
+typedef struct { int structsize, type, fd; char path[PATH_MAX+1]; } LinuxRecord;
+
+static int linux_type(const char *target)
+{
+    if (!strncmp(target,"socket:[",8)) return FD_KF_SOCKET;
+    if (!strncmp(target,"pipe:[",6)) return FD_KF_PIPE;
+    if (!strcmp(target,"anon_inode:[eventpoll]")) return FD_KF_KQUEUE;
+    if (!strncmp(target,"/memfd:",7) || !strncmp(target,"/dev/shm/",9)) return FD_KF_SHM;
+    return target[0] == '/' ? FD_KF_VNODE : 0;
+}
+
+int fd_census_sample(FdCensus *out, size_t *required)
+{
+    static const FdCensusLayout layout = {
+        .type_off = offsetof(LinuxRecord,type),.fd_off = offsetof(LinuxRecord,fd),
+        .path_off = offsetof(LinuxRecord,path),.path_max = PATH_MAX+1};
+    *required = 0;
+    DIR *dir = opendir("/proc/self/fd");
+    if (!dir) return errno ? errno : EIO;
+    const int own = dirfd(dir);
+    unsigned char *records = NULL;
+    size_t size = 0, capacity = 0;
+    int error = 0;
+    struct dirent *entry;
+    while (!error && (entry = readdir(dir))) {
+        char *end;
+        const long fd = strtol(entry->d_name,&end,10);
+        if (end == entry->d_name || *end || fd < 0 || fd == own) continue;
+        LinuxRecord record = {.type = 0,.fd = (int)fd};
+        const ssize_t n = readlinkat(own,entry->d_name,record.path,PATH_MAX);
+        if (n < 0) continue;   /* closed since the directory was read */
+        record.path[n] = 0;
+        record.type = linux_type(record.path);
+        const size_t length = offsetof(LinuxRecord,path)+(size_t)n+1;
+        record.structsize = (int)((length+7) & ~(size_t)7);
+        if (size+(size_t)record.structsize > capacity) {
+            const size_t grown = (size+(size_t)record.structsize)*2;
+            unsigned char *bigger = realloc(records,grown);
+            if (!bigger) { error = ENOMEM; break; }
+            records = bigger;
+            capacity = grown;
+        }
+        memset(records+size,0,(size_t)record.structsize);
+        memcpy(records+size,&record,length);
+        size += (size_t)record.structsize;
+    }
+    closedir(dir);
+    *required = size;
+    if (!error) error = fd_census_parse(records,size,&layout,out);
+    free(records);
+    return error;
+}
+#else
+int fd_census_sample(FdCensus *out, size_t *required)
+{
+    memset(out,0,sizeof(*out));
+    *required = 0;
+    return ENOSYS;
+}
+#endif
+
+void fd_census_report(Ring *ring)
+{
+    char line[512];
+    FdCensus census;
+    size_t required;
+    int error = fd_census_sample(&census,&required);
+    if (error == ENOSYS) return;
+    if (error) {
+        fd_census_format_failure(line,sizeof(line),"manager:",error,required);
+        log_line(ring,"manager","info",line);
+        return;
+    }
+    fd_census_format_summary(line,sizeof(line),"manager:",&census,fd_nofile_soft());
+    log_line(ring,"manager","info",line);
+    for (unsigned rank = 0; rank < census.top_n; ++rank) {
+        fd_census_format_top(line,sizeof(line),"manager:",&census,rank);
+        log_line(ring,"manager","info",line);
+    }
+}
+
+void fd_census_tick(Ring *ring)
+{
+    static uint64_t next;
+    const uint64_t now = mono_ms();
+    if (now < next) return;
+    next = now+FD_CENSUS_PERIOD_MS;
+    fd_census_report(ring);
+}
