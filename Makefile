@@ -79,6 +79,14 @@ $(BUILD)/host/reserve-test: manager/tests/reserve_host.c $(filter-out manager/sr
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) -DIO_NO_FALLOCATE $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
 
+.PHONY: test-bfs
+test-bfs: $(BUILD)/host/bfs-write-test
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; $(BUILD)/host/bfs-write-test "$$tmp"
+
+$(BUILD)/host/bfs-write-test: manager/tests/bfs_write_host.c manager/bundle/extract.c $(filter-out manager/src/main.c,$(COMMON)) $(HOST) $(HEADERS) $(ASSETS)
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) -DIO_NO_FALLOCATE -Imanager/bundle $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
+
 $(BUILD)/host/ws-test: manager/tests/ws_host.c $(filter-out manager/src/main.c,$(COMMON)) $(HOST) $(HEADERS) $(ASSETS)
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@

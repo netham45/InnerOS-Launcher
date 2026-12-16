@@ -4,6 +4,12 @@
  * wrap handling, and the once-per-boot driver with a fake device, kernel reader and coredump directory.
  * argv[1] = scratch directory, argv[2] = fixture path, optional argv[3] = kernel-10.60-data.bin to compare against in full. */
 #include "boot_forensics.h"
+#include "inneros.h"
+#include "ps5_panicdump_fmt.h"
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <sys/socket.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -253,6 +259,201 @@ static void test_run(const char *dir, const char *fixture)
     CHECK(m && !strcmp(body,"boot-3\n"));
 }
 
+/* ---- FCRAM panic dump ---- */
+#define FAKE_TEXT UINT64_C(0xffffffff91000000)
+#define FAKE_SOFTC UINT64_C(0xffffffff9a000000)
+#define FAKE_BAR UINT64_C(0xfffffe0010000000)
+
+typedef struct {
+    unsigned char *region; /* PDF_REGION_LEN bytes */
+    uint64_t softc_value, bar_value;
+    uint64_t lo, hi;       /* lowest/highest address read */
+    unsigned bad_reads;    /* reads outside the allowed windows */
+    unsigned region_reads; /* reads inside the FCRAM window */
+} FakeKernel;
+
+static void put32(unsigned char *b, size_t o, uint32_t v) { for (int i = 0; i < 4; ++i) b[o+i] = (unsigned char)(v >> (8*i)); }
+static void put64(unsigned char *b, size_t o, uint64_t v) { put32(b,o,(uint32_t)v); put32(b,o+4,(uint32_t)(v >> 32)); }
+
+/* Encoder from the format header: two sections, correct CRCs, state COMPLETE. */
+static size_t build_dump(unsigned char *region, uint64_t seq, uint32_t state)
+{
+    memset(region,0,0x2000);
+    size_t at = PDF_HDR_BYTES;
+    struct { uint32_t type, len; } sec[2] = {{PDF_S_PANICTEXT,sizeof(struct pdf_panictext)},{PDF_S_REGS,sizeof(struct pdf_regs)}};
+    for (unsigned i = 0; i < 2; ++i) {
+        put32(region,PDF_OFF_SECTAB+16*i,sec[i].type);
+        put32(region,PDF_OFF_SECTAB+16*i+8,(uint32_t)at);
+        put32(region,PDF_OFF_SECTAB+16*i+12,sec[i].len);
+        memset(region+at,(int)(0x40+i),sec[i].len);
+        if (i == 0) strcpy((char *)region+at+16,"fake panic: ud2");
+        at += sec[i].len;
+    }
+    put64(region,PDF_OFF_MAGIC,PDF_MAGIC);
+    put32(region,PDF_OFF_VERSION,PDF_VERSION); put32(region,PDF_OFF_HDRSIZE,PDF_HDR_BYTES);
+    put64(region,PDF_OFF_SEQ,seq); put64(region,PDF_OFF_TSC,123456789); put64(region,PDF_OFF_TEXT_BASE,FAKE_TEXT);
+    put32(region,PDF_OFF_FW,0x10600006); put32(region,PDF_OFF_MODE,PDF_MODE_GRACEFUL);
+    put32(region,PDF_OFF_TOTAL_LEN,(uint32_t)at); put32(region,PDF_OFF_NSEC,2); put32(region,PDF_OFF_ENTRY,PDF_ENTRY_VPANIC);
+    put64(region,PDF_OFF_TSC_END,123999999);
+    put32(region,PDF_OFF_DATA_CRC,pdf_crc32_final(pdf_crc32_update(PDF_CRC_INIT,region+PDF_HDR_BYTES,at-PDF_HDR_BYTES)));
+    put32(region,PDF_OFF_STATE,state);
+    put32(region,PDF_OFF_S2+0,0x3f); put32(region,PDF_OFF_S2+4,0x1f); put32(region,PDF_OFF_S2+12,9);
+    uint32_t crc = pdf_crc32_update(PDF_CRC_INIT,region,PDF_OFF_HDR_CRC);
+    crc = pdf_crc32_update(crc,region+PDF_OFF_SECTAB,PDF_HDR_BYTES-PDF_OFF_SECTAB);
+    put32(region,PDF_OFF_HDR_CRC,pdf_crc32_final(crc));
+    return at;
+}
+
+static int fake_fcram_read(uint64_t address, void *buffer, size_t size, void *context)
+{
+    FakeKernel *k = context;
+    if (address < k->lo) k->lo = address;
+    if (address+size > k->hi) k->hi = address+size;
+    if (address == FAKE_TEXT+PDF_TEXT_SOFTC_OFF && size == 8) { memcpy(buffer,&k->softc_value,8); return 0; }
+    if (address == FAKE_SOFTC+PDF_SOFTC_BAR_OFF && size == 8) { memcpy(buffer,&k->bar_value,8); return 0; }
+    uint64_t start = FAKE_BAR+PDF_REGION_OFF;
+    if (address == FAKE_TEXT+KDATA_SHUTDOWN_CAUSE || address == FAKE_TEXT+KDATA_FCRAM_DUMP_FLAG) { memset(buffer,0,size); return 0; }
+    if (address >= start && address+size <= start+PDF_REGION_LEN) { ++k->region_reads; memcpy(buffer,k->region+(address-start),size); return 0; }
+    ++k->bad_reads;
+    return -1;
+}
+
+static pthread_mutex_t lines_lock = PTHREAD_MUTEX_INITIALIZER;
+static void locked_emit(void *context, const char *line, bool bulk)
+{
+    pthread_mutex_lock(&lines_lock);
+    line_emit(context,line,bulk);
+    pthread_mutex_unlock(&lines_lock);
+}
+
+static const char *find_line(Lines *l, const char *needle)
+{
+    const char *r = NULL;
+    pthread_mutex_lock(&lines_lock);
+    for (size_t i = 0; i < l->n && !r; ++i) if (strstr(l->lines[i],needle)) r = l->lines[i];
+    pthread_mutex_unlock(&lines_lock);
+    return r;
+}
+
+typedef struct { int port; unsigned char *got; size_t length; bool ok; } Receiver;
+
+static void *receive_dump(void *argument)
+{
+    Receiver *r = argument;
+    int fd = socket(AF_INET,SOCK_STREAM,0);
+    struct sockaddr_in a = {.sin_family = AF_INET,.sin_port = htons((uint16_t)r->port),.sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    if (connect(fd,(struct sockaddr *)&a,sizeof(a))) return NULL;
+    for (;;) {
+        unsigned char h[4];
+        size_t have = 0;
+        while (have < 4) { ssize_t n = recv(fd,h+have,4-have,0); if (n <= 0) goto out; have += (size_t)n; }
+        uint32_t len = (uint32_t)h[0] | (uint32_t)h[1] << 8 | (uint32_t)h[2] << 16 | (uint32_t)h[3] << 24;
+        if (!len) { r->ok = true; break; }
+        if (len > 0x10000 || r->length+len > PDF_REGION_LEN) goto out;
+        for (size_t got = 0; got < len; ) { ssize_t n = recv(fd,r->got+r->length+got,len-got,0); if (n <= 0) goto out; got += (size_t)n; }
+        r->length += len;
+    }
+out:
+    close(fd);
+    return NULL;
+}
+
+static void test_fcram(const char *dir)
+{
+    char consumed[512], device[512], state[512], marker[512];
+    snprintf(consumed,sizeof(consumed),"%s/fcram-consumed",dir);
+    snprintf(device,sizeof(device),"%s/none",dir);
+    snprintf(state,sizeof(state),"%s/fstate",dir);
+    snprintf(marker,sizeof(marker),"%s/fmarker",dir);
+    FakeKernel k = {.region = calloc(1,PDF_REGION_LEN),.softc_value = FAKE_SOFTC,.bar_value = FAKE_BAR,.lo = UINT64_MAX};
+    size_t total = build_dump(k.region,7,PDF_STATE_COMPLETE);
+    CHECK(pdf_check(k.region,PDF_REGION_LEN) == PDF_CHECK_OK);
+    static Lines out;
+    BootForensics bf = {.log_device = device,.coredump_dir = dir,.state_file = state,.marker_file = marker,.boot_id = "f-1",
+        .kernel_base = FAKE_TEXT,.read_kernel = fake_fcram_read,.read_context = &k,.emit = locked_emit,.emit_context = &out,
+        .consumed_file = consumed,.fcram_serve = true,.fcram_port = 0,.fcram_wait_ms = 10000};
+    CHECK(boot_forensics_run(&bf));
+    const char *summary = find_line(&out,"fcram-dump seq=7 tsc=123456789");
+    CHECK(summary && strstr(summary,"mode=graceful") && strstr(summary,"entry=1") && strstr(summary,"total_len=") &&
+          strstr(summary,"updates=9 started=0x3f done=0x1f failed=0x0"));
+    const char *serving = find_line(&out,"fcram-dump serving seq=7");
+    const char *p = serving ? strstr(serving,"tcp port ") : NULL;
+    CHECK(p != NULL);
+    if (p) {
+        Receiver r = {.port = atoi(p+9),.got = calloc(1,PDF_REGION_LEN)};
+        pthread_t t;
+        pthread_create(&t,NULL,receive_dump,&r);
+        pthread_join(t,NULL);
+        boot_forensics_join();
+        CHECK(r.ok && r.length == total && !memcmp(r.got,k.region,total));
+        free(r.got);
+    }
+    CHECK(find_line(&out,"fcram-dump received seq=7"));
+    char *saved = read_small(consumed,256,&(size_t){0});
+    CHECK(saved && strstr(saved,"7 123456789 "));
+    free(saved);
+    /* every kernel read of the dump stayed inside softc/BAR words or the 4 MiB window */
+    CHECK(k.bad_reads == 0);
+
+    /* next boot: same dump, already consumed -> summary only, no sender */
+    memset(&out,0,sizeof(out));
+    bf.boot_id = "f-2";
+    CHECK(boot_forensics_run(&bf));
+    CHECK(find_line(&out,"already-consumed") && !find_line(&out,"serving"));
+
+    /* a new dump with another seq is served again; a flipped data byte is rejected */
+    memset(&out,0,sizeof(out));
+    build_dump(k.region,8,PDF_STATE_COMPLETE);
+    k.region[PDF_HDR_BYTES+3] ^= 1;
+    bf.boot_id = "f-3";
+    CHECK(boot_forensics_run(&bf));
+    CHECK(find_line(&out,"fcram-dump rejected: check=data-crc seq=8") && !find_line(&out,"serving"));
+
+    /* torn (WRITING) state, foreign (no magic), CONSUMED stamp */
+    memset(&out,0,sizeof(out));
+    build_dump(k.region,9,PDF_STATE_WRITING);
+    bf.boot_id = "f-4";
+    CHECK(boot_forensics_run(&bf));
+    CHECK(find_line(&out,"present but not usable: state=0x54495257"));
+    memset(&out,0,sizeof(out));
+    memset(k.region,0,0x400);
+    bf.boot_id = "f-5";
+    CHECK(boot_forensics_run(&bf));
+    CHECK(find_line(&out,"fcram-dump none"));
+    memset(&out,0,sizeof(out));
+    build_dump(k.region,10,PDF_STATE_CONSUMED);
+    bf.boot_id = "f-6";
+    CHECK(boot_forensics_run(&bf));
+    CHECK(find_line(&out,"fcram-dump seq=10") && find_line(&out,"already-consumed") && !find_line(&out,"serving"));
+
+    /* softc / BAR sanity: zero or non-kernel pointers are refused before any region read */
+    memset(&out,0,sizeof(out));
+    k.softc_value = 0;
+    bf.boot_id = "f-7";
+    k.region_reads = 0;
+    CHECK(boot_forensics_run(&bf));
+    CHECK(find_line(&out,"fcram softc is 0x0") && k.region_reads == 0);
+    memset(&out,0,sizeof(out));
+    k.softc_value = FAKE_SOFTC; k.bar_value = 0;
+    bf.boot_id = "f-8";
+    CHECK(boot_forensics_run(&bf));
+    CHECK(find_line(&out,"BAR mapping is 0x0"));
+
+    /* nobody connects: not consumed, thread ends after the wait */
+    memset(&out,0,sizeof(out));
+    k.bar_value = FAKE_BAR;
+    build_dump(k.region,11,PDF_STATE_COMPLETE);
+    bf.boot_id = "f-9";
+    bf.fcram_wait_ms = 200;
+    CHECK(boot_forensics_run(&bf));
+    boot_forensics_join();
+    CHECK(find_line(&out,"no connection within 200 ms"));
+    saved = read_small(consumed,256,&(size_t){0});
+    CHECK(saved && !strstr(saved,"11 123456789"));
+    free(saved);
+    free(k.region);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) { fprintf(stderr,"usage: %s scratch-dir fixture [kernel-data.bin]\n",argv[0]); return 2; }
@@ -260,6 +461,7 @@ int main(int argc, char **argv)
     test_newer_logic();
     test_wrap_and_truncation();
     test_run(argv[1],argv[2]);
+    test_fcram(argv[1]);
     if (!failures) puts("boot forensics ok");
     return failures ? 1 : 0;
 }

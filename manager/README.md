@@ -16,8 +16,12 @@ The global booleans in `manager.yaml` are `profiling.core_rec` (core PF recorder
 and banks), `profiling.core_prof` (core profiler/task sampler),
 `profiling.core_coord` (core coordinator/printer threads), `profiling.comp`
 (compositor recorder), `profiling.gpud` (GPU daemon recorder), `profiling.radv`
-(RADV GPU timestamps), `profiling.venus` (Venus PF), and `profiling.hcpu`
-(compositor host-CPU/hardware sampler). Absent keys default to true.
+(RADV GPU timestamps), `profiling.venus` (Venus PF), `profiling.hcpu`
+(compositor host-CPU/hardware sampler), `profiling.core_hostwait` (where disk host
+calls wait inside the kernel) and `profiling.gasp` (last-gasp UDP datagrams to the
+PC collector: core vitals every 50 ms, the crash detector, clocks and temperatures;
+the PC collector must say hello on UDP 9535, ps5/gasp_collector.py). Absent keys
+default to true.
 
 `GET /api/settings` returns the values under `profiling`. Include a `profiling`
 object with any subset of these boolean names in `POST /api/settings`, together
@@ -119,6 +123,8 @@ followed by up to five `manager: own-fds vnode-top rank=R count=N path=<path>` l
 ## Shared swap
 
 Use **Settings → Swap size (GiB) → Apply swap size** to resize shared swap. Stop any running Linux or installer session first. Enter `0` to disable and remove swap. The manager shows preallocation progress over the whole swap device. On the console it zero-fills the image with plain writes: `posix_fallocate` is syscall 530, which is nosys on firmware 10.60 and raises SIGSYS (the manager also ignores SIGSYS, so any other nosys stub returns `ENOSYS` instead of killing it). The Linux host build uses `posix_fallocate`. Resizing to a nonzero size needs room for the replacement before the old storage is removed.
+
+**BFS write rule.** Sony's BFS (`/user`, so `/data/inneros`) maps the blocks of a write call that covers more than one 64 KiB block and contains a hole without persisting the free bitmap; an unclean stop then forces fsck and may factory-reset the console. Every manager write that can allocate (new files, extended files, appends, zero-fill) therefore stays inside one aligned 64 KiB block per call: `fd_write` splits sequential writes at block edges (from the end for `O_APPEND`), and `io_write_bfs_safe(fd,buf,len,off)` does the same for positional writes. Swap zero-fill, bundle extract (`atomic_write`), root-image import (`root_write`) and the platform copies all use them. Swap and root parts are written one at a time on purpose: BFS serialises allocation, so a writer per part cannot go faster than one writer. `make test-bfs` records every `write`/`pwrite` on a fresh file and fails on a call that crosses a block boundary.
 
 **Free-space reserve.** `/data/inneros` is on the console's user volume, which also holds saves, the system database and update staging. The manager refuses a swap resize, a root-disk grow, a new or restored root disk, or a part allocation that would leave less than the reserve free on that volume: the larger of `reserve_gib` GiB and `reserve_percent` percent of the volume (default `max(32 GiB, 5%)`). A new root disk is sparse, but guest writes can fill it later without the manager seeing them, so its full size counts. Set both in `manager.yaml` (`reserve_gib: 32`, `reserve_percent: 5`) or with `POST /api/settings` fields of the same names; `0` and `0` turn the check off. While a session runs the manager logs `manager: volume free=<bytes> total=<bytes> reserve=<bytes>` every 60 seconds (level `error` and a `BELOW_RESERVE` suffix once free space is under the reserve); it does not stop the session.
 
@@ -225,3 +231,14 @@ Once per boot (marker `/data/inneros/run/forensics-boot` holds the boot id) the 
 
 Failures to open or read are logged with the errno and startup continues. Parser and the log layout: `src/boot_forensics.h`;
 test: `make test-forensics` (optionally `SCEEVENT_DUMP=<kernel-10.60-data.bin>` to also parse the full dump copy).
+
+### Panic dump in FCRAM
+
+If the core left a panic dump at FCRAM `[0x1fa00000, +4 MiB)` (format `src/ps5_panicdump_fmt.h`, a copy of
+`core/target/ps5_diag/ps5_panicdump_fmt.h`), boot forensics reads it with `kernel_copyout` only (softc at kernel text + `0x3c63420`, BAR
+KVA at softc + `0x30`; both must be kernel pointers, and every read stays inside the region), checks magic, state, header and data CRC,
+and logs `manager: fcram-dump seq=… tsc=… mode=… total_len=… sections(type:len)=… s2: …`. An unconsumed intact dump is then served on
+TCP 9632 (the manager listens for 30 minutes) in the `ps5/receive-fcram.py` framing: run
+`receive-fcram.py dump.bin --host <ps5>` (`--offset/--len` save a slice). The dump counts as received only after the receiver closes the
+stream; its seq/tsc/crc go to `/data/inneros/state/fcram-dump-consumed`. FCRAM is never written. 9645 is not used for the file: it is a
+256-line text backlog that drops slow readers.

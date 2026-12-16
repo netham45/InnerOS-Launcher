@@ -58,14 +58,42 @@ int mkdirs(const char *path, mode_t mode)
     return mkdirs_report(path, mode, NULL);
 }
 
+static size_t bfs_chunk(uint64_t pos, size_t n)
+{
+    uint64_t room = IO_BFS_BLOCK - pos % IO_BFS_BLOCK;
+    return n > room ? (size_t)room : n;
+}
+
+/* Positional write; each pwrite stays inside one aligned 64 KiB block. */
+int io_write_bfs_safe(int fd, const void *p, size_t n, off_t off)
+{
+    const char *b = p;
+    if (off < 0) { errno = EINVAL; return -1; }
+    while (n) {
+        ssize_t k = pwrite(fd, b, bfs_chunk((uint64_t)off, n), off);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) { if (!k) errno = EIO; return -1; }
+        b += k; n -= (size_t)k; off += k;
+    }
+    return 0;
+}
+
+/* Sequential write. Seekable files are split at 64 KiB boundaries from the current position (the end for O_APPEND); sockets and
+ * pipes have no position and are written whole. */
 int fd_write(int fd, const void *p, size_t n)
 {
     const char *b = p;
+    off_t pos = -1;
+    if (n) {
+        int flags = fcntl(fd, F_GETFL);
+        pos = lseek(fd, 0, flags >= 0 && (flags & O_APPEND) ? SEEK_END : SEEK_CUR);
+    }
     while (n) {
-        ssize_t k = write(fd, b, n);
+        ssize_t k = write(fd, b, pos >= 0 ? bfs_chunk((uint64_t)pos, n) : n);
         if (k < 0 && errno == EINTR) continue;
         if (k <= 0) { if (!k) errno = EIO; return -1; }
         b += k; n -= (size_t)k;
+        if (pos >= 0) pos += k;
     }
     return 0;
 }

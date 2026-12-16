@@ -141,6 +141,8 @@ static int reserve_fill(int fd, int64_t len)
     static unsigned char zeros[256*1024];
     for (int64_t done=0; done<len;) {
         size_t n=len-done>(int64_t)sizeof(zeros) ? sizeof(zeros) : (size_t)(len-done);
+        size_t room=65536-(size_t)(done%65536); /* one call, one aligned 64 KiB BFS block */
+        if (n>room) n=room;
         ssize_t w=write(fd,zeros,n);
         if (w<0 && errno==EINTR) continue;
         if (w<=0) return w<0 ? errno : EIO;

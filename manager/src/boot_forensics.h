@@ -69,9 +69,17 @@ typedef struct {
     uint64_t kernel_base;     /* KERNEL_ADDRESS_TEXT_BASE */
     ForensicsRead read_kernel; void *read_context;
     ForensicsEmit emit; void *emit_context;
+    /* Panic dump left in FCRAM by the core (ps5_panicdump_fmt.h): validated at boot, summarized, then served once as a file
+     * on a TCP port in the receive-fcram.py framing (u32 length frames of up to 64 KiB, a zero frame ends the stream). */
+    const char *consumed_file; /* seq/tsc/crc of dumps already received; replaces stamping CONSUMED into FCRAM (no FCRAM write) */
+    bool fcram_serve;          /* start the sender thread when an unconsumed intact dump is present */
+    uint16_t fcram_port;       /* 9632; 0 = ephemeral (tests; the port is logged) */
+    unsigned fcram_wait_ms;    /* how long the sender waits for the PC receiver to connect */
 } BootForensics;
 
 /* Once per boot (marker). Never writes anything except the state and marker files; failures are logged and skipped.
  * Returns true if it ran, false if this boot was already done. */
 bool boot_forensics_run(const BootForensics *f);
+/* Tests: wait for the FCRAM sender thread started by boot_forensics_run (no-op if none). Production never calls it. */
+void boot_forensics_join(void);
 #endif

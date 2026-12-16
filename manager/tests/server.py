@@ -12,7 +12,7 @@ import tempfile
 import time
 
 
-PF_NAMES = ('core_rec', 'core_prof', 'core_coord', 'comp', 'gpud', 'radv', 'venus', 'hcpu', 'core_hostwait')
+PF_NAMES = ('core_rec', 'core_prof', 'core_coord', 'comp', 'gpud', 'radv', 'venus', 'hcpu', 'core_hostwait', 'gasp')
 PF_TARGETS = 'kwin_wayland,Xwayland,Borderlands4.exe'
 bad_pf_targets = [None, True, 1, [], {}, 'a,', ',a', 'a,,b', 'a b', 'a/b', 'a\nb', 'é', 'x'*64,
                   'Borderlands4.exe,' + 'x'*64, ','.join(['abcdefghijklmn']*18)]

@@ -89,13 +89,13 @@ static int reserve_image(int fd, uint64_t len, Manager *m, uint64_t prior, uint6
             else if (error != ENOSYS && error != EOPNOTSUPP) return error;
             else {
                 zero_fill = true;
-                if (done && lseek(fd,(off_t)done,SEEK_SET) < 0) return errno;
             }
         }
         /* A sparse swap image can run out of host space during guest writeback. */
         while (done < end) {
             size_t n = end-done > sizeof(zeros) ? sizeof(zeros) : (size_t)(end-done);
-            if (fd_write(fd,zeros,n)) return errno;
+            /* Each call must stay in one aligned 64 KiB BFS block; the helper splits the 256 KiB buffer. */
+            if (io_write_bfs_safe(fd,zeros,n,(off_t)done)) return errno;
             done += n;
         }
         storage_progress(m,"allocating swap",prior+done,total);

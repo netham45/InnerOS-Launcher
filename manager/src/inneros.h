@@ -31,7 +31,7 @@
 #define IO_ERROR 512
 #define IO_MESA_CACHE_MAX 64
 #define IO_MESA_CACHE_DEFAULT "cache"
-#define IO_PF_COUNT 9
+#define IO_PF_COUNT 10
 #define IO_PF_ALL ((1U << IO_PF_COUNT) - 1)
 #define IO_PF_ENV_SIZE 128
 extern const char *const io_pf_names[IO_PF_COUNT];
@@ -103,7 +103,11 @@ int path_make(char *out, const char *root, const char *fmt, ...) __attribute__((
 int mkdirs(const char *path, mode_t mode);
 /* Report each mkdir/lstat result, with errno normalized to zero on success. */
 int mkdirs_report(const char *path, mode_t mode, void (*report)(const char *op, const char *path, int rc, int error));
+/* Sony BFS: one write call that may hold a hole block must be one aligned 64 KiB block or less (a multi-block call over a hole maps the
+ * blocks without persisting the free bitmap). fd_write and io_write_bfs_safe never cross an IO_BFS_BLOCK boundary in one call. */
+#define IO_BFS_BLOCK UINT64_C(65536)
 int fd_write(int fd, const void *p, size_t n);
+int io_write_bfs_safe(int fd, const void *p, size_t n, off_t off);
 int fd_read(int fd, void *p, size_t n);
 int fs_openat(int dir, const char *path, int flags);
 int atomic_write(const char *path, const void *data, size_t n, mode_t mode);

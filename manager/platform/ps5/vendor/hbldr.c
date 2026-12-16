@@ -109,14 +109,17 @@ remount_system_ex(int writable) {
 static int
 write_all(int fd, const void* data, size_t size) {
   const uint8_t* p = data;
+  uint64_t pos = 0; /* callers pass a freshly created file: a call that may hold a hole stays inside one 64 KiB BFS block */
   while(size) {
-    ssize_t n = write(fd, p, size);
+    size_t room = 65536 - (size_t)(pos % 65536);
+    ssize_t n = write(fd, p, size > room ? room : size);
     if(n < 0 && errno == EINTR) continue;
     if(n <= 0) {
       if(n == 0) errno = EIO;
       return -1;
     }
     p += n;
+    pos += (uint64_t)n;
     size -= (size_t)n;
   }
   return 0;

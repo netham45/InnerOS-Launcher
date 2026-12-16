@@ -9,7 +9,7 @@
 #include <sys/un.h>
 #include <yaml.h>
 const char *const io_pf_names[IO_PF_COUNT] = {
-    "core_rec", "core_prof", "core_coord", "comp", "gpud", "radv", "venus", "hcpu", "core_hostwait"
+    "core_rec", "core_prof", "core_coord", "comp", "gpud", "radv", "venus", "hcpu", "core_hostwait", "gasp"
 };
 
 void profiling_env(char out[IO_PF_ENV_SIZE], unsigned enabled)
@@ -442,7 +442,7 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
         !allowed(l,"ring_lines max_mib",problem,"logs") || !allowed(p,"dir",problem,"sockets") ||
         !allowed(d,"servers",problem,"dns")) goto bad;
     bool missing_pf = !has_pf;
-    if (has_pf && !allowed(pf,"core_rec core_prof core_coord comp gpud radv venus hcpu core_hostwait targets",problem,"profiling")) goto bad;
+    if (has_pf && !allowed(pf,"core_rec core_prof core_coord comp gpud radv venus hcpu core_hostwait gasp targets",problem,"profiling")) goto bad;
     c->profiling = IO_PF_ALL;
     for (unsigned i = 0; i < IO_PF_COUNT; ++i) {
         json_object *v;

@@ -426,7 +426,7 @@ function requestError(error) {
         notice(new Error('Your session ended. Enter the current code to connect again.'));
     } else notice(error);
 }
-const profilingNames = ['core_rec', 'core_prof', 'core_coord', 'comp', 'gpud', 'radv', 'venus', 'hcpu', 'core_hostwait'];
+const profilingNames = ['core_rec', 'core_prof', 'core_coord', 'comp', 'gpud', 'radv', 'venus', 'hcpu', 'core_hostwait', 'gasp'];
 async function open() {
     try {
         const cfg = await api('settings');

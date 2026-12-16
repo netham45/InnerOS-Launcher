@@ -280,7 +280,8 @@ static int transfer(const RootDisk *disk, uint64_t at, void *buf, size_t n, bool
             fd = disk->fds[s->first + stripe%s->shape.count];
             if (len > unit-delta) len = unit-delta;
         }
-        if (lseek(fd,(off_t)off,SEEK_SET) < 0 || (write ? fd_write(fd,p,len) : fd_read(fd,p,len))) return -1;
+        if (write) { if (io_write_bfs_safe(fd,p,len,(off_t)off)) return -1; }
+        else if (lseek(fd,(off_t)off,SEEK_SET) < 0 || fd_read(fd,p,len)) return -1;
         p += len; at += len; n -= len;
     }
     return 0;

@@ -200,7 +200,11 @@ static void run_boot_forensics(void)
         .boot_id = boot_id,
         .kernel_base = (uint64_t)KERNEL_ADDRESS_TEXT_BASE,
         .read_kernel = forensics_read,
-        .emit = forensics_emit };
+        .emit = forensics_emit,
+        .consumed_file = IO_ROOT "/state/fcram-dump-consumed",
+        .fcram_serve = true,
+        .fcram_port = 9632,
+        .fcram_wait_ms = 30u*60u*1000u };
     boot_forensics_run(&f);
 }
 
