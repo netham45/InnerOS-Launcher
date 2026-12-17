@@ -126,7 +126,7 @@
             <form id="edit" class="form-body">
                 <div class="fields">
                     <label class="field full">Display name <input name="name" maxlength="96" required></label>
-                    <div class="field"><span>Disk size</span><div class="disk-size"><output id="disk-size"></output><button id="grow-open" type="button" aria-expanded="false" aria-controls="grow-form">Grow</button><button id="convert-disk" type="button" hidden>Convert to stripes</button><button id="prealloc-disk" type="button" hidden title="Allocate every empty block of this disk's files on the SSD now, instead of one block at a time while Linux writes (the installation must be stopped).">Allocate holes</button></div></div>
+                    <div class="field"><span>Disk size</span><div class="disk-size"><output id="disk-size"></output><button id="grow-open" type="button" aria-expanded="false" aria-controls="grow-form">Grow</button><button id="convert-disk" type="button" hidden>Convert to stripes</button></div></div>
                     <div class="field full memory-split">
                         <label for="edit-memory">Memory split</label>
                         <input id="edit-memory" name="memory_split" type="range" min="1" max="10" value="5">
@@ -157,7 +157,6 @@
                     <label class="setting-row"><span>Wait for the PC log collector<small>The manager listens on TCP 9634 for the PC loader collector (ps5/loader_ack_collector.py) and starts the loader once it is connected. </small></span><input name="wait_for_pc_collector" type="checkbox" class="switch"></label>
                     <label class="setting-row"><span>Use all CPU cores<small>Linux uses all 16 CPU threads, including the ones the PS5 reserves for the system. Off: the 13 game cores only. Applies on the next launch.</small></span><input name="cpus" type="checkbox" class="switch"></label>
                     <label class="setting-row"><span>Shader cache folder<small>Use a new folder for a cold cache on the next launch. Use cache to return to the default.</small></span><input name="mesa_cache" type="text" size="12" maxlength="64" value="cache" autocapitalize="off" spellcheck="false"></label>
-                    <label class="setting-row"><span>Failed-unit diagnostic report (next runs)<small>Print a one-time report on failing Linux services to the console log on each launch. Turn off after the diagnostic run.</small></span><input name="failed_unit_diag" type="checkbox" class="switch"></label>
                     <h2>Profiling</h2>
                     <p class="lead">Capture these profiling subsystems on the next launch. Disable one at a time to isolate a crash; keep the others enabled.</p>
                     <label class="setting-row"><span>Core recorder (core_rec)<small>Core PF recorder and banks.</small></span><input name="core_rec" type="checkbox" class="switch"></label>
@@ -172,14 +171,6 @@
                     <label class="setting-row"><span>Last-gasp datagrams (gasp)<small>Sends the console's final state (core vitals, crash detector, clocks and temperatures) to the PC by UDP while the log stream is busy.</small></span><input name="gasp" type="checkbox" class="switch"></label>
                     <label class="setting-row"><span>Detailed-trace targets (targets)<small>Comma-separated process names (1–63 characters each) traced in detail. Names longer than 15 characters match by their first 15 characters. Default kwin_wayland,Xwayland,Borderlands4.exe; leave blank for the kernel default targets.</small></span><input name="pf_targets" type="text" size="24" maxlength="255" value="kwin_wayland,Xwayland,Borderlands4.exe" autocapitalize="off" spellcheck="false"></label>
                     <label id="autoload-setting" class="setting-row" hidden><span>Start InnerOS with Payload Manager<small>Applies immediately and also turns on the other entries in Payload Manager’s autoload list.</small></span><input type="checkbox" id="autoload" class="switch"></label>
-                    <label class="setting-row"><span>Batch BFS disk writes<small id="bfs-batch-note">Lets Linux write several blocks at once into empty areas of its disks on /user (root, data and swap) instead of one block per call. Applies on the next launch.</small></span><input name="bfs_batch" type="checkbox" class="switch"></label>
-                    <label class="setting-row"><span>Preallocate disks<small id="prealloc-note">New root and swap disks are allocated on the SSD in one step at creation, and a written-map keeps Linux from reading blocks it never wrote, instead of allocating block by block while Linux writes. Existing installations get it with Allocate holes in their edit panel. Applies to disks created or allocated afterwards.</small></span><input name="prealloc" type="checkbox" class="switch"></label>
-                    <label class="setting-row"><span>Kernel panic behaviour<small>What the PS5 kernel does on a panic while InnerOS runs. Park: keep the console stopped (default). Immediate: write the crash dump and reset at once. Graceful: write the dump, unmount /user and reset. Applies on the next launch.</small></span><select name="panic_mode"><option value="park">Park</option><option value="immediate">Immediate</option><option value="graceful">Graceful</option></select></label>
-                    <label class="setting-row"><span>Panic test session<small>Console test phases only. Turns on the test actions below for the next launch; this switch turns itself off after that one session.</small></span><input name="panic_test" type="checkbox" class="switch"></label>
-                    <div id="panic-test-rows" hidden>
-                        <label class="setting-row"><span>Synthetic dump<small>Writes a crash dump from a synthetic frame on the next launch, with no panic.</small></span><input name="panic_synth" type="checkbox" class="switch"></label>
-                        <label class="setting-row"><span>Controlled panic<small>Raises a real kernel panic on the next launch. The console follows the panic behaviour above.</small></span><input name="panic_panic" type="checkbox" class="switch"></label>
-                    </div>
                 </div>
                 </form>
             <form id="settings-swap" class="form-body">

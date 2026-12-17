@@ -12,20 +12,6 @@ const char *const io_pf_names[IO_PF_COUNT] = {
     "core_rec", "core_prof", "core_coord", "comp", "gpud", "radv", "venus", "hcpu", "core_hostwait", "gasp"
 };
 
-const char *const io_panic_modes[IO_PANIC_MODES] = {"park", "immediate", "graceful"};
-
-int panic_mode_parse(const char *name, size_t len)
-{
-    for (int i = 0; i < IO_PANIC_MODES; ++i)
-        if (strlen(io_panic_modes[i]) == len && !memcmp(name,io_panic_modes[i],len)) return i;
-    return -1;
-}
-
-unsigned panic_ctl(const Settings *c)
-{
-    return (c->panic_mode + 1u) | (c->panic_test && c->panic_synth ? 4u : 0u) | (c->panic_test && c->panic_panic ? 8u : 0u);
-}
-
 void profiling_env(char out[IO_PF_ENV_SIZE], unsigned enabled)
 {
     char *p = out;
@@ -409,7 +395,7 @@ json_object *settings_json(const Settings *c)
 {
     json_object *o = json_object_new_object(), *h = json_object_new_object(), *s = json_object_new_object(),
         *l = json_object_new_object(), *p = json_object_new_object(), *d = json_object_new_object(),
-        *pf = json_object_new_object(), *a = json_object_new_array(), *dk = json_object_new_object();
+        *pf = json_object_new_object(), *a = json_object_new_array();
 #define ADD(obj, key, type, val) json_object_object_add(obj,key,json_object_new_##type(val))
     ADD(h,"bind",string,c->bind); ADD(h,"port",int,c->port);
     ADD(s,"wait_for_pc_collector",boolean,c->wait_for_pc_collector);
@@ -421,17 +407,9 @@ json_object *settings_json(const Settings *c)
         ADD(pf,io_pf_names[i],boolean,!!(c->profiling & (1U << i)));
     ADD(pf,"targets",string,c->pf_targets);
     json_object_object_add(o,"profiling",pf);
-    ADD(dk,"bfs_batch",boolean,c->bfs_batch);
-    ADD(dk,"prealloc",boolean,c->prealloc);
-    json_object_object_add(o,"disk",dk);
-    json_object *pn = json_object_new_object();
-    ADD(pn,"mode",string,io_panic_modes[c->panic_mode]);
-    ADD(pn,"test",boolean,c->panic_test); ADD(pn,"synth",boolean,c->panic_test && c->panic_synth); ADD(pn,"panic",boolean,c->panic_test && c->panic_panic);
-    json_object_object_add(o,"panic",pn);
     json_object_object_add(o,"http",h); json_object_object_add(o,"streamer",s);
     json_object_object_add(o,"logs",l); json_object_object_add(o,"sockets",p); json_object_object_add(o,"dns",d);
     ADD(o,"autoload_offered",boolean,c->autoload_offered);
-    ADD(o,"failed_unit_diag",boolean,c->failed_unit_diag);
     ADD(o,"swap_gib",int64,c->swap_gib);
     ADD(o,"reserve_gib",int64,(int64_t)c->reserve_gib); ADD(o,"reserve_percent",int64,(int64_t)c->reserve_percent);
     ADD(o,"cpus",string,c->all_cpus ? "all" : "game");
@@ -518,38 +496,12 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     bool has_mesa_cache = json_object_object_get_ex(o,"mesa_cache",&cache_value);
     const char *cache = has_mesa_cache ? mesa_cache_name(cache_value) : IO_MESA_CACHE_DEFAULT;
     CHECK("mesa_cache",cache);
-    json_object *diag;
-    bool has_diag = json_object_object_get_ex(o,"failed_unit_diag",&diag);
-    CHECK("failed_unit_diag",!has_diag || json_object_is_type(diag,json_type_boolean));
-    json_object *disk = NULL, *batch = NULL;
-    bool has_disk = json_object_object_get_ex(o,"disk",&disk);
-    CHECK("disk",!has_disk || json_object_is_type(disk,json_type_object));
-    if (has_disk && !allowed(disk,"bfs_batch prealloc",problem,"disk")) goto bad;
-    bool has_batch = has_disk && json_object_object_get_ex(disk,"bfs_batch",&batch);
-    CHECK("disk.bfs_batch",!has_batch || json_object_is_type(batch,json_type_boolean));
-    json_object *prealloc = NULL;
-    bool has_prealloc = has_disk && json_object_object_get_ex(disk,"prealloc",&prealloc);
-    CHECK("disk.prealloc",!has_prealloc || json_object_is_type(prealloc,json_type_boolean));
-    json_object *pn = NULL, *pv;
-    bool has_panic = json_object_object_get_ex(o,"panic",&pn);
-    CHECK("panic",!has_panic || json_object_is_type(pn,json_type_object));
-    if (has_panic && !allowed(pn,"mode test synth panic",problem,"panic")) goto bad;
-    int panic_mode = IO_PANIC_PARK;
-    bool panic_flag[3] = {false,false,false};
-    if (has_panic && json_object_object_get_ex(pn,"mode",&pv))
-        panic_mode = json_object_is_type(pv,json_type_string) ? panic_mode_parse(json_object_get_string(pv),(size_t)json_object_get_string_len(pv)) : -1;
-    CHECK("panic.mode",panic_mode >= 0);
-    static const char *const panic_flag_names[3] = {"test","synth","panic"};
-    for (unsigned i = 0; has_panic && i < 3; ++i) {
-        if (!json_object_object_get_ex(pn,panic_flag_names[i],&pv)) continue;
-        if (!json_object_is_type(pv,json_type_boolean)) { snprintf(problem,IO_ERROR,"panic.%s: invalid or missing value",panic_flag_names[i]); goto bad; }
-        panic_flag[i] = json_object_get_boolean(pv);
-    }
-    const bool panic_test = panic_flag[0], panic_synth = panic_flag[1], panic_panic = panic_flag[2];
     bool old_browser = json_object_object_get_ex(o,"open_browser",&legacy);
     CHECK("open_browser",!old_browser || json_object_is_type(legacy,json_type_boolean));
     bool old_linear = json_object_object_get_ex(o,"venus_linear",&legacy);
-    bool migrate = old_browser || old_linear;
+    /* failed_unit_diag, disk (bfs_batch, prealloc) and panic (mode, test, synth, panic) are gone: older files carrying them are accepted and rewritten without them. */
+    bool removed = json_object_object_get_ex(o,"failed_unit_diag",&legacy) | json_object_object_get_ex(o,"disk",&legacy) | json_object_object_get_ex(o,"panic",&legacy);
+    bool migrate = old_browser || old_linear || removed;
     CHECK("dns.servers",json_object_is_type(a,json_type_array) && json_object_array_length(a) >= 1 && json_object_array_length(a) <= 8);
     c->dns_count = json_object_array_length(a);
     for (unsigned i = 0; i < c->dns_count; ++i) {
@@ -567,15 +519,8 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     c->autoload_offered = json_object_get_boolean(field(o,"autoload_offered"));
     c->all_cpus = all_cpus;
     strcpy(c->mesa_cache,cache);
-    c->failed_unit_diag = has_diag && json_object_get_boolean(diag);
-    c->bfs_batch = has_batch ? json_object_get_boolean(batch) : true;
-    c->prealloc = has_prealloc && json_object_get_boolean(prealloc);
-    c->panic_mode = (unsigned)panic_mode;
-    c->panic_test = panic_test;
-    c->panic_synth = panic_test && panic_synth;   /* the test bits are inert without the explicit test toggle */
-    c->panic_panic = panic_test && panic_panic;
     json_object_put(o);
-    if ((migrate || missing_pf || !has_batch || !has_cpus || !has_mesa_cache || !has_diag || !has_collector || has_old_wait || has_old_timeout) &&
+    if ((migrate || missing_pf || !has_cpus || !has_mesa_cache || !has_collector || has_old_wait || has_old_timeout) &&
         settings_save(path,c)) {
         snprintf(problem,sizeof(problem),"Could not migrate manager settings: %s",strerror(errno));
         with_location(path,problem,error);

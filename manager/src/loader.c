@@ -9,7 +9,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-int loader_request(const char *blob, const char *config, unsigned pdump)
+int loader_request(const char *blob, const char *config)
 {
     unsigned char b[128];
     int fd = open(blob,O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
@@ -18,16 +18,13 @@ int loader_request(const char *blob, const char *config, unsigned pdump)
     close(fd);
     if (rc) return -1;
     if (memcmp(b,"PS5BLB1",8) || memcmp(b+8,"\1\0\1\0\200\0\0\0",8)) { errno = EINVAL; return -1; }
-    if (pdump > 255) { errno = EINVAL; return -1; }
-    char line[160];
-    int head = pdump ? snprintf(line,sizeof(line),"mode=core stage=2 prepare=1 pdump=%u digest=",pdump) : snprintf(line,sizeof(line),"mode=core stage=2 prepare=1 digest=");
-    size_t offset = (size_t)head;
+    char line[] = "mode=core stage=2 prepare=1 digest=0000000000000000000000000000000000000000000000000000000000000000\n";
+    size_t offset = (size_t)(strstr(line,"digest=")-line)+7;
     const char *hex = "0123456789abcdef";
     for (size_t i = 0; i < 32; ++i) {
         line[offset+2*i] = hex[b[96+i] >> 4]; line[offset+2*i+1] = hex[b[96+i] & 15];
     }
-    line[offset+64] = '\n';
-    return atomic_write(config,line,offset+65,0600);
+    return atomic_write(config,line,sizeof(line)-1,0600);
 }
 
 static bool data_line(const char *s)

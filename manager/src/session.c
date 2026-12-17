@@ -28,40 +28,9 @@ static bool image(const char *path, bool writeable)
     return image_stat(path,writeable,&st);
 }
 
-
-/* The "disk.N.written=<sidecar>" line of a disk whose part files have a 'written' sidecar (prealloc.c): 0 bytes when it has none, -1 (error set) when it has one the launch cannot use safely.
- * A mismatching sidecar is first replaced by its staged successor (root.written.new: a grow whose last rename did not happen).  Blocks BFS allocated without data read as errors, so a root
- * disk with a sidecar must never boot without it: it needs both components to support it and the sidecar to describe the part files as they are now ("Allocate holes" rebuilds it).
- * The shared swap's sidecar (required = false) only ever hides blocks nobody reads: a stale one is skipped. */
-static int written_line(Manager *m, char *text, size_t capacity, int index, const char *side, const PaList *list, bool required, char error[IO_ERROR])
-{
-    char fresh[PATH_MAX];
-    PaSide s = pa_side_check(side,list->part,list->n,NULL,NULL);
-    if (s == PA_SIDE_ABSENT) return 0;
-    if (s != PA_SIDE_OK && snprintf(fresh,sizeof(fresh),"%s.new",side) < (int)sizeof(fresh) &&
-        pa_side_check(fresh,list->part,list->n,NULL,NULL) == PA_SIDE_OK && !rename(fresh,side) && !sync_parent(side))
-        s = PA_SIDE_OK;
-    if (s != PA_SIDE_OK || !m->written_ok) {
-        if (!required) {
-            if (m->ring) log_line(m->ring,"manager","info","swap written-map skipped (stale or not supported); the swap image is read as before");
-            return 0;
-        }
-        snprintf(error,IO_ERROR,s != PA_SIDE_OK ?
-            "The disk's written-map %s does not match its image files. Run Allocate holes on this installation to rebuild it." :
-            "The disk was preallocated (%s) but the installed core and frontend do not both support disk_written_v1. Install a compatible bundle.",side);
-        return -1;
-    }
-    int k = snprintf(text,capacity,"disk.%d.written=%s\n",index,side);
-    return k < 0 || (size_t)k >= capacity ? (errno = E2BIG, -1) : k;
-}
-/* Effective per-disk BFS batch flag: the setting AND both components declare disk_bfs_batch_v1. Recipe token
- * ":bfsbatch" maps to LKL_BOOT_F_DISK_BFS_BATCH (0x10) in the frontend's session.conf parser. */
-bool session_bfs_batch(const Manager *m) { return m->cfg.bfs_batch && m->batch_ok; }
-
 int session_recipe(Manager *m, json_object *c, json_object *state, bool install, Launch *launch, char error[IO_ERROR])
 {
     json_object *storage = field(c,"storage"), *sets = field(storage,IO_ROOT_SETS);
-    const char *bb = session_bfs_batch(m) ? ":bfsbatch" : "";   /* every writable guest disk; :ro disks never write */
     const char *dir = string_field(storage,"dir");
     const char *status = string_field(state,"state");
     if (!status || strcmp(status,install ? "pending" : "complete")) {
@@ -123,24 +92,10 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
         }
         n += root_len;
     } else if (ROOM) n += snprintf(text+n,capacity-(size_t)n,"%s",disk);
-    if (ROOM) n += snprintf(text+n,capacity-(size_t)n,"%s%s%s\n",install ? "" : ":grow",sets ? ":stripe1" : "",bb);
-    if (ROOM) {
-        error[0] = 0; errno = 0;
-        PaList list = {0};
-        char side[PATH_MAX];
-        int k = root_part_list(dir,sets,(uint64_t)json_object_get_int64(field(storage,"disk_gib")),&list) || root_written_path(side,dir) ? -1 :
-            written_line(m,text+n,capacity-(size_t)n,install ? 2 : 0,side,&list,true,error);
-        pa_list_free(&list);
-        if (k < 0) {
-            if (errno == E2BIG) goto too_large;
-            if (!*error) snprintf(error,IO_ERROR,"Root disk part files are not accessible: %s",strerror(errno));
-            return -1;
-        }
-        n += k;
-    }
+    if (ROOM) n += snprintf(text+n,capacity-(size_t)n,"%s%s\n",install ? "" : ":grow",sets ? ":stripe1" : "");
     if (ROOM && install) n += snprintf(text+n,capacity-(size_t)n,
-        "disk.3=%s%s\nroot.part=0\nroot.fstype=squashfs\n"
-        "cmdline.extra=inneros.config_raw=/dev/vdb inneros.result_raw=/dev/vdd\n",raw,bb);
+        "disk.3=%s\nroot.part=0\nroot.fstype=squashfs\n"
+        "cmdline.extra=inneros.config_raw=/dev/vdb inneros.result_raw=/dev/vdd\n",raw);
     else if (ROOM) {
         bool bz = ostree_boot(field(state,"boot"));
         const char *extra = string_field(b,"extra_cmdline");
@@ -157,23 +112,8 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
                 int set = stripe_recipe_set(text+n,capacity-(size_t)n,swap,"stripe",bytes,swap_unit);
                 n = set < 0 ? -1 : n+set;
             }
-            if (ROOM) n += snprintf(text+n,capacity-(size_t)n,":swap:stripe1%s\n",bb);
-        } else if (ROOM && has_swap) n += snprintf(text+n,capacity-(size_t)n,"disk.1=%s:swap%s\n",swap,bb);
-        if (ROOM && (striped || has_swap)) {      /* the shared swap's sidecar, if it has one */
-            PaList swaps = {0};
-            char side[PATH_MAX], file[PATH_MAX];
-            StripeGeometry sg;
-            bool listed = true;
-            if (striped) {
-                listed = !stripe_geometry(m->cfg.swap_gib * IO_GIB,swap_unit,&sg);
-                for (size_t i = 0; listed && i < sg.count; ++i)
-                    listed = !path_make(file,swap,"stripe-%zu.img",i) && !pa_list_add(&swaps,file,stripe_part_size(&sg,i));
-            } else listed = !pa_list_add(&swaps,swap,m->cfg.swap_gib * IO_GIB);
-            int k = listed && !path_make(side,m->root,IO_SWAP_WRITTEN) ? written_line(m,text+n,capacity-(size_t)n,1,side,&swaps,false,error) : 0;
-            pa_list_free(&swaps);
-            if (k < 0) goto too_large;
-            n += k;
-        }
+            if (ROOM) n += snprintf(text+n,capacity-(size_t)n,":swap:stripe1\n");
+        } else if (ROOM && has_swap) n += snprintf(text+n,capacity-(size_t)n,"disk.1=%s:swap\n",swap);
         if (ROOM && bz) {
             int k = ostree_recipe(field(state,"boot"),text+n,capacity-(size_t)n,ostree);
             if (k < 0 || strstr(extra,"ostree=") || strlen(ostree)+strlen(extra)+1 > 674) {
@@ -503,25 +443,8 @@ static int loader_step_owned(Manager *m, const char *runtime, bool want_pc, int 
     if (!loader_ok) {
         snprintf(error,IO_ERROR,"Loader asset missing or invalid"); return -1;
     }
-    pthread_mutex_lock(&m->lock);
-    const unsigned pdump = panic_ctl(&m->cfg);
-    const bool panic_test = m->cfg.panic_test;
-    pthread_mutex_unlock(&m->lock);
-    if (loader_request(blob,request,pdump)) {
+    if (loader_request(blob,request)) {
         snprintf(error,IO_ERROR,"Core asset missing or invalid: %s",strerror(errno)); return -1;
-    }
-    char note[96];
-    snprintf(note,sizeof(note),"panic control byte %u (mode %s%s)",pdump,io_panic_modes[(pdump & 3u)-1],panic_test ? ", TEST session" : "");
-    log_line(m->ring,"manager","info",note);
-    if (panic_test) {
-        /* The test toggle lives for exactly one session: clear it now that the loader config carries it. */
-        char settings_path[PATH_MAX];
-        path_make(settings_path,m->root,"manager.yaml");
-        pthread_mutex_lock(&m->lock);
-        m->cfg.panic_test = m->cfg.panic_synth = m->cfg.panic_panic = false;
-        int rc = settings_save(settings_path,&m->cfg);
-        pthread_mutex_unlock(&m->lock);
-        if (rc) log_line(m->ring,"manager","error","Could not reset the panic test toggle");
     }
     for (unsigned attempt = 0; attempt < 2; ++attempt) {
         /* Each attempt retains its progress in the TCP collector and manager ring. */
@@ -734,7 +657,6 @@ static void *run(void *arg)
     pthread_mutex_lock(&m->lock);
     r->launch.all_cpus = m->cfg.all_cpus;
     strcpy(r->launch.mesa_cache,m->cfg.mesa_cache);
-    r->launch.failed_unit_diag = m->cfg.failed_unit_diag;
     r->launch.profiling = m->cfg.profiling;
     strcpy(r->launch.pf_targets,m->cfg.pf_targets);
     m->phase = RUN_FRONTEND;
@@ -837,14 +759,8 @@ int session_run_reserved(Manager *m, const char *id, bool install, bool dashboar
     }
     pthread_mutex_lock(&m->lock);
     int rc = session_recipe(m,r->config,r->state,install,&r->launch,error);
-    bool want_batch = m->cfg.bfs_batch, have_batch = m->batch_ok;
     pthread_mutex_unlock(&m->lock);
     if (rc) goto fail;
-    char batch_line[160];
-    snprintf(batch_line,sizeof(batch_line),"disk.bfs_batch=%s effective=%s%s",want_batch ? "on" : "off",
-        want_batch && have_batch ? "on" : "off",
-        want_batch && !have_batch ? " (core and frontend do not both declare disk_bfs_batch_v1; flag not sent)" : "");
-    log_line(m->ring,"manager","info",batch_line);
     pthread_t thread;
     if (!pthread_create(&thread,NULL,run,r)) { pthread_detach(thread); return 0; }
     snprintf(error,IO_ERROR,"Could not start the session worker");

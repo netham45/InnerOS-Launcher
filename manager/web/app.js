@@ -6,7 +6,7 @@ let panel = $('installations-panel'), panelOpener, editing, snapshot;
 let noticeTimer;
 const createSubmit = $('create').querySelector('[type="submit"]');
 let managerBusy = true;
-let stripeOK = false, converting = false, preallocOK = false, preallocating = false;
+let stripeOK = false, converting = false;
 const swapForm = $('settings-swap');
 const swapInput = swapForm.elements.swap_gib;
 const swapSubmit = swapForm.querySelector('[type="submit"]');
@@ -179,20 +179,7 @@ function updateConvert() {
     const convert = $('convert-disk');
     convert.hidden = !stripeOK || !editing || !!editing.storage.root_sets;
     convert.disabled = managerBusy || converting;
-    const prealloc = $('prealloc-disk');
-    prealloc.hidden = !preallocOK || !editing;
-    prealloc.disabled = managerBusy || preallocating;
 }
-$('prealloc-disk').onclick = async () => {
-    const item = editing;
-    preallocating = true;
-    updateConvert();
-    try {
-        await api(archivePath(item,'prealloc'), {});
-        notice(null, 'Holes allocated: new writes into this disk no longer allocate on the SSD.');
-    } catch (e) { requestError(e); }
-    finally { preallocating = false; updateConvert(); }
-};
 $('convert-disk').onclick = async () => {
     const item = editing;
     converting = true;
@@ -394,7 +381,6 @@ async function refresh() {
     if (!progress.hidden && progress.textContent !== text) progress.textContent = text;
     managerBusy = status.busy;
     stripeOK = status.stripe_ok;
-    preallocOK = status.prealloc_ok;
     updateConvert();
     $('new-panel').disabled = $('empty-create').disabled = createSubmit.disabled = managerBusy;
     if (status.swap_gib !== savedSwap) swapInput.value = savedSwap = status.swap_gib;
@@ -434,12 +420,6 @@ function signIn() {
     $('token').textContent = '';
     $('login').elements.token.focus();
 }
-// The synthetic-dump and controlled-panic rows exist only behind the explicit test toggle, which the manager clears after one session.
-function panicTestRows() {
-    const f = $('settings').elements;
-    $('panic-test-rows').hidden = !f.panic_test.checked;
-    if (!f.panic_test.checked) f.panic_synth.checked = f.panic_panic.checked = false;
-}
 function requestError(error) {
     if (error.status === 401) {
         if ($('login-panel').hidden) signIn();
@@ -455,21 +435,6 @@ async function open() {
         f.wait_for_pc_collector.checked = cfg.streamer.wait_for_pc_collector;
         f.cpus.checked = cfg.cpus === 'all';
         f.mesa_cache.value = cfg.mesa_cache;
-        f.failed_unit_diag.checked = cfg.failed_unit_diag;
-        f.bfs_batch.checked = cfg.disk.bfs_batch;
-        f.prealloc.checked = cfg.disk.prealloc;
-        f.prealloc.disabled = !cfg.disk.prealloc_supported && !cfg.disk.prealloc;   // gated on the startup probe and the declared feature; an already-on switch can still be turned off
-        const preNote = $('prealloc-note');
-        if (!preNote.dataset.base) preNote.dataset.base = preNote.textContent;
-        preNote.textContent = preNote.dataset.base + (cfg.disk.prealloc_supported ? '' : ' Not available now: the console did not grant the allocation privilege, or the installed core and frontend do not support it, so it has no effect.');
-        f.panic_mode.value = cfg.panic.mode;
-        f.panic_test.checked = cfg.panic.test;
-        f.panic_synth.checked = cfg.panic.synth;
-        f.panic_panic.checked = cfg.panic.panic;
-        panicTestRows();
-        const batchNote = $('bfs-batch-note');
-        if (!batchNote.dataset.base) batchNote.dataset.base = batchNote.textContent;
-        batchNote.textContent = batchNote.dataset.base + (cfg.disk.bfs_batch_supported ? '' : ' The installed core or frontend does not support it yet, so it has no effect until they are updated.');
         for (const name of profilingNames) f[name].checked = cfg.profiling[name];
         f.pf_targets.value = cfg.profiling.targets;
         $('autoload-setting').hidden = !cfg.autoload_available;
@@ -515,9 +480,6 @@ async function saveSettings() {
         const settings = {bind:f.bind.checked ? '0.0.0.0' : '127.0.0.1',
             wait_for_pc_collector:f.wait_for_pc_collector.checked,
             cpus:f.cpus.checked ? 'all' : 'game', mesa_cache:f.mesa_cache.value,
-            failed_unit_diag:f.failed_unit_diag.checked, disk:{bfs_batch:f.bfs_batch.checked, prealloc:f.prealloc.checked},
-            panic:{mode:f.panic_mode.value, test:f.panic_test.checked,
-                synth:f.panic_test.checked && f.panic_synth.checked, panic:f.panic_test.checked && f.panic_panic.checked},
             profiling};
         await api('settings', settings);
         notice(null, 'Settings saved.');
@@ -528,7 +490,7 @@ let settingsSave = Promise.resolve();
 function queueSettingsSave() {
     settingsSave = settingsSave.then(saveSettings);
 }
-$('settings').onchange = () => { panicTestRows(); queueSettingsSave(); };
+$('settings').onchange = queueSettingsSave;
 $('settings').onsubmit = ev => { ev.preventDefault(); queueSettingsSave(); };
 swapForm.onsubmit = async ev => {
     ev.preventDefault();

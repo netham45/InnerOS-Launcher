@@ -29,9 +29,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          options=()
-          if [[ "$GITHUB_REF_NAME" == v0.1.64 || "$GITHUB_REF_NAME" == v0.1.66 ]]; then
-            options+=(--notes 'G0 probe build — not for normal use')
-          fi
           gh release create --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --prerelease \
-            "${options[@]}" -- "$GITHUB_REF_NAME" output/inneros-launcher.elf output/bundle-contents.json
+            -- "$GITHUB_REF_NAME" output/inneros-launcher.elf output/bundle-contents.json

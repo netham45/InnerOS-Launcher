@@ -94,21 +94,15 @@ if __name__ == '__main__':
         bad_cpus = [None, True, 13, 16, '16', 'ALL', '', {'mode':'all'}]
         bad_cache_names = [None, True, 42, '', '.', '..', 'a/b', 'a\\b', 'a b', 'é', 'x'*65]
         bad_boolean_values = [None, 0, 1, 'true', '', {}]
-        launch_toggles = ('failed_unit_diag',)
         for bad, expected in [(good.replace('"bind"', '"unknown"'), 'unknown key'),
                               (good.replace('"max_mib": 1', '"max_mib": 1, "max_mib": 2'), 'duplicate key'),
                               (good.replace('"max_mib": 1', '"max_mib": "1"'), 'logs.max_mib'),
                               (good+'\n---\n{}\n', 'one YAML document'),
                               ('a: &anchor 1\nb: *anchor\n', 'aliases'),
                               *((json.dumps(dict(config(root,port), mesa_cache=value)), 'mesa_cache') for value in bad_cache_names),
-                              *((json.dumps(dict(config(root,port), **{key:value})), key)
-                                for key in launch_toggles for value in bad_boolean_values),
                               *((json.dumps(dict(config(root,port), profiling={key:value})), f'profiling.{key}')
                                 for key in PF_NAMES for value in bad_boolean_values),
                               (json.dumps(dict(config(root,port), profiling={'unknown':True})), 'profiling.unknown'),
-                              *((json.dumps(dict(config(root,port), disk={'bfs_batch':value})), 'disk.bfs_batch')
-                                for value in bad_boolean_values),
-                              (json.dumps(dict(config(root,port), disk={'unknown':True})), 'disk.unknown'),
                               (json.dumps(dict(config(root,port), profiling=[])), 'profiling: expected mapping'),
                               *((json.dumps(dict(config(root,port), profiling={'targets':value})), 'profiling.targets')
                                 for value in bad_pf_targets),
@@ -132,7 +126,8 @@ if __name__ == '__main__':
             assert p.returncode == 1 and p.stderr.decode().splitlines()[-1].startswith('Load access token: errno=')
         old_token = 'deadbeef'*8
         (root/'token').write_text(old_token)
-        cfg.write_text(json.dumps(dict(config(root,port), open_browser=False, venus_linear={'obsolete': True}, streamer=dict(wait=True, wait_s=2))))
+        cfg.write_text(json.dumps(dict(config(root,port), open_browser=False, venus_linear={'obsolete': True}, streamer=dict(wait=True, wait_s=2),
+                                       failed_unit_diag=True, disk={'bfs_batch': True, 'prealloc': False}, panic={'mode': 'park', 'test': True, 'synth': False, 'panic': False})))
         assets = root/'assets'
         assets.mkdir()
         tile_assets = Path(__file__).resolve().parents[2]/'assets/tiles/ps5'
@@ -151,12 +146,10 @@ if __name__ == '__main__':
             assert 'open_browser' not in settings and settings['cpus'] == 'game'
             migrated = json.loads(cfg.read_text())
             assert 'open_browser' not in migrated and 'venus_linear' not in migrated and migrated['cpus'] == 'game'
+            for gone in ('failed_unit_diag', 'disk', 'panic'): assert gone not in settings and gone not in migrated
             assert settings['mesa_cache'] == migrated['mesa_cache'] == 'cache'
-            assert settings['failed_unit_diag'] is migrated['failed_unit_diag'] is False
             assert settings['streamer'] == migrated['streamer'] == {'wait_for_pc_collector':False}
             assert settings['profiling'] == migrated['profiling'] == dict(dict.fromkeys(PF_NAMES, True), targets=PF_TARGETS)
-            assert migrated['disk'] == {'bfs_batch':True,'prealloc':False}
-            assert settings['disk'] == {'bfs_batch':True,'bfs_batch_supported':False,'prealloc':False,'prealloc_supported':False}
             change = {'bind':'0.0.0.0','wait_for_pc_collector':False}
             assert post(local,'/api/settings',dict(change,cpus='all'))[0] == 403
 
@@ -173,44 +166,6 @@ if __name__ == '__main__':
                 assert json.loads(get(local,'/api/settings')[2])['mesa_cache'] == name
             for value in [*bad_cache_names, 'cache\0bad']:
                 assert post(local,'/api/settings',dict(change,mesa_cache=value),**csrf)[0] == 400
-            for enabled in (True, False, True):
-                assert post(local,'/api/settings',dict(change,failed_unit_diag=enabled),**csrf)[0] == 204
-                assert json.loads(cfg.read_text())['failed_unit_diag'] is enabled
-                assert json.loads(get(local,'/api/settings')[2])['failed_unit_diag'] is enabled
-            for value in bad_boolean_values:
-                assert post(local,'/api/settings',dict(change,failed_unit_diag=value),**csrf)[0] == 400
-            for enabled in (False, True, False, True):
-                assert post(local,'/api/settings',dict(change,disk={'bfs_batch':enabled}),**csrf)[0] == 204
-                assert json.loads(cfg.read_text())['disk'] == {'bfs_batch':enabled,'prealloc':False}
-                assert json.loads(get(local,'/api/settings')[2])['disk']['bfs_batch'] is enabled
-            for value in [*bad_boolean_values[1:], {'bfs_batch':None}, {'bfs_batch':1}, {'bfs_batch':True,'x':1}, {}]:
-                assert post(local,'/api/settings',dict(change,disk=value),**csrf)[0] == 400
-            assert post(local,'/api/settings',change,**csrf)[0] == 204 and json.loads(cfg.read_text())['disk'] == {'bfs_batch':True,'prealloc':False}
-            for enabled in (False, False):        # disk.prealloc: its own boolean, alone or with bfs_batch. Turning it ON is gated on the startup probe and disk_written_v1 (neither holds in this host test); off is always accepted
-                assert post(local,'/api/settings',dict(change,disk={'prealloc':enabled}),**csrf)[0] == 204
-                assert json.loads(cfg.read_text())['disk'] == {'bfs_batch':True,'prealloc':enabled}
-                got = json.loads(get(local,'/api/settings')[2])['disk']
-                assert got['prealloc'] is enabled and got['prealloc_supported'] is False
-            for value in ({'prealloc':True}, {'bfs_batch':False,'prealloc':True}):
-                assert post(local,'/api/settings',dict(change,disk=value),**csrf)[0] == 409
-                assert json.loads(cfg.read_text())['disk'] == {'bfs_batch':True,'prealloc':False}
-            assert post(local,'/api/settings',dict(change,disk={'bfs_batch':False,'prealloc':False}),**csrf)[0] == 204
-            assert json.loads(cfg.read_text())['disk'] == {'bfs_batch':False,'prealloc':False}
-            for value in [{'prealloc':None}, {'prealloc':1}, {'prealloc':'true'}, {'prealloc':True,'x':1}, {'bfs_batch':True,'prealloc':0}]:
-                assert post(local,'/api/settings',dict(change,disk=value),**csrf)[0] == 400
-            assert post(local,'/api/settings',dict(change,disk={'bfs_batch':True,'prealloc':False}),**csrf)[0] == 204
-            assert settings['panic'] == {'mode':'park','test':False,'synth':False,'panic':False}
-            for mode in ('graceful', 'immediate', 'park'):
-                assert post(local,'/api/settings',dict(change,panic={'mode':mode}),**csrf)[0] == 204
-                assert json.loads(cfg.read_text())['panic'] == {'mode':mode,'test':False,'synth':False,'panic':False}
-                assert json.loads(get(local,'/api/settings')[2])['panic']['mode'] == mode
-            for value in ({'mode':'Park'}, {'mode':'park\0x'}, {'mode':1}, {'test':1}, {'unknown':True}, {'synth':True}, {'panic':True}, {'test':False,'synth':True}, [], 'park'):
-                assert post(local,'/api/settings',dict(change,panic=value),**csrf)[0] == 400
-            assert post(local,'/api/settings',dict(change,panic={'mode':'graceful','test':True,'synth':True,'panic':True}),**csrf)[0] == 204
-            assert json.loads(cfg.read_text())['panic'] == {'mode':'graceful','test':True,'synth':True,'panic':True}
-            assert post(local,'/api/settings',dict(change,panic={'test':False}),**csrf)[0] == 204
-            assert json.loads(cfg.read_text())['panic'] == {'mode':'graceful','test':False,'synth':False,'panic':False}
-            assert post(local,'/api/settings',dict(change,panic={'mode':'park'}),**csrf)[0] == 204
             for key in PF_NAMES:
                 assert post(local,'/api/settings',dict(change,profiling={key:False}),**csrf)[0] == 204
                 assert json.loads(cfg.read_text())['profiling'][key] is False
@@ -238,8 +193,6 @@ if __name__ == '__main__':
             assert post(local,'/api/settings',change,**csrf)[0] == 204
             assert json.loads(cfg.read_text())['cpus'] == 'all'
             assert json.loads(cfg.read_text())['mesa_cache'] == 'Cold.01_test-cache'
-            assert json.loads(cfg.read_text())['failed_unit_diag'] is True
-            assert json.loads(get(local,'/api/settings')[2])['failed_unit_diag'] is True
             assert json.loads(get(local,'/api/settings')[2])['profiling'] == expected_pf
             assert json.loads(get(local,'/api/status')[2])['phase'] == 'idle'
             assert not (root/'run/manager-startup.log').exists()
@@ -256,9 +209,7 @@ if __name__ == '__main__':
             assert cpu_toggle and b'all 16 CPU threads' in cpu_toggle[1] and b'13 game cores only' in cpu_toggle[1]
             assert b'name="cpus" type="checkbox"' in cpu_toggle[2] and b'checked' not in cpu_toggle[2]
             assert b'Shader cache folder' in html and b'name="mesa_cache" type="text"' in html
-            for key in launch_toggles:
-                toggle = re.search(rb'<input name="%s" type="checkbox"[^>]*>' % key.encode(), html)
-                assert toggle and b'checked' not in toggle[0]
+            for gone in (b'failed_unit_diag', b'bfs_batch', b'prealloc', b'panic', b'Allocate holes', b'Failed-unit'): assert gone not in html
             assert b'<h2>Profiling</h2>' in html
             for key in PF_NAMES:
                 assert html.count(f'name="{key}" type="checkbox"'.encode()) == 1

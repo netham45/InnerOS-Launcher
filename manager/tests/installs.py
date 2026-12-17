@@ -30,7 +30,6 @@ assert s['disk.2'].endswith(('/root.img', ':stripe1'))
 assert s['cmdline.extra']=='inneros.config_raw=/dev/vdb inneros.result_raw=/dev/vdd'
 assert os.environ['PS5WL_CPUS'] == 'all'
 assert os.environ['PS5WL_MESA_CACHE_NAME'] == 'installer-cold'
-assert os.environ['PS5WL_FAILED_UNIT_DIAG'] == '1'
 header, raw = Path(s['disk.1'][:-3]).read_bytes().split(b'\\n',1)
 raw = raw[:int(header.rsplit(b' ',1)[1])]
 profile = json.loads(raw)['profile']
@@ -319,7 +318,7 @@ def check_striped_storage(exe, session_helper, images):
         root = Path(tmp)
         with socket.socket() as s: s.bind((LOCAL,0)); port=s.getsockname()[1]
         (root/'manager.yaml').write_text(json.dumps(dict(config(root,port),swap_gib=1,cpus='all',
-            mesa_cache='installer-cold',failed_unit_diag=True)))
+            mesa_cache='installer-cold')))
         features = root/'component-features.json'
         supported = ['disk_stripe_v1']
         features.write_text(json.dumps(dict(core=supported,frontend=[])))
@@ -341,8 +340,8 @@ def check_striped_storage(exe, session_helper, images):
         original = sparse_hash(legacy/'root.img')
         status = lambda: json.loads(request(LOCAL,port,'/api/status')[2])
         post = lambda url, body={}: request(LOCAL,port,url,'POST',body,**HEAD)
-        recipe = lambda cfg=legacy_cfg, cap=True, gib=1, batch=None: subprocess.check_output(
-            [session_helper,'recipe',str(root),str(cfg),str(cap).lower(),str(gib),'run',*([batch] if batch else [])],text=True)
+        recipe = lambda cfg=legacy_cfg, cap=True, gib=1: subprocess.check_output(
+            [session_helper,'recipe',str(root),str(cfg),str(cap).lower(),str(gib),'run'],text=True)
         with manager(exe,root,port):
             assert status()['stripe_ok'] is False
             assert f'disk.1={old_swap}:swap\n' in recipe(cap=False)
@@ -352,16 +351,12 @@ def check_striped_storage(exe, session_helper, images):
             with manager(exe,root,port):
                 assert status()['stripe_ok'] is True
                 assert old_swap.exists() and f'disk.1={old_swap}:swap\n' in recipe()
-                assert f'disk.1={old_swap}:swap:bfsbatch\n' in recipe(batch='on')
-                for off in ('setting-off','no-feature'): assert 'bfsbatch' not in recipe(batch=off)
                 for bad in (1.5, -1, 1 << 33):
                     assert post(SWAP_API,{'swap_gib':bad})[0] == 400
                 assert post(SWAP_API,{'swap_gib':1})[0] == 204 and not old_swap.exists()
                 swaps = check_set(root/'swap',1,STRIPE,'stripe')
                 assert all(p.stat().st_blocks*512 >= p.stat().st_size for p in swaps)
                 assert f'disk.1={set_recipe(1,STRIPE,swaps)}:swap:stripe1\n' in recipe()
-                assert f'disk.1={set_recipe(1,STRIPE,swaps)}:swap:stripe1:bfsbatch\n' in recipe(batch='on')
-                for off in ('setting-off','no-feature'): assert 'bfsbatch' not in recipe(batch=off)
                 assert 'do not support striped swap' in recipe(cap=False)
                 with swaps[0].open('r+b') as f: f.truncate(GIB//8-1)
                 assert 'Shared swap image is not accessible' in recipe()
@@ -390,7 +385,6 @@ def check_striped_storage(exe, session_helper, images):
                 second = check_set(sets/'set-1',20,MIB)
                 mixed = set_recipe(64,STRIPE,first) + '+' + set_recipe(20,MIB,second)
                 assert f'disk.0={mixed}:grow:stripe1\n' in recipe(cfg_path)
-                assert f'disk.0={mixed}:grow:stripe1:bfsbatch\n' in recipe(cfg_path,batch='on')
                 assert 'do not support striped root disks' in recipe(cfg_path,cap=False)
                 with second[0].open('r+b') as f: f.truncate(1)
                 assert 'Striped root disk is not accessible' in recipe(cfg_path)
@@ -399,13 +393,11 @@ def check_striped_storage(exe, session_helper, images):
                 interrupted.mkdir(parents=True)
                 (interrupted/'part-0.img').write_bytes(b'incomplete')
                 assert f'disk.0={legacy}/root.img:grow\n' in recipe()
-                assert f'disk.0={legacy}/root.img:grow:bfsbatch\n' in recipe(batch='on')
                 converted = post('/api/installs/legacy/convert')
                 assert converted[0] == 204, converted
                 assert not interrupted.exists() and not (legacy/'root.img').exists()
                 parts = check_set(legacy/'root/set-0',1,MIB)
                 assert f'disk.0={set_recipe(1,MIB,parts)}:grow:stripe1\n' in recipe()
-                assert f'disk.0={set_recipe(1,MIB,parts)}:grow:stripe1:bfsbatch\n' in recipe(batch='on')
                 code,_,payload = request(LOCAL,port,'/api/installs/legacy/export')
                 assert code == 200
                 conn = http.client.HTTPConnection(LOCAL,port,timeout=3)
@@ -463,8 +455,7 @@ def main(exe, helper, images, session_helper):
     with tempfile.TemporaryDirectory(prefix='inos-') as tmp:
         root = Path(tmp)
         with socket.socket() as s: s.bind((LOCAL,0)); port=s.getsockname()[1]
-        (root/'manager.yaml').write_text(json.dumps(dict(config(root,port),cpus='all',mesa_cache='installer-cold',
-            failed_unit_diag=True)))
+        (root/'manager.yaml').write_text(json.dumps(dict(config(root,port),cpus='all',mesa_cache='installer-cold')))
         script(root/'bin/loader.elf',LOADER); script(root/'native/bin/ps5wl-compositor.elf',INSTALLER)
         proc = subprocess.Popen([exe,'--root',tmp],stderr=subprocess.PIPE)
         try:

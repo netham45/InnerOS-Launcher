@@ -94,7 +94,6 @@ pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
         snprintf(cache,sizeof(cache),"PS5WL_MESA_CACHE_NAME=%s",l->mesa_cache);
         env[n++] = cache;
     }
-    if (l->failed_unit_diag) env[n++] = "PS5WL_FAILED_UNIT_DIAG=1";
     if (profiling_targets_env(pf_targets,l->pf_targets)) env[n++] = pf_targets;
     env[n] = NULL;
     pid_t p = fork();

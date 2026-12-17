@@ -46,7 +46,7 @@ def run(exe, root):
     with socket.socket() as s:
         s.bind((LOCAL, 0))
         port = s.getsockname()[1]
-    settings = dict(config(root, port), failed_unit_diag=True, mesa_cache='cold-cache')
+    settings = dict(config(root, port), mesa_cache='cold-cache')
     (root/'manager.yaml').write_text(json.dumps(settings))
     versions = fixture_versions(root)
     proc = subprocess.Popen([exe, '--root', str(root)], stderr=subprocess.PIPE)
@@ -115,7 +115,7 @@ def run(exe, root):
             assert system['platform'] == 'host' and system['os'] and system['architecture']
             manager = json.loads(read('manager.json'))
             assert manager['token'] == '[REDACTED]' and 'api_key' not in manager
-            assert manager['http'] == settings['http'] and manager['failed_unit_diag'] is True
+            assert manager['http'] == settings['http']
             assert manager['mesa_cache'] == 'cold-cache' and manager['swap_gib'] == 0
             all_data = b'\n'.join(map(read, archive.getnames()))
             assert token not in all_data

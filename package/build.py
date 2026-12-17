@@ -202,7 +202,6 @@ def local_resources(directory, tag, commit):
     (directory / 'autostart.txt').touch()
     for file, dest in ((ps5 / 'inneros-manager.elf', 'bin/inneros-manager.elf'),
                        (ps5 / 'close.elf', 'bin/close.elf'),
-                       (ps5 / 'prealloc-probe.elf', 'bin/prealloc-probe.elf'),
                        (directory / 'autostart.txt', 'native/autostart.txt'),
                        *tile_resources(directory)):
         yield file, dict(name=file.name, path=dest, size=file.stat().st_size,

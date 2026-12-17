@@ -53,15 +53,14 @@ static int startup_failed(const char *stage, const char *detail)
     return 1;
 }
 
-static bool declares_feature(json_object *features, const char *name)
+static bool stripe_feature(json_object *features)
 {
     if (!json_object_is_type(features,json_type_array)) return false;
-    size_t n = strlen(name);
     for (size_t i = 0; i < json_object_array_length(features); ++i) {
         json_object *v = json_object_array_get_idx(features,i);
         if (json_object_is_type(v,json_type_string) &&
-            (size_t)json_object_get_string_len(v) == n &&
-            !strcmp(json_object_get_string(v),name)) return true;
+            (size_t)json_object_get_string_len(v) == sizeof("disk_stripe_v1") - 1 &&
+            !strcmp(json_object_get_string(v),"disk_stripe_v1")) return true;
     }
     return false;
 }
@@ -158,7 +157,6 @@ int main(int argc, char **argv)
         startup_note("Writing default settings",NULL);
         m.cfg = (Settings){.bind = "127.0.0.1",.port = IO_PORT,.max_mib = 16,
             .mesa_cache = IO_MESA_CACHE_DEFAULT,
-            .failed_unit_diag = false,.bfs_batch = true,
             .reserve_gib = IO_RESERVE_GIB_DEFAULT,.reserve_percent = IO_RESERVE_PERCENT_DEFAULT,
             .profiling = IO_PF_ALL,
             .pf_targets = IO_PF_TARGETS_DEFAULT,
@@ -176,10 +174,7 @@ int main(int argc, char **argv)
     char features_path[PATH_MAX];
     if (path_make(features_path,root,IO_FEATURES)) return startup_failed("Component features path",NULL);
     json_object *features = json_file(features_path);
-    json_object *core_features = field(features,"core"), *frontend_features = field(features,"frontend");
-    m.stripe_ok = declares_feature(core_features,"disk_stripe_v1") && declares_feature(frontend_features,"disk_stripe_v1");
-    m.batch_ok = declares_feature(core_features,"disk_bfs_batch_v1") && declares_feature(frontend_features,"disk_bfs_batch_v1");
-    m.written_ok = declares_feature(core_features,"disk_written_v1") && declares_feature(frontend_features,"disk_written_v1");
+    m.stripe_ok = stripe_feature(field(features,"core")) && stripe_feature(field(features,"frontend"));
     json_object_put(features);
 #ifdef INNEROS_PS5
     if (m.cfg.port != IO_PORT) return startup_failed("Load settings","http.port does not match the PS5 manager port");
@@ -201,15 +196,6 @@ int main(int argc, char **argv)
     if (mkdirs(m.cfg.sockets,0700) || !(m.ring = ring_create()))
         return startup_failed("Initialize sockets or log ring",NULL);
     startup_ring = m.ring;
-    {   /* Metadata-only preallocation needs BFS ioctl 0x801066a3 (priv_check) to succeed: probed once, with a scratch file next to the images, and logged either way. */
-        int probe = prealloc_probe(m.root);
-        char note[200];
-        m.prealloc_priv = probe == 0;
-        snprintf(note,sizeof(note),"prealloc probe ioctl 0x801066a3: %s (errno %d); disk.prealloc=%s written_sidecar=%s -> %s",
-            probe ? "unavailable" : "privileged",probe,m.cfg.prealloc ? "on" : "off",m.written_ok ? "supported" : "not declared by core and frontend",
-            prealloc_enabled(&m) ? "active" : "inactive");
-        log_line(m.ring,"manager","info",note);
-    }
     log_serve(&m);
     pc_collector_serve(&m);
     log_line(m.ring,"manager","info","InnerOS manager listening");

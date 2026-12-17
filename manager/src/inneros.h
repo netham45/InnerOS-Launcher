@@ -45,27 +45,16 @@ void profiling_env(char out[IO_PF_ENV_SIZE], unsigned enabled);
 bool pf_targets_valid(const char *targets);
 /* Writes INNEROS_PF_TARGETS=<targets>; returns false (out untouched) when targets is empty. */
 bool profiling_targets_env(char out[IO_PF_TARGETS_ENV_SIZE], const char *targets);
-#define IO_PANIC_PARK 0
-#define IO_PANIC_IMMEDIATE 1
-#define IO_PANIC_GRACEFUL 2
-#define IO_PANIC_MODES 3
-extern const char *const io_panic_modes[IO_PANIC_MODES];   /* park, immediate, graceful */
 typedef struct {
     char bind[16], sockets[PATH_MAX], dns[8][46];
     char mesa_cache[IO_MESA_CACHE_MAX+1];
     unsigned port, max_mib;
     unsigned dns_count;
     uint64_t swap_gib, reserve_gib, reserve_percent;
-    bool wait_for_pc_collector, autoload_offered, all_cpus, failed_unit_diag, bfs_batch;
-    bool prealloc;                              /* disk.prealloc: new root and swap parts are allocated by BFS ioctl instead of written (prealloc.c); off by default */
-    unsigned panic_mode;                        /* IO_PANIC_*: what the PS5 kernel panic path does (panic.mode) */
-    bool panic_test, panic_synth, panic_panic;  /* panic.test arms synth/panic for ONE session; the manager clears all three after it starts one */
+    bool wait_for_pc_collector, autoload_offered, all_cpus;
     unsigned profiling;
     char pf_targets[IO_PF_TARGETS_MAX+1];
 } Settings;
-/* Loader session control byte (pdump=): bits 0-1 = panic mode + 1, bit 2 = synthetic dump, bit 3 = controlled panic. The two test bits apply only while panic_test is set. */
-unsigned panic_ctl(const Settings *c);
-int panic_mode_parse(const char *name, size_t len);   /* IO_PANIC_* or -1; len is the JSON string length so an embedded NUL is refused */
 
 
 typedef struct {
@@ -81,8 +70,7 @@ typedef struct Manager {
     uint64_t code_retry_at;
     unsigned code_failures;
     Settings cfg;
-    bool stripe_ok, batch_ok;   /* batch_ok: core and frontend both declare disk_bfs_batch_v1 */
-    bool written_ok, prealloc_priv;   /* written_ok: core and frontend both declare disk_written_v1 (the 'written' sidecar); prealloc_priv: the startup probe ioctl 0x801066a3 succeeded */
+    bool stripe_ok;
     Ring *ring;
     pthread_mutex_t lock;
     pthread_cond_t changed;

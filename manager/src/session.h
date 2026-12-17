@@ -21,7 +21,7 @@ typedef struct {
     char config[PATH_MAX], runtime[PATH_MAX], target[PATH_MAX];
     char recipe[IO_RECIPE_CAPACITY];
     size_t size;
-    bool all_cpus, failed_unit_diag;
+    bool all_cpus;
     char mesa_cache[IO_MESA_CACHE_MAX+1];
     unsigned profiling;
     char pf_targets[IO_PF_TARGETS_MAX+1];
@@ -47,12 +47,11 @@ int platform_title(Manager *m, const char *title, const char *id, const char *na
 int platform_untitle(const char *title);
 int platform_autoload(int request); /* -1=query, 0=disable, 1=enable; returns enabled or -1 */
 
-int loader_request(const char *blob, const char *config, unsigned pdump);   /* pdump 0 omits the key; else the panic-dump control byte 1..255 */
+int loader_request(const char *blob, const char *config);
 int loader_accept_pc(Ring *ring, unsigned port, unsigned wait_ms);
 int loader_collect(Ring *ring,unsigned port,int *pc_fd,bool want_pc,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR]);
 int step_decision(bool incomplete, pid_t recorded, Processes p); /* 1 launch, 0 reuse */
 int session_recipe(Manager *m, json_object *c, json_object *state, bool install, Launch *launch, char error[IO_ERROR]);
-bool session_bfs_batch(const Manager *m);
 int session_reserve(Manager *m, const char *id, char error[IO_ERROR]);
 void session_release(Manager *m);
 int session_run_reserved(Manager *m, const char *id, bool install, bool dashboard, char error[IO_ERROR]);
