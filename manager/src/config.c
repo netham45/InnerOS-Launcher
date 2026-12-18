@@ -229,7 +229,7 @@ static bool is_null_or_string(json_object *o, const char *k, const char **s)
 
 bool memory_valid(int64_t ram, int64_t vram)
 {
-    return ram >= 1 && ram <= 10 && vram >= 256 && vram <= 8192 && vram % 2 == 0 && ram * 1024 + vram <= 10752;
+    return ram >= 1 && ram <= 10 && vram >= 256 && vram <= 8192 && vram % 2 == 0 && ram * 1024 + vram <= MEMORY_BUDGET_MIB;
 }
 
 bool venus_profile_parse(const char *s, char profile[IO_VENUS_PROFILE_SIZE])

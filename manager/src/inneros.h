@@ -138,6 +138,11 @@ json_object *install_yaml(const char *path, const char *root, const char *id, ch
 json_object *yaml_parse(const char *path, char error[IO_ERROR]);
 int install_validate(json_object *o, const char *root, const char *id, char error[IO_ERROR]);
 bool memory_valid(int64_t ram, int64_t vram);
+/* System RAM plus the video-RAM ceiling, in MiB.  The console's direct-memory pool is 11712 MiB (sceKernelGetDirectMemorySize 12280922112 on the measured console), of which 11425 MiB is
+ * free before a session; guest RAM is donated from it, so what a title can use for the GPU is the pool minus the donation.  10752 leaves 960 MiB of the pool outside the split (673 MiB of
+ * the idle-free pool).  A new install defaults to 7 GiB of guest RAM and the 3584 MiB of video RAM the budget leaves. */
+#define MEMORY_BUDGET_MIB 10752
+#define MEMORY_DEFAULT_RAM_GIB 7
 #define IO_VENUS_PROFILE_SIZE sizeof("65536 1 4294967295 2")
 /* Parse a setting into canonical decimal form; off produces an empty string. */
 bool venus_profile_parse(const char *s, char profile[IO_VENUS_PROFILE_SIZE]);

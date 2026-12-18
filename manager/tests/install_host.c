@@ -7,6 +7,10 @@ int main(int argc, char **argv)
 {
     assert(memory_valid(5,4096) && memory_valid(6,4608) && memory_valid(10,512));
     assert(!memory_valid(6,4610) && !memory_valid(11,0) && !memory_valid(0,4096) && !memory_valid(5,4095));
+    /* the default split (7 GiB, the 3584 MiB the budget leaves) and the budget's edge */
+    assert(memory_valid(MEMORY_DEFAULT_RAM_GIB, MEMORY_BUDGET_MIB - MEMORY_DEFAULT_RAM_GIB * 1024));
+    assert(!memory_valid(MEMORY_DEFAULT_RAM_GIB, MEMORY_BUDGET_MIB - MEMORY_DEFAULT_RAM_GIB * 1024 + 2));
+    assert(memory_valid(7,3584) && !memory_valid(7,3586) && memory_valid(10,512) && !memory_valid(10,514));
     assert(argc == 4);
     if (!strcmp(argv[1],"hash")) {
         char out[128]; assert(!sha512crypt(argv[2],argv[3],out)); puts(out); return 0;
