@@ -140,7 +140,7 @@ for (const id of ['edit','create']) {
     const form = $(id), split = form.elements.memory_split;
     split.oninput = () => displayMemory(form, Math.min(8192, memoryBudgetMiB - split.valueAsNumber * 1024));
 }
-displayMemory($('create'), Math.min(8192, memoryBudgetMiB - $('create').elements.memory_split.valueAsNumber * 1024));
+displayMemory($('create'), 4096);
 function editValues(item) {
     return {
         name:item.name,
