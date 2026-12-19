@@ -145,6 +145,10 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
     }
     if (!ROOM) goto too_large;
 #undef ROOM
+    if (root_parts > IO_PART_FILES_LIMIT) {
+        snprintf(error,IO_ERROR,"This session would open %zu part files; the limit is %d (Sony's BFS keeps map caches for only 128 files and stalls every disk write beyond that). Install a new disk, which uses larger part files.",
+            root_parts,IO_PART_FILES_LIMIT); return -1;
+    }
     if (root_parts && stripe_fds(root_parts)) {
         snprintf(error,IO_ERROR,"Not enough file descriptors for the striped session"); return -1;
     }

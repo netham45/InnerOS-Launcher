@@ -30,6 +30,13 @@
 #define IO_ROOT_STRIPE_BYTES UINT64_C(1048576)  /* new root sets: one 1 MiB stripe lets the core send 64 KiB BFS blocks in multi-block host calls */
 #define IO_SWAP_LAYOUT "layout.json"
 #define IO_STRIPE_PART_MAX (8 * IO_GIB)         /* the part size of every layout without a "part" field (existing installs); the core's hard limit */
+/* Part files one session may have open (root sets, swap).  Sony's BFS keeps its block-map cache for at most 128 files, volume-wide (static reading of the 10.60 kernel); a session with 160 part files wedged every
+ * host write (7 calls asleep in BFS, none completing).  The core refuses more than IO_PART_FILES_LIMIT at boot; the launcher keeps a new root to IO_PART_FILES_ROOT_NEW, leaves room to grow it up to
+ * IO_PART_FILES_ROOT_MAX, and swap to IO_PART_FILES_SWAP, so root + swap stay under the limit with a margin for the files other programs hold. */
+#define IO_PART_FILES_LIMIT 120
+#define IO_PART_FILES_ROOT_MAX 104
+#define IO_PART_FILES_ROOT_NEW 96
+#define IO_PART_FILES_SWAP 16
 #define IO_STRIPE_PART_SMALL (2 * IO_GIB)       /* new layouts (feature disk_stripe_v2): two 1 GiB BFS block-map windows per file, so a random read stays inside the cached windows */
 #define IO_FEATURES "component-features.json"
 #define IO_ERROR 512

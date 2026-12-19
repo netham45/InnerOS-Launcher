@@ -73,6 +73,17 @@ int root_recipe(char *text, size_t capacity, const char *dir, json_object *sets,
     return (int)used;
 }
 
+size_t root_part_files(json_object *sets)
+{
+    size_t files = 0;
+    for (size_t i = 0; sets && i < json_object_array_length(sets); ++i) {
+        uint64_t bytes, unit, part;
+        StripeGeometry g;
+        if (!stripe_read_layout(json_object_array_get_idx(sets,i),&bytes,&unit,&part) && !stripe_geometry(bytes,unit,part,&g)) files += g.count;
+    }
+    return files;
+}
+
 int root_check_fit(const char *dir, json_object *sets)
 {
     size_t count;

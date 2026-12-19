@@ -250,7 +250,7 @@ def check_archive(root, port):
     assert not list(root.glob('swap.img*')) and json.loads((root/'manager.yaml').read_text())['swap_gib'] == 0
 
 
-def check_create(root, port, images, ident, profile, minimum, size=None, part=8):
+def check_create(root, port, images, ident, profile, minimum, size=None, part=8, count=None):
     form = dict(id=ident,name='New',hostname=ident,username='inneros',password='SecretPassword',profile=profile,
                 location='internal',disk_gib=minimum,system_ram_gib=5,vram_mib=4096,packages=['htop','curl'])
     code, _, body = request(LOCAL,port,'/api/installs','POST',dict(form,disk_gib=minimum-1),**HEAD)
@@ -265,7 +265,7 @@ def check_create(root, port, images, ident, profile, minimum, size=None, part=8)
     disk = root/'disks'/ident
     if size:
         assert not (disk/'root.img').exists()
-        parts = check_set(disk/'root/set-0',size,MIB,part=part)  # new root sets use 1 MiB stripes
+        parts = check_set(disk/'root/set-0',size,MIB,part=part,count=count)  # new root sets use 1 MiB stripes
         assert all(p.stat().st_blocks == 0 for p in parts)
         assert f'disk.2={set_recipe(size,MIB,parts)}:stripe1\n' in (root/'run/session.conf').read_text()
     else:
@@ -277,16 +277,17 @@ def check_create(root, port, images, ident, profile, minimum, size=None, part=8)
     return data
 
 
-def part_sizes(gib, stripe, part=8):
-    count = max(8,(gib+part-1)//part)       # part: the largest part file in GiB, 8 (every layout before disk_stripe_v2) or 2
+def part_sizes(gib, stripe, part=8, count=None):
+    # part: the largest part file in GiB, 8 (every layout before disk_stripe_v2) or 2; count: the part count itself, when the budget made the parts bigger
+    count = count or max(8,(gib+part-1)//part)
     base, extra = divmod(gib*GIB//stripe,count)
     return [(base+(i<extra))*stripe for i in range(count)]
 
 
-def check_set(directory, gib, stripe, prefix='part', part=8):
-    parts = [directory/f'{prefix}-{i}.img' for i in range(len(part_sizes(gib,stripe,part)))]
+def check_set(directory, gib, stripe, prefix='part', part=8, count=None):
+    parts = [directory/f'{prefix}-{i}.img' for i in range(len(part_sizes(gib,stripe,part,count)))]
     assert {p.name for p in directory.glob('*.img')} == {p.name for p in parts}
-    assert [p.stat().st_size for p in parts] == part_sizes(gib,stripe,part)
+    assert [p.stat().st_size for p in parts] == part_sizes(gib,stripe,part,count)
     return parts
 
 
@@ -521,11 +522,41 @@ def check_small_parts(exe, session_helper, images):
                 # shared swap made with 2 GiB parts: 9 files, the layout records it
                 stage_swap(root/'swap',17,MIB,part=2)
                 assert json.loads((root/'swap/layout.json').read_text())['part'] == 2*GIB
+
+                # a 320 GiB root: 160 parts of 2 GiB would pass the BFS map cache's 128 files (and wedged every host write), so the parts are bigger: 96 files of ~3.3 GiB, then 12 GiB of swap fits
+                check_create(root,port,images,'big-320','debian',2,size=320,count=96)
+                big = sets_of('big-320')
+                assert len(big) == 1 and 3*GIB < big[0]['part'] < 4*GIB and (big[0]['part']*96 >= 320*GIB)
+                big_parts = check_set(root/'disks/big-320/root/set-0',320,MIB,count=96)
+                code,_,body = request(LOCAL,port,'/api/installs','POST',dict(id='too-big',name='New',hostname='tb',username='inneros',password='SecretPassword',profile='debian',
+                                      location='internal',disk_gib=800,system_ram_gib=5,vram_mib=4096,packages=[]),**HEAD)
+                assert code != 202 and 'part files' in (body.decode() if isinstance(body,bytes) else body), (code,body)   # 800 GiB needs 100 files even as 8 GiB parts
+                assert not (root/'disks/too-big').exists()
+                grow = post('/api/installs/big-320/grow',{'add_gib':20})                # 96 + 8 = the 104 root files allowed
+                assert grow[0] == 204, grow
+                assert len(sets_of('big-320')) == 2 and 'part' not in sets_of('big-320')[1]      # 8 parts is also the old layout's count for 20 GiB: recorded as the old layout
+                assert len(list((root/'disks/big-320/root/set-1').glob('*.img'))) == 8
+                grow = post('/api/installs/big-320/grow',{'add_gib':1})
+                gbody = grow[2].decode() if isinstance(grow[2],bytes) else grow[2]
+                assert grow[0] != 204 and 'part files' in gbody, grow
                 swaps = check_set(root/'swap',17,MIB,'stripe',part=2)
                 assert len(swaps) == 9
                 assert f'disk.1={set_recipe(17,MIB,swaps)}:swap:stripe1\n' in recipe(keep,'true',17)    # boots with v2
                 assert 'Shared swap uses 2 GiB part files' in recipe(keep,'v1',17)
                 assert 'do not support striped' in recipe(keep,'false',17)
+                # the install that wedged pf197: a 320 GiB root made as 160 parts of 2 GiB (BFS keeps map caches for 128 files): the session refuses it up front
+                wide = root/'disks/wide'
+                (wide/'root/set-0').mkdir(parents=True)
+                for i,size in enumerate(part_sizes(320,MIB,count=160)):
+                    with (wide/f'root/set-0/part-{i}.img').open('wb') as f: f.truncate(size)
+                cfg = json.loads((root/'configs/new-40.yaml').read_text())
+                cfg['storage'].update(dir=str(wide),disk_gib=320,root_sets=[dict(bytes=320*GIB,stripe=MIB,part=2*GIB)])
+                (root/'configs/wide.yaml').write_text(json.dumps(cfg))
+                refused = recipe(root/'configs/wide.yaml','true',17)                      # 160 root files + 9 swap files
+                assert '169 part files' in refused and 'limit is 120' in refused, refused
+                # 320 GiB root (96 files) plus 17 GiB swap (9 files) is 105, under the limit: boots
+                big_cfg = root/'configs/big-320.yaml'
+                assert 'disk.0=' in recipe(big_cfg,'true',17) and 'part files' not in recipe(big_cfg,'true',17)
         finally:
             if (root/'loader.pid').exists(): os.kill(int((root/'loader.pid').read_text()),signal.SIGTERM)
 

@@ -17,7 +17,7 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
 int swap_stripes(const char *dir, uint64_t gib, uint64_t *stripe, uint64_t *part);
 typedef struct { size_t count, extra; uint64_t base, unit, part; } StripeGeometry;   /* part: the largest part file the layout allows (IO_STRIPE_PART_MAX or IO_STRIPE_PART_SMALL) */
 int stripe_geometry(uint64_t bytes, uint64_t unit, uint64_t part, StripeGeometry *g);
-uint64_t stripe_new_part(const Manager *m);   /* the part size new layouts use: IO_STRIPE_PART_SMALL with 2 GiB support in both components, else IO_STRIPE_PART_MAX */
+int stripe_new_part(const Manager *m, uint64_t bytes, size_t budget, uint64_t unit, uint64_t *part);   /* part size of a new set within `budget` part files (installs.c) */
 static inline uint64_t stripe_part_size(const StripeGeometry *g, size_t part)
 {
     return g->base + (part < g->extra ? g->unit : 0);

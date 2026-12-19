@@ -133,12 +133,13 @@ static int present(const char *path)
     return !lstat(path,&st) ? 1 : errno == ENOENT ? 0 : -1;
 }
 
-/* A layout's part size is the largest a part file may be: IO_STRIPE_PART_MAX (8 GiB, what every layout before the 2 GiB one used, so a layout without a "part" field means it) or
- * IO_STRIPE_PART_SMALL (2 GiB: two of the 1 GiB map windows Sony's BFS keeps per file, docs/PS5_SWAP_LATENCY.md in the core).  The part count is ceil(bytes / part), at least eight. */
+/* A layout's part size is the largest a part file may be, in bytes: IO_STRIPE_PART_MAX (8 GiB, what every layout before disk_stripe_v2 used, so a layout without a "part" field means it) or
+ * any size from IO_STRIPE_PART_SMALL (2 GiB: two of the 1 GiB map windows Sony's BFS keeps per file, docs/PS5_SWAP_LATENCY.md in the core) up to it.  The part count is ceil(bytes / part), at
+ * least eight.  The count is what the core checks: it accepts every count from that of 8 GiB parts to that of 2 GiB parts. */
 int stripe_geometry(uint64_t bytes, uint64_t unit, uint64_t part, StripeGeometry *g)
 {
     if (unit != 65536 && unit != 262144 && unit != 1048576) { errno = EINVAL; return -1; }
-    if (part != IO_STRIPE_PART_MAX && part != IO_STRIPE_PART_SMALL) { errno = EINVAL; return -1; }
+    if (part < IO_STRIPE_PART_SMALL || part > IO_STRIPE_PART_MAX || part % unit) { errno = EINVAL; return -1; }
     uint64_t stripes = bytes / unit;
     if (!stripes || bytes % unit || bytes > INT64_MAX) { errno = EINVAL; return -1; }
     uint64_t count = 1 + (bytes - 1) / part;
@@ -148,7 +149,7 @@ int stripe_geometry(uint64_t bytes, uint64_t unit, uint64_t part, StripeGeometry
     return 0;
 }
 
-/* The part size to write for a new layout: `part` when it changes the part count, else the legacy size (the same files, so the layout stays readable by a bundle without the 2 GiB support). */
+/* The part size to write for a new layout: `part` when it changes the part count, else the legacy size (the same files, so the layout stays readable by a bundle without disk_stripe_v2). */
 static uint64_t layout_part(uint64_t bytes, uint64_t unit, uint64_t part)
 {
     StripeGeometry small, legacy;
@@ -156,9 +157,22 @@ static uint64_t layout_part(uint64_t bytes, uint64_t unit, uint64_t part)
     return small.count == legacy.count ? IO_STRIPE_PART_MAX : part;
 }
 
-uint64_t stripe_new_part(const Manager *m)
+/* The part size for a new set of `bytes` that may use at most `budget` part files.  Without disk_stripe_v2 the old 8 GiB layout, as before (no budget: the old behaviour).  With it, parts of 2 GiB while that
+ * stays within the budget, else the smallest part (a multiple of the stripe unit) that does: the BFS map cache is global to the volume and holds 128 files (a session that opened 160 part files wedged every
+ * host write in BFS), so the part files of one session must stay under IO_PART_FILES_LIMIT.  Fails with EFBIG when even 8 GiB parts need more files than the budget. */
+int stripe_new_part(const Manager *m, uint64_t bytes, size_t budget, uint64_t unit, uint64_t *part)
 {
-    return m->stripe2_ok ? IO_STRIPE_PART_SMALL : IO_STRIPE_PART_MAX;
+    if (!m->stripe2_ok) { *part = IO_STRIPE_PART_MAX; return 0; }
+    uint64_t want = 1 + (bytes - 1) / IO_STRIPE_PART_SMALL, lowest = 1 + (bytes - 1) / IO_STRIPE_PART_MAX;
+    if (!bytes || unit == 0) { errno = EINVAL; return -1; }
+    if (want < IO_STRIPE_MIN_PARTS) want = IO_STRIPE_MIN_PARTS;
+    if (lowest < IO_STRIPE_MIN_PARTS) lowest = IO_STRIPE_MIN_PARTS;
+    if (lowest > budget) { errno = EFBIG; return -1; }
+    if (want <= budget) { *part = IO_STRIPE_PART_SMALL; return 0; }
+    uint64_t each = (bytes + budget - 1) / budget;
+    each = (each + unit - 1) / unit * unit;
+    *part = each > IO_STRIPE_PART_MAX ? IO_STRIPE_PART_MAX : each;
+    return 0;
 }
 
 json_object *stripe_layout(uint64_t bytes, uint64_t stripe, uint64_t part)
@@ -502,8 +516,10 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
     int active = present(p.target), alternate = present(other);
     if (striped) {
         step = "fit striped swap in the session recipe";
-        if (stripe_recipe_set(NULL,IO_RECIPE_CAPACITY-4096,p.target,"stripe",bytes,IO_DEFAULT_STRIPE_BYTES,stripe_new_part(m)) < 0 ||
-            stripe_geometry(bytes,IO_DEFAULT_STRIPE_BYTES,stripe_new_part(m),&g) || stripe_fds(g.count)) goto fail;
+        uint64_t sp;
+        if (stripe_new_part(m,bytes,IO_PART_FILES_SWAP,IO_DEFAULT_STRIPE_BYTES,&sp) ||
+            stripe_recipe_set(NULL,IO_RECIPE_CAPACITY-4096,p.target,"stripe",bytes,IO_DEFAULT_STRIPE_BYTES,sp) < 0 ||
+            stripe_geometry(bytes,IO_DEFAULT_STRIPE_BYTES,sp,&g) || stripe_fds(g.count)) goto fail;
     }
     if (active < 0 || alternate < 0) goto fail;
     if (gib == m->cfg.swap_gib && !alternate &&
@@ -656,7 +672,11 @@ static int create(Manager *m, json_object *form, char id[64], char error[IO_ERRO
     json_object *sets = NULL;
     if (m->stripe_ok) {
         json_object *st = field(cfg,"storage");
-        sets = root_single_set(size,stripe_new_part(m));
+        uint64_t part;
+        if (stripe_new_part(m,(uint64_t)size*IO_GIB,IO_PART_FILES_ROOT_NEW,IO_ROOT_STRIPE_BYTES,&part)) {
+            snprintf(error,IO_ERROR,"A %" PRId64 " GiB disk needs more than %d part files even with 8 GiB parts: %s",size,IO_PART_FILES_ROOT_NEW,strerror(errno)); goto end;
+        }
+        sets = root_single_set(size,part);
         json_object_object_add(st,IO_ROOT_SETS,sets);
         if (root_check_fit(string_field(st,"dir"),sets)) {
             snprintf(error,IO_ERROR,"Striped root disk will not fit in a session: %s",strerror(errno)); goto end;
@@ -754,8 +774,13 @@ static int grow(Manager *m, json_object *cfg, json_object *form, const char *yam
         snprintf(error,IO_ERROR,"Installed components do not support striped root disks"); return -1;
     }
     const char *step;
+    uint64_t part, files = root_part_files(field(storage,IO_ROOT_SETS)), room = files < IO_PART_FILES_ROOT_MAX ? IO_PART_FILES_ROOT_MAX - files : 0;
+    if (stripe_new_part(m,(uint64_t)add_gib*IO_GIB,room,IO_ROOT_STRIPE_BYTES,&part)) {
+        snprintf(error,IO_ERROR,"The disk has %zu part files and %zu more are allowed (BFS caches map blocks for 128 files, the session uses at most %d); grow by less or install a new disk",
+            files,(size_t)room,IO_PART_FILES_LIMIT); return -1;
+    }
     storage_progress(m,"extending disk",0,(uint64_t)add_gib*IO_GIB);
-    if (!root_grow(dir,cfg,(uint64_t)add_gib,stripe_new_part(m),yaml,&step)) return 0;
+    if (!root_grow(dir,cfg,(uint64_t)add_gib,part,yaml,&step)) return 0;
     int err = errno;
     snprintf(error,IO_ERROR,"Could not %s (errno %d): %s",step,err,strerror(err));
     return -1;
@@ -767,7 +792,11 @@ static int convert(Manager *m, json_object *cfg, const char *yaml, char error[IO
         snprintf(error,IO_ERROR,"Installed components do not support striped root disks"); return -1;
     }
     const char *step;
-    if (!root_convert(string_field(field(cfg,"storage"),"dir"),cfg,stripe_new_part(m),yaml,&step)) return 0;
+    uint64_t part;
+    if (stripe_new_part(m,json_object_get_int64(field(field(cfg,"storage"),"disk_gib"))*IO_GIB,IO_PART_FILES_ROOT_NEW,IO_ROOT_STRIPE_BYTES,&part)) {
+        snprintf(error,IO_ERROR,"The disk needs more than %d part files even with 8 GiB parts",IO_PART_FILES_ROOT_NEW); return -1;
+    }
+    if (!root_convert(string_field(field(cfg,"storage"),"dir"),cfg,part,yaml,&step)) return 0;
     int err = errno;
     snprintf(error,IO_ERROR,"%s %s (errno %d): %s",
         err == ENOSPC ? "Conversion deferred: could not" : "Could not",step,err,strerror(err));

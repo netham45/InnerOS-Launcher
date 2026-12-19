@@ -304,7 +304,9 @@ int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR])
             if (install_validate(cfg,m->root,id,error)) { why = NULL; goto end; }
             disk_size = json_object_get_int64(field(st,"disk_gib"))*IO_GIB;
             if (m->stripe_ok) {
-                sets = root_single_set(disk_size/IO_GIB,stripe_new_part(m));
+                uint64_t part;
+                if (stripe_new_part(m,disk_size,IO_PART_FILES_ROOT_NEW,IO_ROOT_STRIPE_BYTES,&part)) { why = "Imported disk needs too many part files"; goto end; }
+                sets = root_single_set(disk_size/IO_GIB,part);
                 json_object_object_add(st,IO_ROOT_SETS,sets);
                 if (root_check_fit(path,sets)) { why = "Imported striped disk will not fit in a session"; goto end; }
             }
