@@ -163,6 +163,7 @@ static void print_recipe(const char *root, const char *config, bool capable, con
     strcpy(m.root,root);
     m.stripe_ok = capable;
     m.cfg.swap_gib = strtoumax(gib,NULL,10);
+    m.cfg.zswap = getenv("RECIPE_ZSWAP") != NULL;
     Launch launch = {0};
     char error[IO_ERROR];
     json_object *c = json_file(config), *state = json_object_new_object();

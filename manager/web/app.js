@@ -434,6 +434,7 @@ async function open() {
         f.bind.checked = cfg.http.bind === '0.0.0.0';
         f.wait_for_pc_collector.checked = cfg.streamer.wait_for_pc_collector;
         f.cpus.checked = cfg.cpus === 'all';
+        f.zswap.checked = cfg.zswap === true;
         f.mesa_cache.value = cfg.mesa_cache;
         for (const name of profilingNames) f[name].checked = cfg.profiling[name];
         f.pf_targets.value = cfg.profiling.targets;
@@ -479,7 +480,7 @@ async function saveSettings() {
     try {
         const settings = {bind:f.bind.checked ? '0.0.0.0' : '127.0.0.1',
             wait_for_pc_collector:f.wait_for_pc_collector.checked,
-            cpus:f.cpus.checked ? 'all' : 'game', mesa_cache:f.mesa_cache.value,
+            cpus:f.cpus.checked ? 'all' : 'game', zswap:f.zswap.checked, mesa_cache:f.mesa_cache.value,
             profiling};
         await api('settings', settings);
         notice(null, 'Settings saved.');

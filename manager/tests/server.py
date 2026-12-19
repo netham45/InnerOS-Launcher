@@ -106,6 +106,7 @@ if __name__ == '__main__':
                               (json.dumps(dict(config(root,port), profiling=[])), 'profiling: expected mapping'),
                               *((json.dumps(dict(config(root,port), profiling={'targets':value})), 'profiling.targets')
                                 for value in bad_pf_targets),
+                              *((json.dumps(dict(config(root,port), zswap=value)), 'zswap') for value in bad_boolean_values),
                               *((json.dumps(dict(config(root,port), cpus=value)), 'cpus') for value in bad_cpus)]:
             cfg.write_text(bad)
             p = subprocess.run([exe,'--root',tmp],capture_output=True,timeout=2)
@@ -160,6 +161,13 @@ if __name__ == '__main__':
                 assert json.loads(get(local,'/api/settings')[2])['cpus'] == mode
             for value in [*bad_cpus, 'game\0all']:
                 assert post(local,'/api/settings',dict(change,cpus=value),**csrf)[0] == 400
+            assert json.loads(get(local,'/api/settings')[2])['zswap'] is False      # off unless asked for
+            for value in (True, False, True):
+                assert post(local,'/api/settings',dict(change,zswap=value),**csrf)[0] == 204
+                assert json.loads(cfg.read_text())['zswap'] is value
+                assert json.loads(get(local,'/api/settings')[2])['zswap'] is value
+            for value in [None, 0, 1, 'true', '', {}]:
+                assert post(local,'/api/settings',dict(change,zswap=value),**csrf)[0] == 400
             for name in ('x'*64, 'Cold.01_test-cache'):
                 assert post(local,'/api/settings',dict(change,mesa_cache=name),**csrf)[0] == 204
                 assert json.loads(cfg.read_text())['mesa_cache'] == name

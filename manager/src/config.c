@@ -413,6 +413,7 @@ json_object *settings_json(const Settings *c)
     ADD(o,"swap_gib",int64,c->swap_gib);
     ADD(o,"reserve_gib",int64,(int64_t)c->reserve_gib); ADD(o,"reserve_percent",int64,(int64_t)c->reserve_percent);
     ADD(o,"cpus",string,c->all_cpus ? "all" : "game");
+    ADD(o,"zswap",boolean,c->zswap);
     ADD(o,"mesa_cache",string,c->mesa_cache);
 #undef ADD
     return o;
@@ -436,7 +437,7 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
                 *d = field(o,"dns"), *a = field(d,"servers");
     const char *bind = string_field(h,"bind"), *sock = string_field(p,"dir");
     char problem[IO_ERROR];
-    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib reserve_gib reserve_percent cpus mesa_cache failed_unit_diag venus_linear profiling disk panic",problem,"manager") ||
+    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib reserve_gib reserve_percent cpus zswap mesa_cache failed_unit_diag venus_linear profiling disk panic",problem,"manager") ||
         !allowed(h,"bind port",problem,"http") || !allowed(s,"wait_for_pc_collector wait wait_s",problem,"streamer") ||
         !allowed(l,"ring_lines max_mib",problem,"logs") || !allowed(p,"dir",problem,"sockets") ||
         !allowed(d,"servers",problem,"dns")) goto bad;
@@ -492,6 +493,9 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     const char *cpus = string_field(o,"cpus");
     bool all_cpus = cpus && !strcmp(cpus,"all");
     CHECK("cpus",!has_cpus || all_cpus || (cpus && !strcmp(cpus,"game")));
+    json_object *zswap_value;
+    bool zswap_set = json_object_object_get_ex(o,"zswap",&zswap_value);
+    CHECK("zswap",!zswap_set || json_object_is_type(zswap_value,json_type_boolean));
     json_object *cache_value;
     bool has_mesa_cache = json_object_object_get_ex(o,"mesa_cache",&cache_value);
     const char *cache = has_mesa_cache ? mesa_cache_name(cache_value) : IO_MESA_CACHE_DEFAULT;
@@ -518,6 +522,7 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     c->wait_for_pc_collector = has_collector && json_object_get_boolean(collector);
     c->autoload_offered = json_object_get_boolean(field(o,"autoload_offered"));
     c->all_cpus = all_cpus;
+    c->zswap = zswap_set && json_object_get_boolean(zswap_value);
     strcpy(c->mesa_cache,cache);
     json_object_put(o);
     if ((migrate || missing_pf || !has_cpus || !has_mesa_cache || !has_collector || has_old_wait || has_old_timeout) &&

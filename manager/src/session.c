@@ -114,6 +114,8 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
             }
             if (ROOM) n += snprintf(text+n,capacity-(size_t)n,":swap:stripe1\n");
         } else if (ROOM && has_swap) n += snprintf(text+n,capacity-(size_t)n,"disk.1=%s:swap\n",swap);
+        /* zswap is off unless asked for (the core adds zswap.enabled=0 itself); only a guest with swap can use it. */
+        if (ROOM && (striped || has_swap) && m->cfg.zswap) n += snprintf(text+n,capacity-(size_t)n,"swap.zswap=1\n");
         if (ROOM && bz) {
             int k = ostree_recipe(field(state,"boot"),text+n,capacity-(size_t)n,ostree);
             if (k < 0 || strstr(extra,"ostree=") || strlen(ostree)+strlen(extra)+1 > 674) {

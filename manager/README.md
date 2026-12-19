@@ -144,6 +144,12 @@ The global `swap_gib` setting is stored in `manager.yaml`. The API reports it in
 
 The global setting is stored in `manager.yaml` as `cpus: game` or `cpus: all`. Read it with `GET /api/settings`, or include `cpus` with `bind` and `wait_for_pc_collector` in `POST /api/settings` and send `X-InnerOS: 1`. Omitting `cpus` on save leaves the CPU setting unchanged.
 
+## Compress swap in RAM (zswap)
+
+zswap is **off by default**: the guest's boot command line carries `zswap.enabled=0` when a swap disk is configured. **Settings → Compress swap in RAM (zswap) → Save settings** turns it on (the pool is capped at 20% of the guest's RAM and takes memory from its page cache and the GPU). It applies on the next launch and does nothing without a swap size above 0.
+
+The setting is stored in `manager.yaml` as `zswap: false` or `zswap: true`, next to `swap_gib`. Read it with `GET /api/settings`, or include `zswap` (a boolean) in `POST /api/settings` with `X-InnerOS: 1`; omitting it on save leaves it unchanged. The manager writes `swap.zswap=1` into the session recipe; the core adds `zswap.enabled=1`. A `zswap.` argument of your own in the installation's extra command line wins over the setting, and nothing is added then.
+
 ## Shader cache folder
 
 **Settings → Shader cache folder** selects the native Mesa cache folder for the

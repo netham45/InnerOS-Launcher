@@ -44,6 +44,7 @@ static void settings(Manager *m, Http *r, const char *action)
         if (o) {
             json_object_object_add(o,"swap_gib",json_object_new_int64(m->cfg.swap_gib));
             json_object_object_add(o,"cpus",json_object_new_string(m->cfg.all_cpus ? "all" : "game"));
+            json_object_object_add(o,"zswap",json_object_new_boolean(m->cfg.zswap));
             json_object_object_add(o,"mesa_cache",json_object_new_string(m->cfg.mesa_cache));
             json_object *pf = json_object_new_object();
             for (unsigned i = 0; i < IO_PF_COUNT; ++i)
@@ -109,6 +110,11 @@ static void settings(Manager *m, Http *r, const char *action)
     json_object *mode;
     bool set_cpus = json_object_object_get_ex(o,"cpus",&mode);
     const char *cpus = string_field(o,"cpus");
+    json_object *zswap_value;
+    bool set_zswap = json_object_object_get_ex(o,"zswap",&zswap_value);
+    if (set_zswap && !json_object_is_type(zswap_value,json_type_boolean)) {
+        api_error(r,400,"zswap must be true or false"); json_object_put(o); return;
+    }
     bool all_cpus = cpus && !strcmp(cpus,"all");
     if (set_cpus && !all_cpus && (!cpus || strcmp(cpus,"game"))) {
         api_error(r,400,"CPU mode must be game or all"); json_object_put(o); return;
@@ -164,6 +170,7 @@ static void settings(Manager *m, Http *r, const char *action)
     strcpy(cfg.bind,bind);
     cfg.wait_for_pc_collector = json_object_get_boolean(collector);
     if (set_cpus) cfg.all_cpus = all_cpus;
+    if (set_zswap) cfg.zswap = json_object_get_boolean(zswap_value);
     if (cache) strcpy(cfg.mesa_cache,cache);
     if (set_rg) cfg.reserve_gib = (uint64_t)json_object_get_int64(rg);
     if (set_rp) cfg.reserve_percent = (uint64_t)json_object_get_int64(rp);
@@ -183,6 +190,7 @@ static void settings(Manager *m, Http *r, const char *action)
             pthread_cond_broadcast(&m->changed);
         }
         m->cfg.all_cpus = cfg.all_cpus;
+        m->cfg.zswap = cfg.zswap;
         if (cache) strcpy(m->cfg.mesa_cache,cfg.mesa_cache);
         m->cfg.reserve_gib = cfg.reserve_gib; m->cfg.reserve_percent = cfg.reserve_percent;
         volume_reserve_set(cfg.reserve_gib,cfg.reserve_percent);

@@ -345,6 +345,11 @@ def check_striped_storage(exe, session_helper, images):
         with manager(exe,root,port):
             assert status()['stripe_ok'] is False
             assert f'disk.1={old_swap}:swap\n' in recipe(cap=False)
+            assert 'swap.zswap' not in recipe(cap=False)                 # zswap is off unless the setting asks for it
+            for value in (True, False):
+                env = {**os.environ, **({'RECIPE_ZSWAP':'1'} if value else {})}
+                out = subprocess.check_output([session_helper,'recipe',str(root),str(legacy_cfg),'false','1','run'],text=True,env=env)
+                assert ('swap.zswap=1\n' in out) is value
             assert post('/api/installs/legacy/convert')[0] == 409
         features.write_text(json.dumps(dict(core=supported,frontend=supported)))
         try:

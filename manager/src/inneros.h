@@ -54,7 +54,7 @@ typedef struct {
     unsigned port, max_mib;
     unsigned dns_count;
     uint64_t swap_gib, reserve_gib, reserve_percent;
-    bool wait_for_pc_collector, autoload_offered, all_cpus;
+    bool wait_for_pc_collector, autoload_offered, all_cpus, zswap;
     unsigned profiling;
     char pf_targets[IO_PF_TARGETS_MAX+1];
 } Settings;
