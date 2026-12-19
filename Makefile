@@ -3,7 +3,8 @@ CC ?= cc
 BUILD ?= build
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Werror -pthread
-CPPFLAGS += -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Imanager/src
+LAUNCHER_VERSION ?= unknown
+CPPFLAGS += -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Imanager/src '-DINNEROS_LAUNCHER_VERSION="$(LAUNCHER_VERSION)"'
 HOST_DEPS ?=
 ifneq ($(HOST_DEPS),)
 CPPFLAGS += -I$(HOST_DEPS)/usr/include
@@ -118,7 +119,8 @@ $(BUILD)/host/bundle-test: manager/tests/bundle_host.c manager/bundle/extract.c 
 PS5_CC = $(PS5_PAYLOAD_SDK)/bin/prospero-clang
 PS5_DEPS ?= $(abspath $(BUILD)/ps5-deps)
 PS5_CPP = -DINNEROS_PS5 -D_FILE_OFFSET_BITS=64 -I$(PS5_DEPS)/include -Ipackage \
-          -Imanager/src -Imanager/bundle -I$(PS5_PLATFORM) -I$(PS5_VENDOR) '-DMBEDTLS_CONFIG_FILE="mbed-config.h"'
+          -Imanager/src -Imanager/bundle -I$(PS5_PLATFORM) -I$(PS5_VENDOR) '-DMBEDTLS_CONFIG_FILE="mbed-config.h"' \
+          '-DINNEROS_LAUNCHER_VERSION="$(LAUNCHER_VERSION)"'
 PS5_FLAGS := -std=gnu11 -O2 -pthread -ffunction-sections -fdata-sections
 PS5_RELEASE_FLAGS := $(PS5_FLAGS) -DNDEBUG
 PS5_LINK := -Wl,--gc-sections -lkernel_sys

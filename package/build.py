@@ -270,7 +270,7 @@ def main(argv=None):
     resources = list(pinned_resources(json.loads(args.pins.read_bytes()), destination / 'downloads', args.fixture_dir))
     if not args.dry_run:
         subprocess.run(['bash', 'package/cross.sh'], cwd=ROOT, check=True)
-        subprocess.run(['make', 'ps5-manager'], cwd=ROOT, check=True)
+        subprocess.run(['make', f'LAUNCHER_VERSION={args.tag or "unknown"}', 'ps5-manager'], cwd=ROOT, check=True)
         commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
         resources.extend(local_resources(destination, args.tag, commit))
         resources.append(version_resource(destination, resources))
@@ -282,7 +282,7 @@ def main(argv=None):
                                      sha256=file_sha256(manifest))))
     emit_table(generated, resources)
     if not args.dry_run:
-        subprocess.run(['make', f'BUNDLE_TABLE={generated}', 'ps5-bundle'], cwd=ROOT, check=True)
+        subprocess.run(['make', f'LAUNCHER_VERSION={args.tag or "unknown"}', f'BUNDLE_TABLE={generated}', 'ps5-bundle'], cwd=ROOT, check=True)
         shutil.copyfile(ROOT / 'build/ps5/inneros-launcher.elf', destination / 'inneros-launcher.elf')
 
 

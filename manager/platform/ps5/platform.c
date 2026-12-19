@@ -412,7 +412,8 @@ pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
     /* The SDK resolves Mesa DT_NEEDED entries before compositor main, without RUNPATH. */
     char *env[] = {config,runtime,"LD_LIBRARY_PATH=" IO_ROOT "/native/lib","PS5WL_GPU_VIRGL=1",
         launch_cpus_env(l),pf,
-        "PS5WL_LOG_WAIT_MS=1000","PS5WL_VULKAN_LIBRARY=" IO_ROOT "/native/lib/libvulkan.so.1",NULL,NULL,NULL,NULL};
+        "PS5WL_LOG_WAIT_MS=1000","PS5WL_VULKAN_LIBRARY=" IO_ROOT "/native/lib/libvulkan.so.1",
+        "PS5WL_LAUNCHER_VERSION=" INNEROS_LAUNCHER_VERSION,NULL,NULL,NULL,NULL};
     size_t n = sizeof(env)/sizeof(*env)-4;
     if (strcmp(l->mesa_cache,IO_MESA_CACHE_DEFAULT)) {
         snprintf(cache,sizeof(cache),"PS5WL_MESA_CACHE_NAME=%s",l->mesa_cache);

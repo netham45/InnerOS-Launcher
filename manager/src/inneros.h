@@ -10,6 +10,9 @@
 #include <sys/types.h>
 
 #define IO_ROOT "/data/inneros"
+#ifndef INNEROS_LAUNCHER_VERSION
+#define INNEROS_LAUNCHER_VERSION "unknown"  /* the launcher release tag, set at build time (make LAUNCHER_VERSION=...) */
+#endif
 #define IO_PORT 9640
 #define IO_RING 1000
 #define IO_VIEWERS 8

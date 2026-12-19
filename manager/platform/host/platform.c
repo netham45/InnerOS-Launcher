@@ -88,7 +88,7 @@ pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
     char *argv[] = {(char *)l->target,NULL};
     char *env[] = {config,runtime,
         launch_cpus_env(l),pf,
-        "PS5WL_LOG_WAIT_MS=500","PATH=/usr/bin:/bin",NULL,NULL,NULL,NULL};
+        "PS5WL_LOG_WAIT_MS=500","PATH=/usr/bin:/bin","PS5WL_LAUNCHER_VERSION=" INNEROS_LAUNCHER_VERSION,NULL,NULL,NULL,NULL};
     size_t n = sizeof(env)/sizeof(*env)-4;
     if (strcmp(l->mesa_cache,IO_MESA_CACHE_DEFAULT)) {
         snprintf(cache,sizeof(cache),"PS5WL_MESA_CACHE_NAME=%s",l->mesa_cache);
