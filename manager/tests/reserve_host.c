@@ -88,12 +88,12 @@ static void test_image_allocate(const char *dir)
     assert(!path_make(stage,dir,"stage"));
     assert(!mkdir(stage,0700));
     errno = 0;
-    assert(root_create(stage,1,false) == -1 && errno == ENOSPC);
+    assert(root_create(stage,1,NULL) == -1 && errno == ENOSPC);
     char root[PATH_MAX];
     assert(!path_make(root,stage,IO_ROOT_IMAGE));
     assert(lstat(root,&st) && errno == ENOENT);
     volume_reserve_set(0,0);
-    assert(!root_create(stage,1,false) && !stat(root,&st) && (uint64_t)st.st_size == IO_GIB);
+    assert(!root_create(stage,1,NULL) && !stat(root,&st) && (uint64_t)st.st_size == IO_GIB);
     assert(!unlink(root) && !rmdir(stage));
     pthread_mutex_destroy(&m.lock);
 }

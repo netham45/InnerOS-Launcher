@@ -53,14 +53,13 @@ static int startup_failed(const char *stage, const char *detail)
     return 1;
 }
 
-static bool stripe_feature(json_object *features)
+static bool stripe_feature(json_object *features, const char *name)
 {
     if (!json_object_is_type(features,json_type_array)) return false;
     for (size_t i = 0; i < json_object_array_length(features); ++i) {
         json_object *v = json_object_array_get_idx(features,i);
         if (json_object_is_type(v,json_type_string) &&
-            (size_t)json_object_get_string_len(v) == sizeof("disk_stripe_v1") - 1 &&
-            !strcmp(json_object_get_string(v),"disk_stripe_v1")) return true;
+            !strcmp(json_object_get_string(v),name)) return true;
     }
     return false;
 }
@@ -174,7 +173,8 @@ int main(int argc, char **argv)
     char features_path[PATH_MAX];
     if (path_make(features_path,root,IO_FEATURES)) return startup_failed("Component features path",NULL);
     json_object *features = json_file(features_path);
-    m.stripe_ok = stripe_feature(field(features,"core")) && stripe_feature(field(features,"frontend"));
+    m.stripe_ok = stripe_feature(field(features,"core"),"disk_stripe_v1") && stripe_feature(field(features,"frontend"),"disk_stripe_v1");
+    m.stripe2_ok = m.stripe_ok && stripe_feature(field(features,"core"),"disk_stripe_v2") && stripe_feature(field(features,"frontend"),"disk_stripe_v2");
     json_object_put(features);
 #ifdef INNEROS_PS5
     if (m.cfg.port != IO_PORT) return startup_failed("Load settings","http.port does not match the PS5 manager port");

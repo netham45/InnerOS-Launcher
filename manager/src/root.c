@@ -26,17 +26,17 @@ bool root_sets_valid(json_object *sets, uint64_t gib)
     if (!json_object_is_type(sets,json_type_array) || !json_object_array_length(sets)) return false;
     uint64_t remaining = gib * IO_GIB;
     for (size_t i = 0; i < json_object_array_length(sets); ++i) {
-        uint64_t bytes, unit;
-        if (stripe_read_layout(json_object_array_get_idx(sets,i),&bytes,&unit) || bytes > remaining) return false;
+        uint64_t bytes, unit, part;
+        if (stripe_read_layout(json_object_array_get_idx(sets,i),&bytes,&unit,&part) || bytes > remaining) return false;
         remaining -= bytes;
     }
     return remaining == 0;
 }
 
-json_object *root_single_set(uint64_t gib)
+json_object *root_single_set(uint64_t gib, uint64_t part)
 {
     json_object *sets = json_object_new_array();
-    json_object_array_add(sets,stripe_layout(gib*IO_GIB,IO_ROOT_STRIPE_BYTES));
+    json_object_array_add(sets,stripe_layout(gib*IO_GIB,IO_ROOT_STRIPE_BYTES,part));
     return sets;
 }
 
@@ -54,16 +54,16 @@ int root_recipe(char *text, size_t capacity, const char *dir, json_object *sets,
     if (path_make(root,dir,IO_ROOT_STRIPES) || (text && directory(root))) return -1;
     size_t used = 0, count = 0;
     for (size_t i = 0; i < json_object_array_length(sets); ++i) {
-        uint64_t bytes, unit;
-        if (stripe_read_layout(json_object_array_get_idx(sets,i),&bytes,&unit)) return -1;
+        uint64_t bytes, unit, part;
+        if (stripe_read_layout(json_object_array_get_idx(sets,i),&bytes,&unit,&part)) return -1;
         StripeGeometry g;
-        if (path_make(set,root,"set-%zu",i) || stripe_geometry(bytes,unit,&g)) return -1;
+        if (path_make(set,root,"set-%zu",i) || stripe_geometry(bytes,unit,part,&g)) return -1;
         if (i) {
             if (used+1 >= capacity) { errno = E2BIG; return -1; }
             if (text) text[used] = '+';
             ++used;
         }
-        int n = stripe_recipe_set(text ? text+used : NULL,capacity-used,set,SET_PREFIX,bytes,unit);
+        int n = stripe_recipe_set(text ? text+used : NULL,capacity-used,set,SET_PREFIX,bytes,unit,part);
         if (n < 0 || (text && stripe_validate(set,SET_PREFIX,&g,false))) return -1;
         used += (size_t)n;
         count += g.count;
@@ -79,30 +79,36 @@ int root_check_fit(const char *dir, json_object *sets)
     return root_recipe(NULL,SET_CAPACITY,dir,sets,&count) < 0 || stripe_fds(count) ? -1 : 0;
 }
 
-static int make_set(const char *set, uint64_t bytes)
+static int make_set(const char *set, uint64_t bytes, uint64_t part)
 {
     StripeGeometry g;
-    if (stripe_geometry(bytes,IO_ROOT_STRIPE_BYTES,&g) || mkdir(set,0700)) return -1;
+    if (stripe_geometry(bytes,IO_ROOT_STRIPE_BYTES,part,&g) || mkdir(set,0700)) return -1;
     char file[PATH_MAX];
     for (size_t i = 0; i < g.count; ++i)
         if (path_make(file,set,SET_PREFIX "-%zu.img",i) || image_allocate(file,stripe_part_size(&g,i),NULL)) return -1;
     return sync_parent(file);
 }
 
-static int make_root(const char *root, uint64_t bytes)
+static int make_root(const char *root, uint64_t bytes, uint64_t part)
 {
     char set[PATH_MAX];
-    if (path_make(set,root,"set-0") || mkdir(root,0700) || make_set(set,bytes)) return -1;
+    if (path_make(set,root,"set-0") || mkdir(root,0700) || make_set(set,bytes,part)) return -1;
     return sync_parent(set) || sync_parent(root) ? -1 : 0;
 }
 
-int root_create(const char *dir, uint64_t gib, bool striped)
+/* `sets` is the one-set layout of a striped disk (root_single_set; NULL = a single root.img). */
+int root_create(const char *dir, uint64_t gib, json_object *sets)
 {
     char path[PATH_MAX];
-    if (path_make(path,dir,striped ? IO_ROOT_STRIPES : IO_ROOT_IMAGE)) return -1;
+    uint64_t bytes, unit, part = IO_STRIPE_PART_MAX;
+    if (path_make(path,dir,sets ? IO_ROOT_STRIPES : IO_ROOT_IMAGE)) return -1;
     /* The image is sparse, but guest writes fill it without the manager seeing them. */
     if (gib > INT64_MAX / IO_GIB || volume_reserve_check(dir,gib*IO_GIB)) { if (gib > INT64_MAX / IO_GIB) errno = EFBIG; return -1; }
-    return striped ? make_root(path,gib*IO_GIB) : image_allocate(path,gib*IO_GIB,NULL);
+    if (sets && (json_object_array_length(sets) != 1 ||
+                 stripe_read_layout(json_object_array_get_idx(sets,0),&bytes,&unit,&part) || bytes != gib*IO_GIB || unit != IO_ROOT_STRIPE_BYTES)) {
+        errno = EINVAL; return -1;
+    }
+    return sets ? make_root(path,gib*IO_GIB,part) : image_allocate(path,gib*IO_GIB,NULL);
 }
 
 static int remove_root_dir(const char *root)
@@ -147,7 +153,7 @@ static bool config_names_sets(const char *yaml, size_t count)
     return names;
 }
 
-int root_grow(const char *dir, json_object *cfg, uint64_t add_gib, const char *yaml, const char **step)
+int root_grow(const char *dir, json_object *cfg, uint64_t add_gib, uint64_t part, const char *yaml, const char **step)
 {
     json_object *storage = field(cfg,"storage"), *sets = field(storage,IO_ROOT_SETS);
     size_t next = json_object_array_length(sets);
@@ -157,13 +163,13 @@ int root_grow(const char *dir, json_object *cfg, uint64_t add_gib, const char *y
         path_make(stage,root,"set-%zu.new",next) || path_make(target,root,"set-%zu",next)) return -1;
     *step = "check free space for the new stripe set";
     if (add_gib > INT64_MAX / IO_GIB || volume_reserve_check(dir,add_gib*IO_GIB)) return -1;
-    json_object_array_add(sets,stripe_layout(add_gib*IO_GIB,IO_ROOT_STRIPE_BYTES));
+    json_object_array_add(sets,stripe_layout(add_gib*IO_GIB,IO_ROOT_STRIPE_BYTES,part));
     *step = "fit striped root disk in the session recipe";
     if (root_check_fit(dir,sets)) return -1;
     *step = "stage root stripe set";
     /* Neither path can be referenced by the persisted configuration yet. */
     if (stripe_remove(stage) || stripe_remove(target)) return -1;
-    if (make_set(stage,add_gib*IO_GIB)) goto fail;
+    if (make_set(stage,add_gib*IO_GIB,part)) goto fail;
     *step = "publish root stripe set";
     if (rename(stage,target) || sync_parent(target)) goto fail;
     *step = "save installation configuration";
@@ -206,11 +212,11 @@ static RootDisk *open_root(const char *path, json_object *sets, uint64_t size, b
     uint64_t start = 0;
     for (size_t i = 0; i < disk->count; ++i) {
         RootSet *s = &disk->sets[i];
-        uint64_t unit;
-        if (stripe_read_layout(json_object_array_get_idx(sets,i),&s->bytes,&unit) || s->bytes > size-start) goto fail;
+        uint64_t unit, part;
+        if (stripe_read_layout(json_object_array_get_idx(sets,i),&s->bytes,&unit,&part) || s->bytes > size-start) goto fail;
         s->start = start;
         s->first = parts;
-        if (stripe_geometry(s->bytes,unit,&s->shape)) goto fail;
+        if (stripe_geometry(s->bytes,unit,part,&s->shape)) goto fail;
         parts += s->shape.count;
         start += s->bytes;
     }
@@ -426,7 +432,7 @@ static int copy_extent(void *ctx, uint64_t at, uint64_t len)
     return 0;
 }
 
-int root_convert(const char *dir, json_object *cfg, const char *yaml, const char **step)
+int root_convert(const char *dir, json_object *cfg, uint64_t part, const char *yaml, const char **step)
 {
     char legacy[PATH_MAX], target[PATH_MAX], stage[PATH_MAX];
     *step = "check root disk layout";
@@ -440,7 +446,7 @@ int root_convert(const char *dir, json_object *cfg, const char *yaml, const char
         if (remove_root_dir(stage) || (unlink(legacy) && errno != ENOENT)) return -1;
         return sync_parent(legacy);
     }
-    sets = root_single_set(gib);
+    sets = root_single_set(gib,part);
     json_object_object_add(storage,IO_ROOT_SETS,sets);
     *step = "fit striped root disk in the session recipe";
     if (root_check_fit(dir,sets)) return -1;
@@ -457,7 +463,7 @@ int root_convert(const char *dir, json_object *cfg, const char *yaml, const char
     if (fstat(source->legacy,&st)) goto done;
     if (volume_reserve_check(dir,(uint64_t)st.st_blocks*512)) goto done;
     *step = "stage striped root disk";
-    if (make_root(stage,bytes)) goto done;
+    if (make_root(stage,bytes,part)) goto done;
     dest = open_root(stage,sets,bytes,true);
     buf = malloc(65536);
     if (!dest || !buf) goto done;

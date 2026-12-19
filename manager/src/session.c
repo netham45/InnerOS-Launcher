@@ -28,6 +28,16 @@ static bool image(const char *path, bool writeable)
     return image_stat(path,writeable,&st);
 }
 
+/* A layout made with 2 GiB parts (a "part" field) boots only on a core and frontend that advertise disk_stripe_v2: older ones accept exactly the old part count. */
+static bool sets_need_small_parts(json_object *sets)
+{
+    for (size_t i = 0, count = json_object_array_length(sets); i < count; ++i) {
+        uint64_t bytes, unit, part;
+        if (!stripe_read_layout(json_object_array_get_idx(sets,i),&bytes,&unit,&part) && part != IO_STRIPE_PART_MAX) return true;
+    }
+    return false;
+}
+
 int session_recipe(Manager *m, json_object *c, json_object *state, bool install, Launch *launch, char error[IO_ERROR])
 {
     json_object *storage = field(c,"storage"), *sets = field(storage,IO_ROOT_SETS);
@@ -39,10 +49,14 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
     json_object *b = field(c,"boot"), *mem = field(c,"memory");
     char disk[PATH_MAX], swap[PATH_MAX], result[PATH_MAX], config[PATH_MAX], raw[PATH_MAX], squash[PATH_MAX];
     bool has_swap = !install && m->cfg.swap_gib, striped = false;
-    uint64_t swap_unit = 0;
+    uint64_t swap_unit = 0, swap_part = IO_STRIPE_PART_MAX;
     size_t root_parts = 0;
     if (sets && !m->stripe_ok) {
         snprintf(error,IO_ERROR,"Installed components do not support striped root disks. Install a compatible bundle.");
+        return -1;
+    }
+    if (sets && !m->stripe2_ok && sets_need_small_parts(sets)) {
+        snprintf(error,IO_ERROR,"This disk uses 2 GiB part files, which the installed components do not support. Install a compatible bundle.");
         return -1;
     }
     if ((!sets && (path_make(disk,dir,IO_ROOT_IMAGE) || !image(disk,true))) ||
@@ -64,7 +78,11 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
                 snprintf(error,IO_ERROR,"Installed components do not support striped swap. Resize swap or set Swap size to 0 in Settings.");
                 return -1;
             }
-            if (swap_stripes(swap,m->cfg.swap_gib,&swap_unit)) goto swap_error;
+            if (swap_stripes(swap,m->cfg.swap_gib,&swap_unit,&swap_part)) goto swap_error;
+            if (swap_part != IO_STRIPE_PART_MAX && !m->stripe2_ok) {
+                snprintf(error,IO_ERROR,"Shared swap uses 2 GiB part files, which the installed components do not support. Resize swap or set Swap size to 0 in Settings.");
+                return -1;
+            }
         } else if (has_swap && (path_make(swap,m->root,IO_SWAP_IMAGE) || !image(swap,true))) {
             goto swap_error;
         }
@@ -105,11 +123,11 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
         if (ROOM && striped) {
             StripeGeometry g;
             uint64_t bytes = m->cfg.swap_gib * IO_GIB;
-            if (stripe_geometry(bytes,swap_unit,&g)) goto swap_error;
+            if (stripe_geometry(bytes,swap_unit,swap_part,&g)) goto swap_error;
             root_parts += g.count;
             n += snprintf(text+n,capacity-(size_t)n,"disk.1=");
             if (ROOM) {
-                int set = stripe_recipe_set(text+n,capacity-(size_t)n,swap,"stripe",bytes,swap_unit);
+                int set = stripe_recipe_set(text+n,capacity-(size_t)n,swap,"stripe",bytes,swap_unit,swap_part);
                 n = set < 0 ? -1 : n+set;
             }
             if (ROOM) n += snprintf(text+n,capacity-(size_t)n,":swap:stripe1\n");
@@ -134,17 +152,17 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
     hosterr_reset();
     if (sets) {
         for (size_t i = 0, count = json_object_array_length(sets); i < count; ++i) {
-            uint64_t bytes, unit;
+            uint64_t bytes, unit, part;
             StripeGeometry g;
             char set_dir[PATH_MAX];
-            if (!stripe_read_layout(json_object_array_get_idx(sets,i),&bytes,&unit) && !stripe_geometry(bytes,unit,&g) &&
+            if (!stripe_read_layout(json_object_array_get_idx(sets,i),&bytes,&unit,&part) && !stripe_geometry(bytes,unit,part,&g) &&
                 !path_make(set_dir,dir,IO_ROOT_STRIPES "/set-%zu",i))
                 (void)hosterr_add_set(install ? 2 : 0,set_dir,"part",&g);
         }
     } else (void)hosterr_add_file(install ? 2 : 0,disk);
     if (!install && striped) {
         StripeGeometry g;
-        if (!stripe_geometry(m->cfg.swap_gib * IO_GIB,swap_unit,&g)) (void)hosterr_add_set(1,swap,"stripe",&g);
+        if (!stripe_geometry(m->cfg.swap_gib * IO_GIB,swap_unit,swap_part,&g)) (void)hosterr_add_set(1,swap,"stripe",&g);
     } else if (!install && has_swap) (void)hosterr_add_file(1,swap);
     launch->size = (size_t)n;
     return 0;

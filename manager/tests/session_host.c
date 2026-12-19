@@ -157,11 +157,12 @@ static void pc_relay(const char *root)
     ring_destroy(m.ring);
 }
 
-static void print_recipe(const char *root, const char *config, bool capable, const char *gib, bool install)
+static void print_recipe(const char *root, const char *config, const char *capable, const char *gib, bool install)
 {
     Manager m = {0};
     strcpy(m.root,root);
-    m.stripe_ok = capable;
+    m.stripe_ok = !strcmp(capable,"true") || !strcmp(capable,"v1");      /* "v1": striped disks, but no 2 GiB part layouts (no disk_stripe_v2) */
+    m.stripe2_ok = !strcmp(capable,"true");
     m.cfg.swap_gib = strtoumax(gib,NULL,10);
     m.cfg.zswap = getenv("RECIPE_ZSWAP") != NULL;
     Launch launch = {0};
@@ -225,7 +226,7 @@ int main(int argc, char **argv)
     if (argc == 4 && !strcmp(argv[1],"pf-env")) { test_pf_environment(argv[2],argv[3]); return 0; }
     if (argc == 3 && !strcmp(argv[1],"pc-relay")) { pc_relay(argv[2]); return 0; }
     if (argc == 7 && !strcmp(argv[1],"recipe")) {
-        print_recipe(argv[2],argv[3],!strcmp(argv[4],"true"),argv[5],!strcmp(argv[6],"install"));
+        print_recipe(argv[2],argv[3],argv[4],argv[5],!strcmp(argv[6],"install"));
         return 0;
     }
     if (argc == 1) {

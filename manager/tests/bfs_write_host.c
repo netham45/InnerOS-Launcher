@@ -110,8 +110,8 @@ static void test_import(const char *dir, bool striped)
 {
     char stage[PATH_MAX];
     assert(!path_make(stage,dir,striped ? "import-striped" : "import-legacy") && !mkdir(stage,0700));
-    json_object *sets = striped ? root_single_set(1) : NULL;
-    assert(!root_create(stage,1,striped));
+    json_object *sets = striped ? root_single_set(1,IO_STRIPE_PART_MAX) : NULL;
+    assert(!root_create(stage,1,sets));
     RootDisk *disk = root_open(stage,sets,IO_GIB,true);
     assert(disk);
     /* What read_image feeds root_write: data blocks at unaligned offsets, many blocks long, plus a small tail. */

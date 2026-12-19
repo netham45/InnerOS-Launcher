@@ -133,36 +133,56 @@ static int present(const char *path)
     return !lstat(path,&st) ? 1 : errno == ENOENT ? 0 : -1;
 }
 
-int stripe_geometry(uint64_t bytes, uint64_t unit, StripeGeometry *g)
+/* A layout's part size is the largest a part file may be: IO_STRIPE_PART_MAX (8 GiB, what every layout before the 2 GiB one used, so a layout without a "part" field means it) or
+ * IO_STRIPE_PART_SMALL (2 GiB: two of the 1 GiB map windows Sony's BFS keeps per file, docs/PS5_SWAP_LATENCY.md in the core).  The part count is ceil(bytes / part), at least eight. */
+int stripe_geometry(uint64_t bytes, uint64_t unit, uint64_t part, StripeGeometry *g)
 {
     if (unit != 65536 && unit != 262144 && unit != 1048576) { errno = EINVAL; return -1; }
+    if (part != IO_STRIPE_PART_MAX && part != IO_STRIPE_PART_SMALL) { errno = EINVAL; return -1; }
     uint64_t stripes = bytes / unit;
     if (!stripes || bytes % unit || bytes > INT64_MAX) { errno = EINVAL; return -1; }
-    uint64_t count = 1 + (bytes - 1) / IO_STRIPE_PART_MAX;
+    uint64_t count = 1 + (bytes - 1) / part;
     if (count < IO_STRIPE_MIN_PARTS) count = IO_STRIPE_MIN_PARTS;
     if (count > stripes) { errno = EINVAL; return -1; }
-    *g = (StripeGeometry){.count=count,.base=stripes/count*unit,.extra=stripes%count,.unit=unit};
+    *g = (StripeGeometry){.count=count,.base=stripes/count*unit,.extra=stripes%count,.unit=unit,.part=part};
     return 0;
 }
 
-json_object *stripe_layout(uint64_t bytes, uint64_t stripe)
+/* The part size to write for a new layout: `part` when it changes the part count, else the legacy size (the same files, so the layout stays readable by a bundle without the 2 GiB support). */
+static uint64_t layout_part(uint64_t bytes, uint64_t unit, uint64_t part)
+{
+    StripeGeometry small, legacy;
+    if (stripe_geometry(bytes,unit,part,&small) || stripe_geometry(bytes,unit,IO_STRIPE_PART_MAX,&legacy)) return part;
+    return small.count == legacy.count ? IO_STRIPE_PART_MAX : part;
+}
+
+uint64_t stripe_new_part(const Manager *m)
+{
+    return m->stripe2_ok ? IO_STRIPE_PART_SMALL : IO_STRIPE_PART_MAX;
+}
+
+json_object *stripe_layout(uint64_t bytes, uint64_t stripe, uint64_t part)
 {
     json_object *o = json_object_new_object();
     json_object_object_add(o,"bytes",json_object_new_int64(bytes));
     json_object_object_add(o,"stripe",json_object_new_int64(stripe));
+    part = layout_part(bytes,stripe,part);
+    if (part != IO_STRIPE_PART_MAX) json_object_object_add(o,"part",json_object_new_int64(part));
     return o;
 }
 
-int stripe_read_layout(json_object *layout, uint64_t *bytes, uint64_t *stripe)
+int stripe_read_layout(json_object *layout, uint64_t *bytes, uint64_t *stripe, uint64_t *part)
 {
-    json_object *size = field(layout,"bytes"), *unit = field(layout,"stripe");
-    if (!json_object_is_type(size,json_type_int) || !json_object_is_type(unit,json_type_int)) {
+    json_object *size = field(layout,"bytes"), *unit = field(layout,"stripe"), *max = field(layout,"part");
+    if (!json_object_is_type(size,json_type_int) || !json_object_is_type(unit,json_type_int) ||
+        (max && !json_object_is_type(max,json_type_int))) {
         errno = EINVAL; return -1;
     }
     *bytes = (uint64_t)json_object_get_int64(size);
     *stripe = (uint64_t)json_object_get_int64(unit);
+    *part = max ? (uint64_t)json_object_get_int64(max) : IO_STRIPE_PART_MAX;
     StripeGeometry g;
-    return stripe_geometry(*bytes,*stripe,&g);
+    return stripe_geometry(*bytes,*stripe,*part,&g);
 }
 
 int stripe_fds(size_t count)
@@ -176,10 +196,10 @@ int stripe_fds(size_t count)
     return 0;
 }
 
-int stripe_recipe_set(char *text, size_t capacity, const char *dir, const char *name, uint64_t bytes, uint64_t unit)
+int stripe_recipe_set(char *text, size_t capacity, const char *dir, const char *name, uint64_t bytes, uint64_t unit, uint64_t part)
 {
     StripeGeometry g;
-    if (stripe_geometry(bytes,unit,&g)) return -1;
+    if (stripe_geometry(bytes,unit,part,&g)) return -1;
     if (strpbrk(dir,":|+@\r\n")) { errno = EINVAL; return -1; }
     int used = snprintf(text,text ? capacity : 0,"%" PRIu64 "/%" PRIu64 "@",bytes,unit);
     for (size_t i = 0; i < g.count; ++i) {
@@ -230,7 +250,7 @@ done:;
     return rc;
 }
 
-int swap_stripes(const char *path, uint64_t gib, uint64_t *stripe)
+int swap_stripes(const char *path, uint64_t gib, uint64_t *stripe, uint64_t *part)
 {
     struct stat st;
     if (lstat(path,&st)) return -1;
@@ -238,14 +258,15 @@ int swap_stripes(const char *path, uint64_t gib, uint64_t *stripe)
     char meta[PATH_MAX];
     if (path_make(meta,path,IO_SWAP_LAYOUT)) return -1;
     json_object *layout = json_file(meta);
-    uint64_t bytes, unit;
-    int rc = stripe_read_layout(layout,&bytes,&unit);
+    uint64_t bytes, unit, max;
+    int rc = stripe_read_layout(layout,&bytes,&unit,&max);
     json_object_put(layout);
     if (rc) return -1;
     if (bytes != gib*IO_GIB) { errno = EINVAL; return -1; }
     StripeGeometry g;
-    if (stripe_geometry(bytes,unit,&g) || stripe_validate(path,"stripe",&g,true)) return -1;
+    if (stripe_geometry(bytes,unit,max,&g) || stripe_validate(path,"stripe",&g,true)) return -1;
     if (stripe) *stripe = unit;
+    if (part) *part = max;
     return 0;
 }
 
@@ -309,7 +330,7 @@ static int publish_swap(Manager *m, const char *settings, const char *pending,
     if (gib) {
         *step = "validate swap image";
         if (striped) {
-            if (swap_stripes(desired->target,gib,NULL)) return -1;
+            if (swap_stripes(desired->target,gib,NULL,NULL)) return -1;
         } else {
             struct stat st;
             if (lstat(desired->target,&st)) return -1;
@@ -481,12 +502,12 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
     int active = present(p.target), alternate = present(other);
     if (striped) {
         step = "fit striped swap in the session recipe";
-        if (stripe_recipe_set(NULL,IO_RECIPE_CAPACITY-4096,p.target,"stripe",bytes,IO_DEFAULT_STRIPE_BYTES) < 0 ||
-            stripe_geometry(bytes,IO_DEFAULT_STRIPE_BYTES,&g) || stripe_fds(g.count)) goto fail;
+        if (stripe_recipe_set(NULL,IO_RECIPE_CAPACITY-4096,p.target,"stripe",bytes,IO_DEFAULT_STRIPE_BYTES,stripe_new_part(m)) < 0 ||
+            stripe_geometry(bytes,IO_DEFAULT_STRIPE_BYTES,stripe_new_part(m),&g) || stripe_fds(g.count)) goto fail;
     }
     if (active < 0 || alternate < 0) goto fail;
     if (gib == m->cfg.swap_gib && !alternate &&
-        (gib ? active && (!striped || !swap_stripes(p.target,gib,NULL)) : !active)) goto end;
+        (gib ? active && (!striped || !swap_stripes(p.target,gib,NULL,NULL)) : !active)) goto end;
     if (gib) {
         step = "allocate swap image";
         storage_progress(m,"allocating swap",0,bytes);
@@ -503,7 +524,7 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
                 prior += part;
             }
             if (path_make(image,p.stage,IO_SWAP_LAYOUT)) goto fail;
-            json_object *layout = stripe_layout(bytes,g.unit);
+            json_object *layout = stripe_layout(bytes,g.unit,g.part);
             int saved = save_json(image,layout);
             json_object_put(layout);
             if (saved) goto fail;
@@ -632,8 +653,10 @@ static int create(Manager *m, json_object *form, char id[64], char error[IO_ERRO
         snprintf(error,IO_ERROR,"%s requires at least %" PRId64 " GiB",profile,json_object_get_int64(min)); goto end;
     }
     if (occupied(m,id)) { snprintf(error,IO_ERROR,"Installation ID is already in use"); goto end; }
+    json_object *sets = NULL;
     if (m->stripe_ok) {
-        json_object *st = field(cfg,"storage"), *sets = root_single_set(size);
+        json_object *st = field(cfg,"storage");
+        sets = root_single_set(size,stripe_new_part(m));
         json_object_object_add(st,IO_ROOT_SETS,sets);
         if (root_check_fit(string_field(st,"dir"),sets)) {
             snprintf(error,IO_ERROR,"Striped root disk will not fit in a session: %s",strerror(errno)); goto end;
@@ -642,7 +665,7 @@ static int create(Manager *m, json_object *form, char id[64], char error[IO_ERRO
     char stage[PATH_MAX], path[PATH_MAX]; path_make(stage,m->root,"disks/%s.new",id);
     if (mkdir(stage,0700)) { snprintf(error,IO_ERROR,"Could not stage the installation: %s",strerror(errno)); goto end; }
     json_object_object_add(state,"state",json_object_new_string("pending"));
-    if (root_create(stage,(uint64_t)size,m->stripe_ok) ||
+    if (root_create(stage,(uint64_t)size,sets) ||
         provision_config(cfg,password,stage) || commit_install(m,id,stage,cfg,state)) {
         snprintf(error,IO_ERROR,"Could not create images: %s",strerror(errno)); remove_images(stage); goto end;
     }
@@ -732,7 +755,7 @@ static int grow(Manager *m, json_object *cfg, json_object *form, const char *yam
     }
     const char *step;
     storage_progress(m,"extending disk",0,(uint64_t)add_gib*IO_GIB);
-    if (!root_grow(dir,cfg,(uint64_t)add_gib,yaml,&step)) return 0;
+    if (!root_grow(dir,cfg,(uint64_t)add_gib,stripe_new_part(m),yaml,&step)) return 0;
     int err = errno;
     snprintf(error,IO_ERROR,"Could not %s (errno %d): %s",step,err,strerror(err));
     return -1;
@@ -744,7 +767,7 @@ static int convert(Manager *m, json_object *cfg, const char *yaml, char error[IO
         snprintf(error,IO_ERROR,"Installed components do not support striped root disks"); return -1;
     }
     const char *step;
-    if (!root_convert(string_field(field(cfg,"storage"),"dir"),cfg,yaml,&step)) return 0;
+    if (!root_convert(string_field(field(cfg,"storage"),"dir"),cfg,stripe_new_part(m),yaml,&step)) return 0;
     int err = errno;
     snprintf(error,IO_ERROR,"%s %s (errno %d): %s",
         err == ENOSPC ? "Conversion deferred: could not" : "Could not",step,err,strerror(err));

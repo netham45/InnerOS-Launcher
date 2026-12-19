@@ -29,7 +29,8 @@
 #define IO_DEFAULT_STRIPE_BYTES UINT64_C(65536) /* swap: 64 KiB measured best for 32 KiB clusters with concurrent reads */
 #define IO_ROOT_STRIPE_BYTES UINT64_C(1048576)  /* new root sets: one 1 MiB stripe lets the core send 64 KiB BFS blocks in multi-block host calls */
 #define IO_SWAP_LAYOUT "layout.json"
-#define IO_STRIPE_PART_MAX (8 * IO_GIB)
+#define IO_STRIPE_PART_MAX (8 * IO_GIB)         /* the part size of every layout without a "part" field (existing installs); the core's hard limit */
+#define IO_STRIPE_PART_SMALL (2 * IO_GIB)       /* new layouts (feature disk_stripe_v2): two 1 GiB BFS block-map windows per file, so a random read stays inside the cached windows */
 #define IO_FEATURES "component-features.json"
 #define IO_ERROR 512
 #define IO_MESA_CACHE_MAX 64
@@ -74,6 +75,7 @@ typedef struct Manager {
     unsigned code_failures;
     Settings cfg;
     bool stripe_ok;
+    bool stripe2_ok;                        /* core and frontend both advertise disk_stripe_v2: new layouts use 2 GiB parts, and 2 GiB layouts can boot */
     Ring *ring;
     pthread_mutex_t lock;
     pthread_cond_t changed;

@@ -220,7 +220,7 @@ static json_object *read_metadata(struct archive *a, uint64_t size)
 
 static int read_image(struct archive *a, const char *stage, json_object *sets, uint64_t size)
 {
-    if (root_create(stage,size/IO_GIB,sets != NULL)) return -1;
+    if (root_create(stage,size/IO_GIB,sets)) return -1;
     RootDisk *disk = root_open(stage,sets,size,true);
     if (!disk) return -1;
     const void *buf;
@@ -304,7 +304,7 @@ int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR])
             if (install_validate(cfg,m->root,id,error)) { why = NULL; goto end; }
             disk_size = json_object_get_int64(field(st,"disk_gib"))*IO_GIB;
             if (m->stripe_ok) {
-                sets = root_single_set(disk_size/IO_GIB);
+                sets = root_single_set(disk_size/IO_GIB,stripe_new_part(m));
                 json_object_object_add(st,IO_ROOT_SETS,sets);
                 if (root_check_fit(path,sets)) { why = "Imported striped disk will not fit in a session"; goto end; }
             }

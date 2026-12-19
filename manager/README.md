@@ -90,7 +90,19 @@ composefs-provided directory read-only.
 When the core and frontend both advertise `disk_stripe_v1`, new installations
 and imports use sparse parts in `disks/<id>/root/set-0/`. Growing a striped
 disk appends one new set for the added space; it does not rewrite old sets.
-Each set has at least eight parts, each at most 8 GiB. A set records its own
+Each set has at least eight parts. With `disk_stripe_v2` in both components a new
+set has parts of at most **2 GiB** (so a 40 GiB disk has 20 parts); without it
+(and in every set made before v2) parts are at most 8 GiB. Sony's BFS keeps
+only two 1 GiB block-map windows per file, so a random read inside a file of
+more than 2 GiB re-reads map blocks from the SSD (the core's
+`docs/PS5_SWAP_LATENCY.md` section 3, from a static reading of the 10.60 kernel,
+not yet measured on a console); a 2 GiB part fits both windows (the cache holds
+128 files, about 256 GiB of parts). A set records its own part size as `part` (bytes) next to
+`bytes` and `stripe` in `storage.root_sets[]` of the install configuration
+and in `swap/layout.json`. A layout without `part` is an 8 GiB layout, and
+`part` is written only when it changes the part count (a 12 GiB set has eight
+parts either way, so it keeps the old record and boots on any bundle). A set
+records its own
 round-robin stripe size (64 KiB, 256 KiB, or 1 MiB; new root sets use 1 MiB so the core can send several 64 KiB BFS blocks of one stripe in a single host write; swap sets and existing sets keep their saved width, 64 KiB for swap).
 The manager checks the parts and refuses disks that cannot fit in the boot
 recipe or within the file-descriptor budget.
@@ -128,7 +140,9 @@ Use **Settings → Swap size (GiB) → Apply swap size** to resize shared swap. 
 
 **Free-space reserve.** `/data/inneros` is on the console's user volume, which also holds saves, the system database and update staging. The manager refuses a swap resize, a root-disk grow, a new or restored root disk, or a part allocation that would leave less than the reserve free on that volume: the larger of `reserve_gib` GiB and `reserve_percent` percent of the volume (default `max(32 GiB, 5%)`). A new root disk is sparse, but guest writes can fill it later without the manager seeing them, so its full size counts. Set both in `manager.yaml` (`reserve_gib: 32`, `reserve_percent: 5`) or with `POST /api/settings` fields of the same names; `0` and `0` turn the check off. While a session runs the manager logs `manager: volume free=<bytes> total=<bytes> reserve=<bytes>` every 60 seconds (level `error` and a `BELOW_RESERVE` suffix once free space is under the reserve); it does not stop the session.
 
-When both installed components (core and frontend) advertise `disk_stripe_v1`, applying a nonzero size creates `/data/inneros/swap/stripe-*.img`. Swap uses a single set with its stripe size recorded in `swap/layout.json`, the same stripe-size options as root, and at least eight files no larger than 8 GiB each. An existing `/data/inneros/swap.img` still boots as-is until you apply a new size or reapply its current size. After a downgrade that does not support striping, reapply the desired size to create a single file, or set the size to `0` to boot without swap.
+When both installed components (core and frontend) advertise `disk_stripe_v1`, applying a nonzero size creates `/data/inneros/swap/stripe-*.img`. Swap uses a single set with its stripe size and part size recorded in `swap/layout.json`, the same stripe-size options as root, and at least eight files, each at most 2 GiB with `disk_stripe_v2` and 8 GiB without (a swap of 16 GiB or less has the same eight files either way). An existing `/data/inneros/swap.img` still boots as-is until you apply a new size or reapply its current size. After a downgrade that does not support striping, reapply the desired size to create a single file, or set the size to `0` to boot without swap.
+
+**Existing installs stay as they are.** Nothing rewrites an existing set: an install made before `disk_stripe_v2` keeps its 8 GiB parts, boots on any bundle with `disk_stripe_v1`, and a grown disk gets its new set in the new layout (that install then needs v2 to boot, and the session refuses with "2 GiB part files" on a bundle without it). To move an old install to 2 GiB parts, export it and import the archive: an archive holds one logical `root.img`, so import re-creates the disk in the current layout. The core accepts exactly the part counts of the two layouts (`lkl_boot_stripe_parts_ok`).
 
 All installed systems use the same swap device, one at a time. The core writes a fresh swap header at boot; the installer itself does not use swap. If the core cannot enable swap, boot fails with the swap error. To boot without it, set Swap size to `0`.
 

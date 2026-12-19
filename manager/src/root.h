@@ -8,12 +8,12 @@
 #define IO_ROOT_SETS "root_sets"
 
 bool root_sets_valid(json_object *sets, uint64_t gib);
-json_object *root_single_set(uint64_t gib);
+json_object *root_single_set(uint64_t gib, uint64_t part);   /* one set of the whole disk; part = IO_STRIPE_PART_MAX or IO_STRIPE_PART_SMALL */
 int root_recipe(char *text, size_t capacity, const char *dir, json_object *sets, size_t *parts);
 int root_check_fit(const char *dir, json_object *sets);
-int root_create(const char *dir, uint64_t gib, bool striped);
-int root_grow(const char *dir, json_object *cfg, uint64_t add_gib, const char *yaml, const char **step);
-int root_convert(const char *dir, json_object *cfg, const char *yaml, const char **step);
+int root_create(const char *dir, uint64_t gib, json_object *sets);   /* sets: the one-set layout of a striped disk, NULL for a single root.img */
+int root_grow(const char *dir, json_object *cfg, uint64_t add_gib, uint64_t part, const char *yaml, const char **step);
+int root_convert(const char *dir, json_object *cfg, uint64_t part, const char *yaml, const char **step);
 int root_remove(const char *dir);
 
 typedef struct RootDisk RootDisk;

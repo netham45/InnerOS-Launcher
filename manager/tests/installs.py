@@ -250,7 +250,7 @@ def check_archive(root, port):
     assert not list(root.glob('swap.img*')) and json.loads((root/'manager.yaml').read_text())['swap_gib'] == 0
 
 
-def check_create(root, port, images, ident, profile, minimum, size=None):
+def check_create(root, port, images, ident, profile, minimum, size=None, part=8):
     form = dict(id=ident,name='New',hostname=ident,username='inneros',password='SecretPassword',profile=profile,
                 location='internal',disk_gib=minimum,system_ram_gib=5,vram_mib=4096,packages=['htop','curl'])
     code, _, body = request(LOCAL,port,'/api/installs','POST',dict(form,disk_gib=minimum-1),**HEAD)
@@ -265,7 +265,7 @@ def check_create(root, port, images, ident, profile, minimum, size=None):
     disk = root/'disks'/ident
     if size:
         assert not (disk/'root.img').exists()
-        parts = check_set(disk/'root/set-0',size,MIB)  # new root sets use 1 MiB stripes
+        parts = check_set(disk/'root/set-0',size,MIB,part=part)  # new root sets use 1 MiB stripes
         assert all(p.stat().st_blocks == 0 for p in parts)
         assert f'disk.2={set_recipe(size,MIB,parts)}:stripe1\n' in (root/'run/session.conf').read_text()
     else:
@@ -277,16 +277,16 @@ def check_create(root, port, images, ident, profile, minimum, size=None):
     return data
 
 
-def part_sizes(gib, stripe):
-    count = max(8,(gib+7)//8)
+def part_sizes(gib, stripe, part=8):
+    count = max(8,(gib+part-1)//part)       # part: the largest part file in GiB, 8 (every layout before disk_stripe_v2) or 2
     base, extra = divmod(gib*GIB//stripe,count)
     return [(base+(i<extra))*stripe for i in range(count)]
 
 
-def check_set(directory, gib, stripe, prefix='part'):
-    parts = [directory/f'{prefix}-{i}.img' for i in range(len(part_sizes(gib,stripe)))]
+def check_set(directory, gib, stripe, prefix='part', part=8):
+    parts = [directory/f'{prefix}-{i}.img' for i in range(len(part_sizes(gib,stripe,part)))]
     assert {p.name for p in directory.glob('*.img')} == {p.name for p in parts}
-    assert [p.stat().st_size for p in parts] == part_sizes(gib,stripe)
+    assert [p.stat().st_size for p in parts] == part_sizes(gib,stripe,part)
     return parts
 
 
@@ -294,10 +294,12 @@ def set_recipe(gib, stripe, parts):
     return f'{gib*GIB}/{stripe}@' + '|'.join(map(str,parts))
 
 
-def stage_swap(directory, gib, stripe):
+def stage_swap(directory, gib, stripe, part=8):
     directory.mkdir()
-    (directory/'layout.json').write_text(json.dumps(dict(bytes=gib*GIB,stripe=stripe)))
-    for i,size in enumerate(part_sizes(gib,stripe)):
+    layout = dict(bytes=gib*GIB,stripe=stripe)
+    if len(part_sizes(gib,stripe,part)) != len(part_sizes(gib,stripe)): layout['part'] = part*GIB   # recorded only when it changes the part count
+    (directory/'layout.json').write_text(json.dumps(layout))
+    for i,size in enumerate(part_sizes(gib,stripe,part)):
         with (directory/f'stripe-{i}.img').open('wb') as f: f.truncate(size)
 
 
@@ -451,12 +453,90 @@ def check_striped_storage(exe, session_helper, images):
             assert post(SWAP_API,{'swap_gib':0})[0] == 204 and not (root/'swap').exists()
 
 
+def check_small_parts(exe, session_helper, images):
+    """disk_stripe_v2: new layouts use parts of at most 2 GiB, existing ones (no "part" in the layout) keep booting, and a 2 GiB layout is refused without v2."""
+    with tempfile.TemporaryDirectory(prefix='inos-parts-') as tmp:
+        root = Path(tmp)
+        with socket.socket() as s: s.bind((LOCAL,0)); port=s.getsockname()[1]
+        (root/'manager.yaml').write_text(json.dumps(dict(config(root,port),swap_gib=0,cpus='all',mesa_cache='installer-cold')))
+        features = root/'component-features.json'
+        v1, v2 = ['disk_stripe_v1'], ['disk_stripe_v1','disk_stripe_v2']
+        features.write_text(json.dumps(dict(core=v1,frontend=v1)))
+        script(root/'bin/loader.elf',LOADER)
+        script(root/'native/bin/ps5wl-compositor.elf',INSTALLER)
+        for d in ('configs','state','installer','core'): (root/d).mkdir(exist_ok=True)
+        (root/'core/lkl-core-ps5.blob').write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
+        (root/'installer/provisioner.squashfs').write_bytes(b'fixture')
+        (root/'installer/profiles.json').write_text('{"profiles":{"debian":{"minimum_disk_gib":2}}}')
+        status = lambda: json.loads(request(LOCAL,port,'/api/status')[2])
+        post = lambda url, body={}: request(LOCAL,port,url,'POST',body,**HEAD)
+        recipe = lambda cfg, cap='true', gib=0: subprocess.check_output(
+            [session_helper,'recipe',str(root),str(cfg),cap,str(gib),'run'],text=True)
+        sets_of = lambda ident: json.loads((root/f'configs/{ident}.yaml').read_text())['storage']['root_sets']
+        try:
+            with manager(exe,root,port):                  # components without v2: the old layout, no "part"
+                assert status()['stripe_ok'] is True and status()['stripe2_ok'] is False
+                for ident in ('old-40','keep-40'):
+                    check_create(root,port,images,ident,'debian',2,size=40)
+                    assert len(sets_of(ident)) == 1 and 'part' not in sets_of(ident)[0]
+                check_set(root/'disks/old-40/root/set-0',40,MIB)                    # 8 parts of 5 GiB
+            features.write_text(json.dumps(dict(core=v2,frontend=v2)))
+            with manager(exe,root,port):                  # v2 in both components: new layouts use 2 GiB parts
+                assert status()['stripe2_ok'] is True
+                old, keep = root/'configs/old-40.yaml', root/'configs/keep-40.yaml'
+                parts = check_set(root/'disks/old-40/root/set-0',40,MIB)
+                assert f'disk.0={set_recipe(40,MIB,parts)}:grow:stripe1\n' in recipe(old)      # an existing install boots as it is
+                check_create(root,port,images,'new-40','debian',2,size=40,part=2)
+                layout = sets_of('new-40')[0]
+                assert layout['bytes'] == 40*GIB and layout['part'] == 2*GIB
+                new_parts = check_set(root/'disks/new-40/root/set-0',40,MIB,part=2)
+                assert len(new_parts) == 20 and all(p.stat().st_blocks == 0 for p in new_parts)
+                assert f'disk.0={set_recipe(40,MIB,new_parts)}:grow:stripe1\n' in recipe(root/'configs/new-40.yaml')
+                check_create(root,port,images,'new-12','debian',2,size=12,part=2)   # the part count would not change: the layout stays the old one
+                assert 'part' not in sets_of('new-12')[0] and len(list((root/'disks/new-12/root/set-0').glob('*.img'))) == 8
+                grow = post('/api/installs/old-40/grow',{'add_gib':20})             # an old install grows by a 2 GiB-part set
+                assert grow[0] == 204, grow
+                sets = sets_of('old-40')
+                assert 'part' not in sets[0] and sets[1]['part'] == 2*GIB
+                second = check_set(root/'disks/old-40/root/set-1',20,MIB,part=2)
+                assert len(second) == 10
+                assert f'disk.0={set_recipe(40,MIB,parts)}+{set_recipe(20,MIB,second)}:grow:stripe1\n' in recipe(old)
+                code,_,payload = request(LOCAL,port,'/api/installs/new-40/export')       # an archive holds one logical root.img whatever the layout
+                assert code == 200
+                conn = http.client.HTTPConnection(LOCAL,port,timeout=5)
+                try:
+                    conn.request('POST','/api/import',payload,{'Content-Type':'application/gzip',**HEAD})
+                    reply = conn.getresponse()
+                    assert reply.status == 201
+                    saved = json.loads(reply.read())['id']
+                finally:
+                    conn.close()
+                assert sets_of(saved)[0]['part'] == 2*GIB
+                check_set(root/'disks'/saved/'root/set-0',40,MIB,part=2)
+                # components that have striped disks but not v2: the old layouts boot, the 2 GiB ones are refused
+                keep_parts = check_set(root/'disks/keep-40/root/set-0',40,MIB)
+                assert f'disk.0={set_recipe(40,MIB,keep_parts)}:grow:stripe1\n' in recipe(keep,'v1',0)
+                for name in ('new-40','old-40'):
+                    assert '2 GiB part files' in recipe(root/f'configs/{name}.yaml','v1',0)
+                # shared swap made with 2 GiB parts: 9 files, the layout records it
+                stage_swap(root/'swap',17,MIB,part=2)
+                assert json.loads((root/'swap/layout.json').read_text())['part'] == 2*GIB
+                swaps = check_set(root/'swap',17,MIB,'stripe',part=2)
+                assert len(swaps) == 9
+                assert f'disk.1={set_recipe(17,MIB,swaps)}:swap:stripe1\n' in recipe(keep,'true',17)    # boots with v2
+                assert 'Shared swap uses 2 GiB part files' in recipe(keep,'v1',17)
+                assert 'do not support striped' in recipe(keep,'false',17)
+        finally:
+            if (root/'loader.pid').exists(): os.kill(int((root/'loader.pid').read_text()),signal.SIGTERM)
+
+
 def main(exe, helper, images, session_helper):
     for pwd, salt in [('Hello world!', 'saltstring'),('a'*129,'0123456789ABCDEF'),('other','./')]:
         host = subprocess.check_output(['openssl','passwd','-6','-salt',salt,pwd],text=True).strip()
         assert subprocess.check_output([helper,'hash',pwd,salt],text=True).strip()==host
     check_migration(exe)
     check_striped_storage(exe,session_helper,images)
+    check_small_parts(exe,session_helper,images)
     with tempfile.TemporaryDirectory(prefix='inos-') as tmp:
         root = Path(tmp)
         with socket.socket() as s: s.bind((LOCAL,0)); port=s.getsockname()[1]
