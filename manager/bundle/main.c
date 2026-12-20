@@ -2,6 +2,7 @@
 #include "bundle.h"
 #include "console.h"
 #include "inneros.h"
+#include "upgrade_request.h"
 #include "ps5log.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -27,23 +28,13 @@ static void startup_step(const char *operation, const char *path, int rc, int er
     errno = saved;
 }
 
-static int upgrade(int fd)
+/* The manager that is running (it may be an older launcher's, busy with a game) is asked to end its session; the deferred upgrade it already accepted then lets it exit. */
+static void end_running_session(int force)
 {
-    struct timeval timeout = {.tv_sec=2};
-    setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
-    setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
-    const char request[] = "POST /api/upgrade HTTP/1.1\r\nHost: 127.0.0.1:9640\r\nX-InnerOS: 1\r\n"
-        "Content-Length: 14\r\nConnection: close\r\n\r\n{\"defer\":true}";
-    if (fd_write(fd,request,sizeof(request)-1)) return -1;
-    char b[1200]; size_t n=0;
-    do {
-        ssize_t k=read(fd,b+n,sizeof(b)-n-1);
-        if (k<0 && errno==EINTR) continue;
-        if (k<=0) return -1;
-        n+=(size_t)k; b[n]=0;
-        if (strstr(b,"\r\n\r\n")) return !strncmp(b,"HTTP/1.1 202 ",13) && strstr(b,"\r\nX-InnerOS-Manager: 1\r\n") ? 0 : -1;
-    } while (n<sizeof(b)-1);
-    return -1;
+    int fd = loop_connect(IO_PORT,150);
+    if (fd<0) return;
+    (void)manager_request_session_end(fd,force);
+    close(fd);
 }
 
 static int claim_idle_manager(unsigned timeout_ms)
@@ -112,15 +103,23 @@ int main(void)
     int probe_error = existing<0 ? errno : 0;
     startup_step("manager connection probe",NULL,existing<0 ? -1 : 0,probe_error);
     if (existing>=0) {
-        int accepted=upgrade(existing);
+        int accepted=manager_request_upgrade(existing);
         close(existing);
         if (accepted) { ps5_notify("Could not request an InnerOS upgrade"); goto end; }
-        ps5_notify("InnerOS will upgrade after the current session ends");
+        ps5_notify("InnerOS is ending the running session to upgrade");
+        end_running_session(0);
     }
     /* A manager that is already exiting no longer answers on 9640 but still
-     * holds its lock while its clients drain: wait for it as well. */
-    owner = claim_idle_manager(existing>=0 ? 20*60*1000 : 30000);
+     * holds its lock while its clients drain: wait for it as well.  A session
+     * that did not end by itself (the guest shutdown hung) is forced after two minutes. */
+    owner = claim_idle_manager(existing>=0 ? 120*1000 : 30000);
     startup_step("manager idle claim",NULL,owner<0 ? -1 : 0,owner<0 ? errno : 0);
+    if (owner<0 && existing>=0) {
+        ps5_notify("The InnerOS session did not end in time; forcing it");
+        end_running_session(1);
+        owner = claim_idle_manager(5*60*1000);
+        startup_step("manager idle claim after force",NULL,owner<0 ? -1 : 0,owner<0 ? errno : 0);
+    }
     if (owner<0) {
         ps5_notify(existing>=0 ? "InnerOS is still busy. Launch the bundle again once idle." :
                                  "Could not confirm the InnerOS manager is stopped");
