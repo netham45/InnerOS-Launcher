@@ -270,6 +270,7 @@ static int classify(const struct kinfo_proc *p, void *data)
     if (p->ki_pid <= 0 || p->ki_stat == 5 /* SZOMB */) return 0;
     if (named(p,"loader.elf") || named(p,"module_loader.elf")) { r->loader=p->ki_pid; ++r->loaders; }
     if (named(p,"discover.elf")) ++r->discoverers;
+    if (named(p,"usbipd.elf")) { r->helper=p->ki_pid; ++r->helpers; }
     struct AppInfo info = {0};
     if (!sceKernelGetAppInfo(p->ki_pid,&info) && !strncmp(info.title_id,CONTAINER_TITLE,sizeof(info.title_id))) {
         r->compositor=p->ki_pid; ++r->compositors;

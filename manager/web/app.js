@@ -578,6 +578,12 @@ const usbMatches = ({match:m}, d) => m.slot !== undefined ? m.slot === d.slot :
 const usbCriterion = m => m.slot !== undefined ? `Slot: ${usbSlot(m.slot)}` :
     m.serial !== undefined ? `This device: ${m.vid}:${m.pid}, serial ${m.serial}` : `Any ${m.vid}:${m.pid}`;
 const sameMatch = (a, b) => ['vid','pid','serial','slot'].every(k => a[k] === b[k]);
+// The helper's reasons are short fragments; these two need the whole story.
+const usbReasons = {
+    'internal-radio':'This is the PS5’s own Bluetooth radio, which is never offered.',
+    'radio-not-identified':'Nothing can be attached: the PS5’s own Bluetooth radio was not found where it should be, so no device is safe to offer.'
+};
+const usbReason = block => block && (usbReasons[block.id] || block.reason.charAt(0).toUpperCase() + block.reason.slice(1));
 function usbOpen(item, opener) {
     usbId = item.id;
     usbRendered = undefined;
@@ -683,7 +689,7 @@ function usbDevice(d) {
     row.append(top);
     const matching = usbRules.filter(r => r.enabled && usbMatches(r, d));
     const mounted = d.blocked?.id === 'storage-mounted', confirmed = mounted && matching.some(r => r.allow_mounted);
-    const reason = d.excluded?.reason || d.blocked?.reason;
+    const reason = usbReason(d.excluded || d.blocked);
     // Between sessions the helper has no rules, so it still reports a confirmed drive as blocked.
     if (reason) row.append(usbText('p', confirmed ? `${reason}. A rule of this installation attaches it anyway.` : reason, 'usb-reason'));
     if (d.excluded || d.state === 'excluded') return row;

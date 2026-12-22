@@ -8,8 +8,8 @@
 #define IO_RECIPE_CAPACITY 131072
 
 typedef struct {
-    pid_t loader, compositor;
-    unsigned loaders, compositors, discoverers;
+    pid_t loader, compositor, helper;           /* helper: usbipd.elf */
+    unsigned loaders, compositors, discoverers, helpers;
 } Processes;
 
 typedef struct {

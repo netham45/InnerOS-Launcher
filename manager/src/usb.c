@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -122,6 +123,15 @@ static void fail(Helper *h, const char *what)
     log_line(h->m->ring,"manager","error",line);
 }
 
+/* A helper that stopped answering still holds its claims: the PS5 takes them
+ * back only when its process ends. */
+static void reap(Helper *h)
+{
+    Processes p;
+    if (platform_processes(h->m,&p) || !p.helpers || kill(p.helper,SIGKILL)) return;
+    log_line(h->m->ring,"manager","error","usb: killed the unresponsive helper");
+}
+
 static json_object *request(const char *op)
 {
     json_object *o = json_object_new_object();
@@ -168,7 +178,7 @@ static json_object *call(Helper *h, json_object *req)
 static bool run(Helper *h, json_object *req, json_object **reply)
 {
     json_object *o = call(h,req);
-    if (!o) { fail(h,"The USB helper stopped responding"); return false; }
+    if (!o) { reap(h); fail(h,"The USB helper stopped responding"); return false; }
     if (!json_object_get_boolean(field(o,"ok"))) {
         const char *message = string_field(field(o,"error"),"message");
         char line[IO_ERROR];
@@ -237,7 +247,7 @@ static void start(Helper *h)
         }
         for (uint64_t until = mono_ms()+USB_START_MS; (h->fd = dial()) < 0 && mono_ms() < until;)
             poll(NULL,0,50);
-        if (h->fd < 0) { fail(h,"The USB helper did not start listening"); return; }
+        if (h->fd < 0) { reap(h); fail(h,"The USB helper did not start listening"); return; }
     }
     h->connected_at = mono_ms();
     json_object *req = request("hello");
@@ -245,6 +255,7 @@ static void start(Helper *h)
     json_object *reply = call(h,req);
     if (!json_object_get_boolean(field(reply,"ok")) || json_object_get_int(field(reply,"proto")) != 1) {
         json_object_put(reply);
+        reap(h);
         fail(h,"The USB helper does not speak control protocol 1");
         return;
     }
@@ -311,7 +322,9 @@ static void *supervise(void *arg)
         /* Needed for the page, and by a session with rules (kept until it ends). */
         if (!enabled || !usb.included || !(viewed || (*h.session && (h.wanted || h.fd >= 0)))) {
             if (h.fd >= 0) {
-                json_object_put(call(&h,request("quit")));
+                json_object *reply = call(&h,request("quit"));
+                if (!reply) reap(&h);
+                json_object_put(reply);
                 disconnect(&h);
                 log_line(h.m->ring,"manager","info","usb: helper stopped");
             }

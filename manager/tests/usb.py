@@ -112,7 +112,8 @@ class Manager:
         assert code == 200, (path, code, reply)
         return reply
 
-    def post(self, path, body={}, headers=HEAD):
+    # No body unless given: the manager resets a connection whose body it never read.
+    def post(self, path, body=None, headers=HEAD):
         return self.call(path, 'POST', body, headers)
 
     def settings(self, usb):
@@ -435,6 +436,7 @@ def check_session(m):
     assert m.get('status')['phase'] == 'ready'
 
     # A hung helper delays nothing; it is dropped and replaced.
+    hung = again['pid']
     (root/'hang').touch()
     start = time.monotonic()
     while time.monotonic() - start < .8:
@@ -444,6 +446,8 @@ def check_session(m):
         assert time.monotonic() - before < .4
         time.sleep(.05)
     until(lambda: m.get('usb')['error'], 5)
+    # A hung helper would keep its claims, so its process is ended.
+    until(lambda: not alive(hung))
     (root/'hang').unlink()
     state = until(lambda: (s := m.get('usb'))['mode'] == 'serve' and s['error'] is None and s, 8)
     assert serving(root, first)['pid'] != again['pid'] and serving(root)['rules'] == stored
@@ -525,6 +529,9 @@ def check_real(m, usbipd):
                     interfaces=[{'class': 3, 'subclass': 1, 'protocol': 1, 'driver': 'usb_hid0'}])
     pad = dict(slot='1-2', vid='054c', pid='0ce6', product='DualSense',
                interfaces=[{'class': 3, 'subclass': 0, 'protocol': 0, 'driver': 'usb_hid1'}])
+    # The PS5's Bluetooth radio: nothing is offered unless the helper finds it where it belongs.
+    radio = dict(slot='0-1', vid='0e8d', pid='3603', product='WirelessDevice',
+                 interfaces=[{'class': 0xe0, 'subclass': 1, 'protocol': 1, 'driver': ''}])
     devices.write_text(json.dumps(dict(devices=[keyboard, pad])))
     assert m.settings(dict(enabled=True))[0] == 204
     (root/'bin').mkdir(exist_ok=True)
@@ -533,7 +540,13 @@ def check_real(m, usbipd):
     m.stop(); m.start()
     state = until(lambda: (s := m.get('usb'))['devices'] and s)
     assert state['mode'] == 'list' and state['error'] is None, state
+    assert [d['excluded']['id'] for d in state['devices'] if d['slot'] == '1-1'] == ['radio-not-identified'], state
+    devices.write_text(json.dumps(dict(devices=[radio, keyboard, pad])))
+    assert m.post('usb/rescan')[0] == 204
+    state = until(lambda: len((s := m.get('usb'))['devices']) == 3 and
+                  all(d['excluded'] is None for d in s['devices'] if d['slot'] == '1-1') and s)
     by_slot = {d['slot']: d for d in state['devices']}
+    assert by_slot['0-1']['excluded']['id'] == 'internal-radio', by_slot
     assert by_slot['1-1']['state'] == 'visible' and by_slot['1-1']['excluded'] is None, by_slot
     assert by_slot['1-1']['offer']['model'] == dict(vid='046d', pid='c31c')
     assert by_slot['1-1']['offer']['slot'] == dict(slot='1-1') and by_slot['1-1']['offer']['exact'] is None
@@ -553,18 +566,19 @@ def check_real(m, usbipd):
         head = s.makefile('rb').read(12 + 312)
     assert head[:12] == bytes.fromhex('011100050000000000000001') and head[12+256:12+288].rstrip(b'\0') == b'1-1', head
     # Unplug, then plug in again: a rescan picks each up.
-    (root/'devices.new').write_text(json.dumps(dict(devices=[pad])))
+    (root/'devices.new').write_text(json.dumps(dict(devices=[radio, pad])))
     (root/'devices.new').replace(devices)
     assert m.post('usb/rescan')[0] == 204
-    until(lambda: [d['slot'] for d in m.get('usb')['devices']] == ['1-2'])
-    (root/'devices.new').write_text(json.dumps(dict(devices=[keyboard, pad])))
+    until(lambda: sorted(d['slot'] for d in m.get('usb')['devices']) == ['0-1', '1-2'],
+          what=lambda: m.get('usb')['devices'])
+    (root/'devices.new').write_text(json.dumps(dict(devices=[radio, keyboard, pad])))
     (root/'devices.new').replace(devices)
     assert m.post('usb/rescan')[0] == 204
     until(attached)
     # Two installations: the stopped one's rules wait, an edit of the running one acts at once.
     mouse = dict(slot='1-3', vid='046d', pid='c077', product='Mouse', speed='low',
                  interfaces=[{'class': 3, 'subclass': 1, 'protocol': 2, 'driver': 'usb_hid2'}])
-    (root/'devices.new').write_text(json.dumps(dict(devices=[keyboard, pad, mouse])))
+    (root/'devices.new').write_text(json.dumps(dict(devices=[radio, keyboard, pad, mouse])))
     (root/'devices.new').replace(devices)
     assert m.post('usb/rescan')[0] == 204
     states = lambda: {d['slot']: d['state'] for d in m.get('usb')['devices']}

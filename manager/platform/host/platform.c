@@ -38,7 +38,8 @@ int platform_boot_id(char id[32])
 int platform_processes(Manager *m, Processes *p)
 {
     *p = (Processes){0};
-    char loader[PATH_MAX], compositor[PATH_MAX], discover[PATH_MAX];
+    char loader[PATH_MAX], compositor[PATH_MAX], discover[PATH_MAX], helper[PATH_MAX];
+    path_make(helper,m->root,"bin/usbipd.elf");
     path_make(loader,m->root,"bin/loader.elf");
     path_make(compositor,m->root,"native/bin/ps5wl-compositor.elf");
     path_make(discover,m->root,"bin/discover.elf");
@@ -61,6 +62,7 @@ int platform_processes(Manager *m, Processes *p)
         if (l) { p->loader = (pid_t)atoi(d->d_name); ++p->loaders; }
         if (c) { p->compositor = (pid_t)atoi(d->d_name); ++p->compositors; }
         if (!strcmp(b,discover) || (second < b+len && !strcmp(second,discover))) ++p->discoverers;
+        if (!strcmp(b,helper) || (second < b+len && !strcmp(second,helper))) { p->helper = (pid_t)atoi(d->d_name); ++p->helpers; }
     }
     closedir(proc);
     return 0;
