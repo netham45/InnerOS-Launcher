@@ -23,13 +23,23 @@ STORM := $(KERNEL)/artifacts/ps5-loader-review/r4s4r20-evidence/9530-continuous-
 all: $(BUILD)/host/inneros-manager
 $(BUILD)/host/session-manager: CPPFLAGS += -DFW_DISCOVERY_TIMEOUT_MS=750
 $(BUILD)/host/diagnostics-manager: CPPFLAGS += -DDIAG_TIMEOUT_MS=2000
-$(BUILD)/host/inneros-manager $(BUILD)/host/session-manager $(BUILD)/host/diagnostics-manager: $(COMMON) $(HOST) $(HEADERS) $(ASSETS) Makefile
+$(BUILD)/host/usb-manager: CPPFLAGS += -DIO_USB_CONTROL_PORT=19643 -DUSB_PAGE_MS=1500 -DUSB_REPLY_MS=1000 -DUSB_START_MS=1000
+$(BUILD)/host/inneros-manager $(BUILD)/host/session-manager $(BUILD)/host/diagnostics-manager $(BUILD)/host/usb-manager: $(COMMON) $(HOST) $(HEADERS) $(ASSETS) Makefile
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(COMMON) $(HOST) manager/web/assets.S $(HOST_LIBS) -o $@
 
 .PHONY: test-diagnostics
 test-diagnostics: $(BUILD)/host/diagnostics-manager
 	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/diagnostics.py $(BUILD)/host/diagnostics-manager
+
+# USBIPD=<inneros-usbipd>/build/host/usbipd also runs the manager against its fake backend.
+.PHONY: test-usb
+USBIPD ?=
+test-usb: $(BUILD)/host/usb-manager
+	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/usb.py $(BUILD)/host/usb-manager
+ifneq ($(USBIPD),)
+	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/usb.py $(BUILD)/host/usb-manager $(USBIPD)
+endif
 
 .PHONY: test-diagnostics-kernel
 test-diagnostics-kernel: $(BUILD)/host/diag-kernel-test

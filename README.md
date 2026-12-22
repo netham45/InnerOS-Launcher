@@ -74,6 +74,7 @@ make test-b7     # HTTP/WebSocket and log tests
 make test-b8     # Session lifecycle tests
 make test-b11    # Installation workflow tests
 make test-b12    # Bundle extraction tests
+make test-usb    # USB device rules, API and helper supervision
 ```
 
 Some tests use paths configured by `KERNEL` or `IMAGES` in the Makefile. See [`manager/tests/`](manager/tests/) for the test fixtures and [`package/test.py`](package/test.py) for packaging checks.

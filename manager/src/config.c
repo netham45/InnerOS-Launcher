@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "root.h"
+#include "usb.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <inttypes.h>
@@ -260,12 +261,87 @@ bool venus_profile_parse(const char *s, char profile[IO_VENUS_PROFILE_SIZE])
     return true;
 }
 
+/* "<bus>-<port>[.<port>...]" as USB/IP names a device; it fits a 31-character busid. */
+static bool usb_slot(const char *s)
+{
+    if (strlen(s) > 31) return false;
+    size_t n = strspn(s,"0123456789");
+    if (!n || s[n] != '-') return false;
+    for (s += n+1;; ++s) {
+        n = strspn(s,"0123456789");
+        if (!n) return false;
+        s += n;
+        if (!*s) return true;
+        if (*s != '.') return false;
+    }
+}
+
+/* The installation's usb section. Rule meaning (and the exclusions no rule can
+ * override) belongs to usbipd; only the shape is checked here. */
+static bool usb_rules_valid(json_object *usb, char error[IO_ERROR])
+{
+    if (!allowed(usb,"rules",error,"usb")) return false;
+    json_object *rules = field(usb,"rules");
+    if (!json_object_is_type(rules,json_type_array) || json_object_array_length(rules) > IO_USB_RULES) {
+        snprintf(error,IO_ERROR,"usb.rules: expected at most %d rules",IO_USB_RULES); return false;
+    }
+    for (size_t i = 0; i < json_object_array_length(rules); ++i) {
+        json_object *rule = json_object_array_get_idx(rules,i), *match = field(rule,"match"), *v;
+        char section[48];
+        const char *k;
+#define CHECK(key, cond) do { k = key; if (!(cond)) goto bad; } while (0)
+        snprintf(section,sizeof(section),"usb.rules[%zu]",i);
+        if (!allowed(rule,"name enabled match allow_mounted",error,section)) return false;
+        const char *name = string_field(rule,"name");
+        size_t chars = 0;  /* UTF-8 lead bytes: the limit is 63 characters */
+        for (const char *c = name ? name : ""; *c; ++c) chars += (*c & 0xc0) != 0x80;
+        CHECK("name",name && strlen(name) == (size_t)json_object_get_string_len(field(rule,"name")) &&
+            chars <= 63 && safe_text(name,63*4,false));
+        CHECK("enabled",json_object_is_type(field(rule,"enabled"),json_type_boolean));
+        CHECK("allow_mounted",!json_object_object_get_ex(rule,"allow_mounted",&v) || json_object_is_type(v,json_type_boolean));
+        snprintf(section,sizeof(section),"usb.rules[%zu].match",i);
+        if (!allowed(match,"vid pid serial slot",error,section)) return false;
+        json_object_object_foreach(match, key, value) {
+            CHECK(key,json_object_is_type(value,json_type_string) &&
+                strlen(json_object_get_string(value)) == (size_t)json_object_get_string_len(value));
+        }
+        const char *vid = string_field(match,"vid"), *pid = string_field(match,"pid"),
+            *serial = string_field(match,"serial"), *slot = string_field(match,"slot");
+        if (slot ? vid || pid || serial : !vid || !pid) {
+            snprintf(error,IO_ERROR,"%s: expected vid and pid (optionally serial), or slot",section); return false;
+        }
+        if (slot) CHECK("slot",usb_slot(slot));
+        else {
+            CHECK("vid",strlen(vid) == 4 && strspn(vid,"0123456789abcdefABCDEF") == 4);
+            CHECK("pid",strlen(pid) == 4 && strspn(pid,"0123456789abcdefABCDEF") == 4);
+            if (serial) {
+                size_t n = 0;
+                while (serial[n] >= 0x20 && serial[n] < 0x7f) ++n;
+                CHECK("serial",n >= 1 && n <= 63 && !serial[n]);
+            }
+            const char *ids[] = {"vid","pid"};
+            for (size_t j = 0; j < 2; ++j) {
+                char lower[5];
+                const char *s = string_field(match,ids[j]);
+                for (size_t c = 0; c < sizeof(lower); ++c) lower[c] = s[c] >= 'A' && s[c] <= 'F' ? s[c]+32 : s[c];
+                if (strcmp(s,lower)) json_object_object_add(match,ids[j],json_object_new_string(lower));
+            }
+        }
+#undef CHECK
+        continue;
+    bad:
+        snprintf(error,IO_ERROR,"%s.%s: invalid or missing value",section,k);
+        return false;
+    }
+    return true;
+}
+
 int install_validate(json_object *o, const char *root, const char *id, char error[IO_ERROR])
 {
     const char *k = "schema", *s;
     const char *letters = "abcdefghijklmnopqrstuvwxyz0123456789-";
 #define CHECK(key, cond) do { k = key; if (!(cond)) goto bad; } while (0)
-    if (!allowed(o, "schema id name distro hostname timezone user storage memory boot network dashboard venus_profile", error, "installation")) return -1;
+    if (!allowed(o, "schema id name distro hostname timezone user storage memory boot network dashboard venus_profile usb", error, "installation")) return -1;
     CHECK("schema", range(o, "schema", 1, 1));
     CHECK("id", valid_id(string_field(o, "id")) && !strcmp(string_field(o, "id"), id));
     CHECK("name", safe_text(string_field(o, "name"), 96, false));
@@ -322,6 +398,12 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
         if (!*normalized) json_object_object_del(o,"venus_profile");
         else if (strcmp(s,normalized))
             json_object_object_add(o,"venus_profile",json_object_new_string(normalized));
+    }
+    json_object *usb;
+    if (json_object_object_get_ex(o,"usb",&usb)) {
+        if (!usb_rules_valid(usb,error)) return -1;
+        /* An installation without rules stays readable by a manager without USB support. */
+        if (!json_object_array_length(field(usb,"rules"))) json_object_object_del(o,"usb");
     }
     json_object_object_del(o, "network");
 #undef CHECK
@@ -407,6 +489,9 @@ json_object *settings_json(const Settings *c)
         ADD(pf,io_pf_names[i],boolean,!!(c->profiling & (1U << i)));
     ADD(pf,"targets",string,c->pf_targets);
     json_object_object_add(o,"profiling",pf);
+    json_object *u = json_object_new_object();
+    ADD(u,"enabled",boolean,c->usb_enabled); ADD(u,"port",int,c->usb_port);
+    json_object_object_add(o,"usb",u);
     json_object_object_add(o,"http",h); json_object_object_add(o,"streamer",s);
     json_object_object_add(o,"logs",l); json_object_object_add(o,"sockets",p); json_object_object_add(o,"dns",d);
     ADD(o,"autoload_offered",boolean,c->autoload_offered);
@@ -437,7 +522,10 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
                 *d = field(o,"dns"), *a = field(d,"servers");
     const char *bind = string_field(h,"bind"), *sock = string_field(p,"dir");
     char problem[IO_ERROR];
-    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib reserve_gib reserve_percent cpus zswap mesa_cache failed_unit_diag venus_linear profiling disk panic",problem,"manager") ||
+    json_object *u;
+    bool has_usb = json_object_object_get_ex(o,"usb",&u);
+    if (!allowed(o,"http streamer logs sockets dns autoload_offered open_browser swap_gib reserve_gib reserve_percent cpus zswap mesa_cache failed_unit_diag venus_linear profiling disk panic usb",problem,"manager") ||
+        (has_usb && !allowed(u,"enabled port",problem,"usb")) ||
         !allowed(h,"bind port",problem,"http") || !allowed(s,"wait_for_pc_collector wait wait_s",problem,"streamer") ||
         !allowed(l,"ring_lines max_mib",problem,"logs") || !allowed(p,"dir",problem,"sockets") ||
         !allowed(d,"servers",problem,"dns")) goto bad;
@@ -496,6 +584,11 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     json_object *zswap_value;
     bool zswap_set = json_object_object_get_ex(o,"zswap",&zswap_value);
     CHECK("zswap",!zswap_set || json_object_is_type(zswap_value,json_type_boolean));
+    json_object *usb_value;
+    bool usb_set = has_usb && json_object_object_get_ex(u,"enabled",&usb_value);
+    CHECK("usb.enabled",!usb_set || json_object_is_type(usb_value,json_type_boolean));
+    bool port_set = has_usb && json_object_object_get_ex(u,"port",&legacy);
+    CHECK("usb.port",!port_set || range(u,"port",1,65535));
     json_object *cache_value;
     bool has_mesa_cache = json_object_object_get_ex(o,"mesa_cache",&cache_value);
     const char *cache = has_mesa_cache ? mesa_cache_name(cache_value) : IO_MESA_CACHE_DEFAULT;
@@ -523,6 +616,8 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     c->autoload_offered = json_object_get_boolean(field(o,"autoload_offered"));
     c->all_cpus = all_cpus;
     c->zswap = zswap_set && json_object_get_boolean(zswap_value);
+    c->usb_enabled = usb_set && json_object_get_boolean(usb_value);
+    c->usb_port = port_set ? (unsigned)json_object_get_int(field(u,"port")) : IO_USB_PORT;
     strcpy(c->mesa_cache,cache);
     json_object_put(o);
     if ((migrate || missing_pf || !has_cpus || !has_mesa_cache || !has_collector || has_old_wait || has_old_timeout) &&

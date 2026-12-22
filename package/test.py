@@ -59,6 +59,16 @@ def run_fixtures(root):
                for line in src.splitlines())
     assert src.count('.pushsection .rodata.inneros_assets,')==len(expected)+1
     assert not (out/'inneros-launcher.elf').exists()
+    # Without a usbipd release the pin is null (or missing) and the bundle omits it.
+    pinned = json.loads(pins.read_text())
+    for name, records in [('null', dict(pinned, usbipd=None)),
+                          ('absent', {key: pin for key, pin in pinned.items() if key != 'usbipd'})]:
+        without = root/f'pins-{name}.json'
+        without.write_text(json.dumps(records))
+        subprocess.run([*cmd[:4], str(without), *cmd[5:-1], str(root/name)], cwd=ROOT, check=True, timeout=3)
+        staged = json.loads((root/name/'bundle-contents.json').read_text())['resources']
+        assert [asset for asset in staged if asset['name'] != 'component-features.json'] == \
+            [asset for asset in expected if asset['name'] not in ('usbipd.elf', 'component-features.json')]
     discover = next(asset for asset in expected if asset['name'] == 'discover.elf')
     payload = releases/discover['repo']/discover['tag']/discover['name']
     data = payload.read_bytes()

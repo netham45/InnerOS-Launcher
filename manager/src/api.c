@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "installs.h"
+#include "usb.h"
 #include <dirent.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -46,6 +47,10 @@ static void settings(Manager *m, Http *r, const char *action)
             json_object_object_add(o,"cpus",json_object_new_string(m->cfg.all_cpus ? "all" : "game"));
             json_object_object_add(o,"zswap",json_object_new_boolean(m->cfg.zswap));
             json_object_object_add(o,"mesa_cache",json_object_new_string(m->cfg.mesa_cache));
+            json_object *usb = json_object_new_object();
+            json_object_object_add(usb,"enabled",json_object_new_boolean(m->cfg.usb_enabled));
+            json_object_object_add(usb,"port",json_object_new_int((int)m->cfg.usb_port));
+            json_object_object_add(o,"usb",usb);
             json_object *pf = json_object_new_object();
             for (unsigned i = 0; i < IO_PF_COUNT; ++i)
                 json_object_object_add(pf,io_pf_names[i],json_object_new_boolean(!!(m->cfg.profiling & (1U << i))));
@@ -115,6 +120,13 @@ static void settings(Manager *m, Http *r, const char *action)
     if (set_zswap && !json_object_is_type(zswap_value,json_type_boolean)) {
         api_error(r,400,"zswap must be true or false"); json_object_put(o); return;
     }
+    json_object *usb, *usb_enabled = NULL;
+    if (json_object_object_get_ex(o,"usb",&usb)) {
+        usb_enabled = field(usb,"enabled");
+        if (!json_object_is_type(usb_enabled,json_type_boolean) || json_object_object_length(usb) != 1) {
+            api_error(r,400,"usb.enabled must be true or false"); json_object_put(o); return;
+        }
+    }
     bool all_cpus = cpus && !strcmp(cpus,"all");
     if (set_cpus && !all_cpus && (!cpus || strcmp(cpus,"game"))) {
         api_error(r,400,"CPU mode must be game or all"); json_object_put(o); return;
@@ -171,6 +183,7 @@ static void settings(Manager *m, Http *r, const char *action)
     cfg.wait_for_pc_collector = json_object_get_boolean(collector);
     if (set_cpus) cfg.all_cpus = all_cpus;
     if (set_zswap) cfg.zswap = json_object_get_boolean(zswap_value);
+    if (usb_enabled) cfg.usb_enabled = json_object_get_boolean(usb_enabled);
     if (cache) strcpy(cfg.mesa_cache,cache);
     if (set_rg) cfg.reserve_gib = (uint64_t)json_object_get_int64(rg);
     if (set_rp) cfg.reserve_percent = (uint64_t)json_object_get_int64(rp);
@@ -191,6 +204,7 @@ static void settings(Manager *m, Http *r, const char *action)
         }
         m->cfg.all_cpus = cfg.all_cpus;
         m->cfg.zswap = cfg.zswap;
+        m->cfg.usb_enabled = cfg.usb_enabled;
         if (cache) strcpy(m->cfg.mesa_cache,cfg.mesa_cache);
         m->cfg.reserve_gib = cfg.reserve_gib; m->cfg.reserve_percent = cfg.reserve_percent;
         volume_reserve_set(cfg.reserve_gib,cfg.reserve_percent);
@@ -199,6 +213,7 @@ static void settings(Manager *m, Http *r, const char *action)
     }
     pthread_mutex_unlock(&m->lock);
     json_object_put(o);
+    usb_wake();
     if (rc) api_error(r,500,"Could not save settings");
     else http_send(r,204,"application/json",NULL,0,NULL);
 }
@@ -253,6 +268,6 @@ void api_dispatch(Manager *m, Http *r)
         pthread_mutex_unlock(&m->lock);
         api_json(r,200,o); return;
     }
-    if (install_api(m,r)) return;
+    if (usb_api(m,r) || install_api(m,r)) return;
     api_error(r,404,"No such API endpoint");
 }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "installs.h"
 #include "digest.h"
+#include "usb.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -156,6 +157,7 @@ int main(int argc, char **argv)
         startup_note("Writing default settings",NULL);
         m.cfg = (Settings){.bind = "127.0.0.1",.port = IO_PORT,.max_mib = 16,
             .mesa_cache = IO_MESA_CACHE_DEFAULT,
+            .usb_port = IO_USB_PORT,
             .reserve_gib = IO_RESERVE_GIB_DEFAULT,.reserve_percent = IO_RESERVE_PERCENT_DEFAULT,
             .profiling = IO_PF_ALL,
             .pf_targets = IO_PF_TARGETS_DEFAULT,
@@ -204,6 +206,7 @@ int main(int argc, char **argv)
         log_line(m.ring,"manager","error","Platform initialization failed");
         return startup_failed("Initialize platform","See the PC collector or manager ring for the platform error");
     }
+    usb_serve(&m);
     startup_note("HTTP ready",NULL);
     int rc = http_serve(&m,fd);
     close(fd);

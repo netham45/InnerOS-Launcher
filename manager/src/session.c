@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "root.h"
 #include "hosterr.h"
+#include "usb.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -673,6 +674,7 @@ static void *run(void *arg)
     pthread_mutex_lock(&m->lock);
     bool want_pc = m->cfg.wait_for_pc_collector;
     pthread_mutex_unlock(&m->lock);
+    usb_session(r->id);
     if (unlink(result) && errno != ENOENT) log_line(m->ring,"manager","error","Could not clear the prior session result; continuing");
     if (loader_step(m,r->launch.runtime,want_pc,error)) { report(m,error); goto end; }
     if (atomic_write(r->launch.config,r->launch.recipe,r->launch.size,0600)) {
@@ -761,6 +763,7 @@ end:
         if (save_json(path,r->state)) log_line(m->ring,"manager","error","Could not save installation state");
     }
     json_object_put(r->config); json_object_put(r->state); free(r);
+    usb_session("");
     session_release(m);
     return NULL;
 }

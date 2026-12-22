@@ -15,12 +15,14 @@
     <symbol id="terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
     <symbol id="back" viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6"/></symbol>
     <symbol id="disk" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 13h18M7 16h.1m3.9 0h.1"/></symbol>
+    <symbol id="usb" viewBox="0 0 24 24"><path d="M12 3v15m0-15-2.5 3h5zM12 14 7 11.5V9m5 8 5-2.5V11M7 9h.1M16 9h2v2h-2zM12 20h.1"/></symbol>
 </svg>
 <header class="topbar">
     <div class="shell topbar-inner">
         <div class="brand"><img class="tile-mark" src="/assets/inneros.png" alt=""><strong>InnerOS Linux</strong></div>
         <nav id="toolbar" class="toolbar" aria-label="Launcher tools" hidden>
             <button type="button" data-panel="settings-panel"><svg aria-hidden="true"><use href="#sliders" xlink:href="#sliders"/></svg> Settings</button>
+            <button type="button" data-panel="usb-panel"><svg aria-hidden="true"><use href="#usb" xlink:href="#usb"/></svg> USB devices</button>
             <button type="button" data-panel="logs-panel"><svg aria-hidden="true"><use href="#terminal" xlink:href="#terminal"/></svg> Logs</button>
             <button type="button" data-panel="import-panel"><svg aria-hidden="true"><use href="#upload" xlink:href="#upload"/></svg> Import</button>
             <button id="new-panel" class="primary" type="button" data-panel="create-panel" hidden disabled><svg aria-hidden="true"><use href="#plus" xlink:href="#plus"/></svg> Create</button>
@@ -156,6 +158,7 @@
                     <label class="setting-row"><span>Allow other devices on your network to open this page<small>They’ll need the access code below. Restart InnerOS to apply this change.</small></span><input name="bind" type="checkbox" class="switch"></label>
                     <label class="setting-row"><span>Wait for the PC log collector<small>The manager listens on TCP 9634 for the PC loader collector (ps5/loader_ack_collector.py) and starts the loader once it is connected. </small></span><input name="wait_for_pc_collector" type="checkbox" class="switch"></label>
                     <label class="setting-row"><span>Use all CPU cores<small>Linux uses all 16 CPU threads, including the ones the PS5 reserves for the system. Off: the 13 game cores only. Applies on the next launch.</small></span><input name="cpus" type="checkbox" class="switch"></label>
+                    <label class="setting-row"><span>USB devices for Linux<small>Off by default. On: devices you choose on the USB devices page are handed to Linux while it runs.</small></span><input name="usb" type="checkbox" class="switch"></label>
                     <label class="setting-row"><span>Compress swap in RAM (zswap)<small>Off by default. On: pages Linux swaps out are compressed into a RAM pool (up to 20% of its memory) before they reach the swap disk, which takes RAM from the page cache and the GPU. Needs a swap size above 0. Applies on the next launch.</small></span><input name="zswap" type="checkbox" class="switch"></label>
                     <label class="setting-row"><span>Shader cache folder<small>Use a new folder for a cold cache on the next launch. Use cache to return to the default.</small></span><input name="mesa_cache" type="text" size="12" maxlength="64" value="cache" autocapitalize="off" spellcheck="false"></label>
                     <h2>Profiling</h2>
@@ -195,6 +198,24 @@
                 <code id="token"></code>
                 <button id="rotate" type="button" hidden>Generate new code</button>
             </section>
+        </section>
+        <section id="usb-panel" class="panel wide-panel" hidden>
+            <header class="panel-header">
+                <button class="back" type="button" data-back><svg aria-hidden="true"><use href="#back" xlink:href="#back"/></svg> Installations</button>
+                <h1>USB devices</h1>
+                <p class="lead">Choose which devices plugged into the PS5 Linux gets. Linux has full control of an attached device, and the PS5 cannot use it until Linux gives it back.</p>
+            </header>
+            <div class="form-body">
+                <p id="usb-notice" class="usb-notice" role="status" hidden></p>
+                <div class="actions" id="usb-settings" hidden><button type="button" data-panel="settings-panel">Open Settings</button></div>
+                <label class="field">Rules for installation <select id="usb-install"></select><small>Rules attach devices only while this installation is running.</small></label>
+                <h2>Current devices</h2>
+                <ul id="usb-devices" class="usb-list"></ul>
+                <p id="usb-empty" class="lead" hidden></p>
+                <h2>Rules</h2>
+                <ul id="usb-rules" class="usb-list"></ul>
+                <p id="usb-no-rules" class="lead" hidden>No rules yet. Add one from a device above.</p>
+            </div>
         </section>
         <section id="logs-panel" class="panel wide-panel" hidden>
             <header class="panel-header">

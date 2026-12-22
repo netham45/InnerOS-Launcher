@@ -32,7 +32,10 @@ ASSETS = {
     'provisioner': ('provisioner.manifest.json', {
         'provisioner.squashfs': 'installer/provisioner.squashfs', 'profiles.json': 'installer/profiles.json',
     }),
+    'usbipd': ('usbipd.manifest.json', {'usbipd.elf': 'bin/usbipd.elf'}),
 }
+# Bundled only when pinned: a null or absent pin builds a launcher without it.
+OPTIONAL = {'usbipd'}
 PRIVATE_REPOS = {'netham45/inneros-kernel', 'netham45/inneros-images'}
 REDIRECTS = {'objects.githubusercontent.com', 'release-assets.githubusercontent.com'}
 MANIFEST_LIMIT = 1048576
@@ -117,14 +120,16 @@ def private_release(repo, tag, token):
 
 
 def pinned_resources(pins, downloads, fixture):
-    if not isinstance(pins, dict) or set(pins) != set(ASSETS):
-        raise ValueError('Expected exactly the core, loader, frontend and provisioner pins')
+    if not isinstance(pins, dict) or not set(ASSETS) - OPTIONAL <= set(pins) <= set(ASSETS):
+        raise ValueError('Expected the core, loader, frontend and provisioner pins, and optionally usbipd')
     # Don't propagate the download credential to compiler subprocesses.
     token = os.environ.pop('INNEROS_KERNEL_TOKEN', '') if fixture is None else ''
     private = {}
     features = {}
     for group, (manifest, required) in ASSETS.items():
-        pin = pins[group]
+        pin = pins.get(group)
+        if pin is None and group in OPTIONAL:
+            continue
         if not isinstance(pin, dict) or set(pin) != {'repo', 'tag'}:
             raise ValueError(f'{group}: pin must contain only repo and tag')
         repo, tag = pin['repo'], pin['tag']
@@ -214,6 +219,8 @@ def version_resource(directory, resources):
     paths = dict(launcher='bin/inneros-manager.elf', kernel='core/lkl-core-ps5.blob',
                  loader='bin/loader.elf', frontend='native/bin/ps5wl-compositor.elf',
                  images='installer/provisioner.squashfs')
+    if 'bin/usbipd.elf' in by_path:
+        paths['usbipd'] = 'bin/usbipd.elf'
     versions = {component: {field: by_path[path][field] for field in ('repo', 'tag', 'commit')}
                 for component, path in paths.items()}
     sdk = json.loads((ROOT / 'configs/sdk.lock.json').read_bytes())

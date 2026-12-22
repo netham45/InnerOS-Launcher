@@ -77,6 +77,40 @@ InnerOS refreshes that copy when the manager starts, including after a launcher
 upgrade. To migrate an existing setting, start the updated launcher once so it
 can replace the old InnerOS symlink entry.
 
+## USB devices
+
+Off by default. **Settings → USB devices for Linux** (`usb.enabled` in `manager.yaml`;
+leave `usb.port` at 3240, the USB/IP port Linux's host layer connects to) lets the
+**USB devices** page hand devices plugged into the PS5 to Linux. The page lists what is
+plugged in and adds rules by model (vendor:product), by exact device (with its serial
+number) or by port; a device matched by an enabled rule is attached while that
+installation runs and given back when the rule is disabled or deleted, the device is
+unplugged, or the session ends. The PS5's own controllers, Bluetooth, hubs and network
+uplink are never offered, and a drive the PS5 has mounted is attached only after you
+confirm it.
+
+Rules belong to the installation (`usb.rules` in `configs/<id>.yaml`, at most 32) and
+travel with its export:
+
+```yaml
+usb:
+  rules:
+    - {name: "Keyboard", enabled: true, match: {vid: "046d", pid: "c31c"}}
+    - {name: "Stick", enabled: true, match: {vid: "0781", pid: "5581", serial: "AB12"}, allow_mounted: true}
+    - {name: "Front port", enabled: false, match: {slot: "1-3.2"}}
+```
+
+Quote the values in hand-written rules. API: `GET /api/usb` (current devices and state),
+`GET`/`POST /api/installs/<id>/usb` (`{"rules": [...]}`, replaces the list, also while
+that installation runs), `POST /api/usb/rescan`, and `usb: {"enabled": …}` in
+`/api/settings`.
+
+The claiming and USB/IP serving is done by `usbipd` (`bin/usbipd.elf`, from the
+separate inneros-usbipd project). The manager starts it for an open USB page or a
+session with rules, controls it on `127.0.0.1:9643` and restarts it if it dies. It is
+bundled once [`deps/pins.json`](../deps/pins.json) pins a release; until then the page
+says it is not included. Test: `make test-usb`.
+
 ## OSTree installs
 
 When launching an OSTree install such as Bazzite, the manager mounts its
