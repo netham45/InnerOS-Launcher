@@ -157,7 +157,6 @@ int main(int argc, char **argv)
         startup_note("Writing default settings",NULL);
         m.cfg = (Settings){.bind = "127.0.0.1",.port = IO_PORT,.max_mib = 16,
             .mesa_cache = IO_MESA_CACHE_DEFAULT,
-            .usb_port = IO_USB_PORT,
             .reserve_gib = IO_RESERVE_GIB_DEFAULT,.reserve_percent = IO_RESERVE_PERCENT_DEFAULT,
             .profiling = IO_PF_ALL,
             .pf_targets = IO_PF_TARGETS_DEFAULT,

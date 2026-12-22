@@ -79,9 +79,8 @@ can replace the old InnerOS symlink entry.
 
 ## USB devices
 
-Off by default. **Settings → USB devices for Linux** (`usb.enabled` in `manager.yaml`;
-leave `usb.port` at 3240, the USB/IP port Linux's host layer connects to) lets the
-**USB devices** page hand devices plugged into the PS5 to Linux. The page lists what is
+Off by default. **Settings → USB devices for Linux** (`usb.enabled` in `manager.yaml`)
+lets the **USB devices** page hand devices plugged into the PS5 to Linux. The page lists what is
 plugged in and adds rules by model (vendor:product), by exact device (with its serial
 number) or by port; a device matched by an enabled rule is attached while that
 installation runs and given back when the rule is disabled or deleted, the device is
@@ -109,7 +108,9 @@ The claiming and USB/IP serving is done by `usbipd` (`bin/usbipd.elf`, from the
 separate inneros-usbipd project). The manager starts it for an open USB page or a
 session with rules, controls it on `127.0.0.1:9643` and restarts it if it dies. It is
 bundled once [`deps/pins.json`](../deps/pins.json) pins a release; until then the page
-says it is not included. Test: `make test-usb`.
+says it is not included. Only a `usbipd` listed in the running bundle's
+`bundle-contents.json` is used: a copy left by another bundle is ignored.
+Test: `make test-usb`.
 
 ## OSTree installs
 

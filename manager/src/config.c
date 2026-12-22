@@ -292,11 +292,10 @@ static bool usb_rules_valid(json_object *usb, char error[IO_ERROR])
 #define CHECK(key, cond) do { k = key; if (!(cond)) goto bad; } while (0)
         snprintf(section,sizeof(section),"usb.rules[%zu]",i);
         if (!allowed(rule,"name enabled match allow_mounted",error,section)) return false;
-        const char *name = string_field(rule,"name");
-        size_t chars = 0;  /* UTF-8 lead bytes: the limit is 63 characters */
-        for (const char *c = name ? name : ""; *c; ++c) chars += (*c & 0xc0) != 0x80;
-        CHECK("name",name && strlen(name) == (size_t)json_object_get_string_len(field(rule,"name")) &&
-            chars <= 63 && safe_text(name,63*4,false));
+        /* 63 bytes: usbipd refuses the whole rule set for a longer name. */
+        CHECK("name",json_object_is_type(field(rule,"name"),json_type_string) &&
+            strlen(string_field(rule,"name")) == (size_t)json_object_get_string_len(field(rule,"name")) &&
+            safe_text(string_field(rule,"name"),63,false));
         CHECK("enabled",json_object_is_type(field(rule,"enabled"),json_type_boolean));
         CHECK("allow_mounted",!json_object_object_get_ex(rule,"allow_mounted",&v) || json_object_is_type(v,json_type_boolean));
         snprintf(section,sizeof(section),"usb.rules[%zu].match",i);
@@ -490,7 +489,7 @@ json_object *settings_json(const Settings *c)
     ADD(pf,"targets",string,c->pf_targets);
     json_object_object_add(o,"profiling",pf);
     json_object *u = json_object_new_object();
-    ADD(u,"enabled",boolean,c->usb_enabled); ADD(u,"port",int,c->usb_port);
+    ADD(u,"enabled",boolean,c->usb_enabled);
     json_object_object_add(o,"usb",u);
     json_object_object_add(o,"http",h); json_object_object_add(o,"streamer",s);
     json_object_object_add(o,"logs",l); json_object_object_add(o,"sockets",p); json_object_object_add(o,"dns",d);
@@ -587,8 +586,6 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     json_object *usb_value;
     bool usb_set = has_usb && json_object_object_get_ex(u,"enabled",&usb_value);
     CHECK("usb.enabled",!usb_set || json_object_is_type(usb_value,json_type_boolean));
-    bool port_set = has_usb && json_object_object_get_ex(u,"port",&legacy);
-    CHECK("usb.port",!port_set || range(u,"port",1,65535));
     json_object *cache_value;
     bool has_mesa_cache = json_object_object_get_ex(o,"mesa_cache",&cache_value);
     const char *cache = has_mesa_cache ? mesa_cache_name(cache_value) : IO_MESA_CACHE_DEFAULT;
@@ -596,8 +593,9 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     bool old_browser = json_object_object_get_ex(o,"open_browser",&legacy);
     CHECK("open_browser",!old_browser || json_object_is_type(legacy,json_type_boolean));
     bool old_linear = json_object_object_get_ex(o,"venus_linear",&legacy);
-    /* failed_unit_diag, disk (bfs_batch, prealloc) and panic (mode, test, synth, panic) are gone: older files carrying them are accepted and rewritten without them. */
-    bool removed = json_object_object_get_ex(o,"failed_unit_diag",&legacy) | json_object_object_get_ex(o,"disk",&legacy) | json_object_object_get_ex(o,"panic",&legacy);
+    /* failed_unit_diag, disk (bfs_batch, prealloc), panic (mode, test, synth, panic) and usb.port are gone: older files carrying them are accepted and rewritten without them. */
+    bool removed = json_object_object_get_ex(o,"failed_unit_diag",&legacy) | json_object_object_get_ex(o,"disk",&legacy) | json_object_object_get_ex(o,"panic",&legacy) |
+        (has_usb && json_object_object_get_ex(u,"port",&legacy));
     bool migrate = old_browser || old_linear || removed;
     CHECK("dns.servers",json_object_is_type(a,json_type_array) && json_object_array_length(a) >= 1 && json_object_array_length(a) <= 8);
     c->dns_count = json_object_array_length(a);
@@ -617,7 +615,6 @@ int settings_load(const char *path, Settings *c, char error[IO_ERROR])
     c->all_cpus = all_cpus;
     c->zswap = zswap_set && json_object_get_boolean(zswap_value);
     c->usb_enabled = usb_set && json_object_get_boolean(usb_value);
-    c->usb_port = port_set ? (unsigned)json_object_get_int(field(u,"port")) : IO_USB_PORT;
     strcpy(c->mesa_cache,cache);
     json_object_put(o);
     if ((migrate || missing_pf || !has_cpus || !has_mesa_cache || !has_collector || has_old_wait || has_old_timeout) &&

@@ -625,8 +625,12 @@ function changeRules(change, message) {
     }).catch(requestError);
 }
 function addRule(name, match, allowMounted) {
-    // Device strings are the default name: at most 63 characters, no control characters.
-    const clean = Array.from(name.replace(/[\x00-\x1f\x7f]/g, ' ').trim()).slice(0, 63).join('');
+    // Device strings are the default name: at most 63 bytes, no control characters.
+    let clean = '';
+    for (const c of name.replace(/[\x00-\x1f\x7f]/g, ' ').trim()) {
+        if (new TextEncoder().encode(clean + c).length > 63) break;
+        clean += c;
+    }
     changeRules(rules => {
         const rule = {name:clean || 'USB device', enabled:true, match};
         if (allowMounted) rule.allow_mounted = true;

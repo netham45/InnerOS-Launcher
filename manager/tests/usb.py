@@ -89,9 +89,6 @@ class Manager:
         self.env = dict(os.environ, **(env or {}))
         with socket.socket() as s:
             s.bind((LOCAL, 0)); self.port = s.getsockname()[1]
-        with socket.socket() as s:
-            s.bind((LOCAL, 0)); usbip = s.getsockname()[1]
-        self.usbip_port = usbip
         (root/'manager.yaml').write_text(json.dumps(config(root, self.port)))
         self.proc = None
         self.start()
@@ -167,6 +164,12 @@ def yaml_of(root, ident):
     return root/f'configs/{ident}.yaml'
 
 
+def bundle(root, *paths):
+    """The manifest the launcher bundle installs with the files it lists."""
+    resources = [dict(name=Path(path).name, path=path) for path in ('bin/inneros-manager.elf', *paths)]
+    (root/'bundle-contents.json').write_text(json.dumps(dict(resources=resources), indent=2) + '\n')
+
+
 def installation(root, ident):
     install_fixture(root, ident)
     cfg = json.loads(yaml_of(root, ident).read_text())
@@ -179,7 +182,7 @@ def installation(root, ident):
 def check_rules(m):
     root = m.root
     # Installations and settings written before USB support load unchanged.
-    assert m.get('settings')['usb'] == dict(enabled=False, port=3240)
+    assert m.get('settings')['usb'] == dict(enabled=False)
     assert m.get('installs/demo/usb') == dict(rules=[])
     assert all('usb' not in item and 'error' not in item for item in m.get('installs'))
     state = m.get('usb')
@@ -202,6 +205,7 @@ def check_rules(m):
     before = yaml_of(root, 'demo').read_bytes()
     bad_rules = [
         rule('', vid='046d', pid='c31c'), rule('x' * 64, vid='046d', pid='c31c'), rule('a\nb', vid='046d', pid='c31c'),
+        rule('é' * 32, vid='046d', pid='c31c'),
         rule(7, vid='046d', pid='c31c'), rule('a', enabled=1, vid='046d', pid='c31c'),
         {'name': 'a', 'match': {'slot': '1-1'}}, {'name': 'a', 'enabled': True},
         dict(good, extra=1), dict(good, allow_mounted=1),
@@ -222,7 +226,7 @@ def check_rules(m):
     assert yaml_of(root, 'demo').read_bytes() == before
 
     other = yaml_of(root, 'other').read_bytes()
-    rules = [rule('é' * 63, vid='046D', pid='C31C'),
+    rules = [rule('é' * 31 + 'x', vid='046D', pid='C31C'),
              dict(rule('my stick', vid='0781', pid='5581', serial='AB12'), allow_mounted=True),
              rule('front', enabled=False, slot='1-3.2')]
     stored = json.loads(json.dumps(rules))
@@ -278,20 +282,42 @@ def check_settings(m):
         assert m.settings(usb)[0] == 400, usb
     assert m.get('settings')['usb']['enabled'] is False
     assert m.settings(dict(enabled=True))[0] == 204
-    assert m.get('settings')['usb'] == dict(enabled=True, port=3240)
-    assert json.loads((m.root/'manager.yaml').read_text())['usb'] == dict(enabled=True, port=3240)
+    assert m.get('settings')['usb'] == dict(enabled=True)
+    assert json.loads((m.root/'manager.yaml').read_text())['usb'] == dict(enabled=True)
     # A save that does not mention usb keeps it.
     assert m.post('settings', dict(bind='0.0.0.0', wait_for_pc_collector=False))[0] == 204
     assert m.get('settings')['usb']['enabled'] is True
+    # A file with the removed usb.port loads and is rewritten without it.
+    m.stop()
+    settings = json.loads((m.root/'manager.yaml').read_text())
+    settings['usb']['port'] = 4000
+    (m.root/'manager.yaml').write_text(json.dumps(settings))
+    m.start()
+    assert m.get('settings')['usb'] == dict(enabled=True)
+    assert json.loads((m.root/'manager.yaml').read_text())['usb'] == dict(enabled=True)
+
+
+def check_leftover(m):
+    """A usbipd.elf the running bundle does not list is neither reported nor started."""
+    root = m.root
+    script(root/'bin/usbipd.elf', HELPER)
+    for listed in (False, True):  # no manifest, then one without the helper
+        if listed:
+            bundle(root)
+        m.stop(); m.start()
+        state = m.get('usb')
+        assert state['enabled'] and not state['included'] and state['mode'] == 'off' and state['error'] is None, state
+        assert m.post('usb/rescan')[0] == 503
+        run_session(m)  # with rules, which would otherwise start it
+        time.sleep(.5)
+        assert not m.get('usb')['included'] and not helper_log(root)
+        end_session(m)
 
 
 def check_list(m):
     root = m.root
-    state = m.get('usb')
-    assert state['enabled'] and not state['included'] and state['mode'] == 'off', state
-    time.sleep(.3)
-    assert not helper_log(root)
-    script(root/'bin/usbipd.elf', HELPER)
+    bundle(root, 'bin/usbipd.elf')
+    m.stop(); m.start()
     state = until(lambda: (s := m.get('usb'))['devices'] and s)
     assert state['included'] and state['mode'] == 'list' and state['error'] is None and state['install'] == ''
     assert state['slots'] == dict(used=0, total=8) and state['exclusions'] == [dict(id='sony-hid', reason='Sony controller')]
@@ -414,7 +440,8 @@ def check_broken(m):
     """A helper that exits at once, or is missing, never holds up a session."""
     root = m.root
     for body in ('raise SystemExit(1)\n', None):
-        # No page and no session: nothing is left running.
+        # Past the page's hold, with no session, the helper is stopped and its last error forgotten.
+        time.sleep(2.5)
         until(lambda: not any(alive(entry['pid']) for entry in helper_log(root)), 6)
         path = root/'bin/usbipd.elf'
         path.unlink()
@@ -423,12 +450,9 @@ def check_broken(m):
         before = time.monotonic()
         run_session(m)
         assert time.monotonic() - before < 3
-        if body:
-            state = until(lambda: (s := m.get('usb'))['error'] and s, 5)
-            assert 'did not start listening' in state['error'] and state['mode'] == 'off'
-        else:
-            state = m.get('usb')
-            assert not state['included'] and state['mode'] == 'off'
+        state = until(lambda: (s := m.get('usb'))['error'] and s, 5)
+        assert state['included'] and state['mode'] == 'off'
+        assert ('did not start listening' if body else 'Could not start') in state['error'], state
         before = time.monotonic()
         end_session(m)
         assert time.monotonic() - before < 2
@@ -448,6 +472,8 @@ def check_real(m, usbipd):
     assert m.settings(dict(enabled=True))[0] == 204
     (root/'bin').mkdir(exist_ok=True)
     (root/'bin/usbipd.elf').symlink_to(usbipd)
+    bundle(root, 'bin/usbipd.elf')
+    m.stop(); m.start()
     state = until(lambda: (s := m.get('usb'))['devices'] and s)
     assert state['mode'] == 'list' and state['error'] is None, state
     by_slot = {d['slot']: d for d in state['devices']}
@@ -457,7 +483,8 @@ def check_real(m, usbipd):
     assert by_slot['1-2']['state'] == 'excluded' and by_slot['1-2']['excluded']['reason'], by_slot
     assert state['slots']['total'] == 8 and state['exclusions']
 
-    assert m.rules('demo', [rule('kb', **by_slot['1-1']['offer']['model'])])[0] == 204
+    # The longest name the manager stores; usbipd refuses the whole set for one it will not take.
+    assert m.rules('demo', [rule('é' * 31 + 'x', **by_slot['1-1']['offer']['model'])])[0] == 204
     run_session(m)
     attached = lambda: (s := m.get('usb'))['mode'] == 'serve' and \
         any(d['slot'] == '1-1' and d['state'] == 'attached' for d in s['devices']) and s
@@ -500,6 +527,7 @@ def main(exe, usbipd=None):
                 check_rules(m)
                 check_busy(m)
                 check_settings(m)
+                check_leftover(m)
                 check_list(m)
                 check_session(m)
                 check_broken(m)

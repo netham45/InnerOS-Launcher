@@ -7,7 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #define USB_ELF "bin/usbipd.elf"
@@ -28,6 +27,7 @@
 static struct {
     pthread_mutex_t lock;
     int wake[2];
+    bool included;           /* the running bundle has the helper; set before the supervisor starts */
     char session[64];        /* the running session's installation, "" between sessions */
     unsigned generation;     /* bumped when the session or its rules change */
     uint64_t viewed;         /* when the USB page last asked, 0: never */
@@ -74,11 +74,21 @@ void usb_rules_changed(const char *id)
     usb_wake();
 }
 
-static bool included(const Manager *m)
+/* Whether the running bundle installed the helper. The launcher replaces its
+ * manifest before it starts this manager, so a usbipd.elf that an earlier bundle
+ * left behind is not listed. */
+static bool bundled(const Manager *m)
 {
     char path[PATH_MAX];
-    struct stat st;
-    return !path_make(path,m->root,USB_ELF) && !stat(path,&st) && S_ISREG(st.st_mode) && st.st_size > 0;
+    if (path_make(path,m->root,"bundle-contents.json")) return false;
+    json_object *manifest = json_file(path), *list = field(manifest,"resources");
+    bool found = false;
+    for (size_t i = 0; !found && json_object_is_type(list,json_type_array) && i < json_object_array_length(list); ++i) {
+        const char *file = string_field(json_object_array_get_idx(list,i),"path");
+        found = file && !strcmp(file,USB_ELF);
+    }
+    json_object_put(manifest);
+    return found;
 }
 
 static void publish(char *status, const char *error)
@@ -202,24 +212,24 @@ static int dial(void)
     return fd;
 }
 
-static int spawn(Helper *h, unsigned usbip_port)
+static int spawn(Helper *h)
 {
     char config[PATH_MAX], elf[PATH_MAX];
     if (path_make(config,h->m->root,"run/usbipd.json") || path_make(elf,h->m->root,USB_ELF)) return -1;
     json_object *o = json_object_new_object();
     json_object_object_add(o,"schema",json_object_new_int(1));
     json_object_object_add(o,"control_port",json_object_new_int(IO_USB_CONTROL_PORT));
-    json_object_object_add(o,"usbip_port",json_object_new_int((int)usbip_port));
+    json_object_object_add(o,"usbip_port",json_object_new_int(IO_USB_PORT));
     int rc = save_json(config,o);
     json_object_put(o);
     return rc || platform_load(elf,false) ? -1 : 0;
 }
 
-static void start(Helper *h, unsigned usbip_port)
+static void start(Helper *h)
 {
     h->fd = dial();  /* one already listening, else a new one */
     if (h->fd < 0) {
-        if (spawn(h,usbip_port)) {
+        if (spawn(h)) {
             char what[IO_ERROR];
             snprintf(what,sizeof(what),"Could not start the USB helper: %s",strerror(errno));
             fail(h,what);
@@ -285,7 +295,6 @@ static void *supervise(void *arg)
     for (;;) {
         pthread_mutex_lock(&h.m->lock);
         bool exiting = h.m->exiting, enabled = h.m->cfg.usb_enabled;
-        unsigned usbip_port = h.m->cfg.usb_port;
         pthread_mutex_unlock(&h.m->lock);
         if (exiting) break;
         pthread_mutex_lock(&usb.lock);
@@ -300,7 +309,7 @@ static void *supervise(void *arg)
         /* Also tells a running helper that the session ended, before it may be stopped. */
         if (h.fd >= 0 && h.dirty && !push_rules(&h)) continue;
         /* Needed for the page, and by a session with rules (kept until it ends). */
-        if (!enabled || !(viewed || (*h.session && (h.wanted || h.fd >= 0))) || !included(h.m)) {
+        if (!enabled || !usb.included || !(viewed || (*h.session && (h.wanted || h.fd >= 0)))) {
             if (h.fd >= 0) {
                 json_object_put(call(&h,request("quit")));
                 disconnect(&h);
@@ -315,7 +324,7 @@ static void *supervise(void *arg)
         uint64_t now = mono_ms();
         if (h.fd < 0) {
             if (now < h.retry_at) idle(&h,h.retry_at-now < 1000 ? h.retry_at-now : 1000);
-            else start(&h,usbip_port);
+            else start(&h);
             continue;
         }
         if (rescan) {
@@ -336,6 +345,7 @@ static void *supervise(void *arg)
 void usb_serve(Manager *m)
 {
     pthread_t thread;
+    usb.included = bundled(m);
     if (pipe(usb.wake)) goto fail;
     for (int i = 0; i < 2; ++i) {
         fcntl(usb.wake[i],F_SETFD,FD_CLOEXEC);
@@ -370,7 +380,7 @@ static void state_get(Manager *m, Http *r)
     usb_wake();
     json_object *o = json_object_new_object();
     json_object_object_add(o,"enabled",json_object_new_boolean(enabled));
-    json_object_object_add(o,"included",json_object_new_boolean(included(m)));
+    json_object_object_add(o,"included",json_object_new_boolean(usb.included));
     add_copy(o,"mode",reply,json_object_new_string("off"));
     json_object_object_add(o,"session_active",json_object_new_boolean(*session != 0));
     json_object_object_add(o,"install",json_object_new_string(session));

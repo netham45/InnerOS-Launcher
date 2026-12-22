@@ -49,7 +49,6 @@ static void settings(Manager *m, Http *r, const char *action)
             json_object_object_add(o,"mesa_cache",json_object_new_string(m->cfg.mesa_cache));
             json_object *usb = json_object_new_object();
             json_object_object_add(usb,"enabled",json_object_new_boolean(m->cfg.usb_enabled));
-            json_object_object_add(usb,"port",json_object_new_int((int)m->cfg.usb_port));
             json_object_object_add(o,"usb",usb);
             json_object *pf = json_object_new_object();
             for (unsigned i = 0; i < IO_PF_COUNT; ++i)
