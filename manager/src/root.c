@@ -184,7 +184,7 @@ int root_grow(const char *dir, json_object *cfg, uint64_t add_gib, uint64_t part
     *step = "publish root stripe set";
     if (rename(stage,target) || sync_parent(target)) goto fail;
     *step = "save installation configuration";
-    if (!save_json(yaml,cfg)) return 0;
+    if (!install_save(yaml,cfg)) return 0;
     if (config_names_sets(yaml,next+1)) return -1;
 fail:;
     int err = errno;
@@ -486,7 +486,7 @@ int root_convert(const char *dir, json_object *cfg, uint64_t part, const char *y
     published = true;
     if (sync_parent(target)) goto done;
     *step = "save installation configuration";
-    if (save_json(yaml,cfg)) { kept = config_names_sets(yaml,1); goto done; }
+    if (install_save(yaml,cfg)) { kept = config_names_sets(yaml,1); goto done; }
     kept = true;
     *step = "remove the legacy root image";
     if (unlink(legacy) || sync_parent(legacy)) goto done;

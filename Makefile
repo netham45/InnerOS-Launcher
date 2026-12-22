@@ -23,7 +23,7 @@ STORM := $(KERNEL)/artifacts/ps5-loader-review/r4s4r20-evidence/9530-continuous-
 all: $(BUILD)/host/inneros-manager
 $(BUILD)/host/session-manager: CPPFLAGS += -DFW_DISCOVERY_TIMEOUT_MS=750
 $(BUILD)/host/diagnostics-manager: CPPFLAGS += -DDIAG_TIMEOUT_MS=2000
-$(BUILD)/host/usb-manager: CPPFLAGS += -DIO_USB_CONTROL_PORT=19643 -DUSB_PAGE_MS=1500 -DUSB_REPLY_MS=1000 -DUSB_START_MS=1000
+$(BUILD)/host/usb-manager: CPPFLAGS += -DIO_USB_CONTROL_PORT=19663 -DUSB_PAGE_MS=1500 -DUSB_REPLY_MS=1000 -DUSB_START_MS=1000
 $(BUILD)/host/inneros-manager $(BUILD)/host/session-manager $(BUILD)/host/diagnostics-manager $(BUILD)/host/usb-manager: $(COMMON) $(HOST) $(HEADERS) $(ASSETS) Makefile
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(COMMON) $(HOST) manager/web/assets.S $(HOST_LIBS) -o $@

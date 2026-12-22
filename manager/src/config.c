@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <unistd.h>
 #include <yaml.h>
 const char *const io_pf_names[IO_PF_COUNT] = {
     "core_rec", "core_prof", "core_coord", "comp", "gpud", "radv", "venus", "hcpu", "core_hostwait", "gasp"
@@ -410,6 +411,59 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
 bad:
     snprintf(error, IO_ERROR, "%s: invalid or missing value", k);
     return -1;
+}
+
+static pthread_mutex_t install_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int install_save(const char *path, json_object *cfg)
+{
+    char error[IO_ERROR];
+    int rc = -1;
+    pthread_mutex_lock(&install_lock);
+    json_object *disk = yaml_parse(path,error), *usb;
+    if (disk) {
+        if (json_object_object_get_ex(disk,"usb",&usb)) json_object_object_add(cfg,"usb",json_object_get(usb));
+        else json_object_object_del(cfg,"usb");
+        rc = save_json(path,cfg);
+    } else errno = EIO;
+    int saved = errno;
+    json_object_put(disk);
+    pthread_mutex_unlock(&install_lock);
+    errno = saved;
+    return rc;
+}
+
+unsigned install_save_rules(const char *path, const char *root, const char *id, json_object *rules, char error[IO_ERROR])
+{
+    unsigned status = 204;
+    json_object *cfg = NULL;
+    pthread_mutex_lock(&install_lock);
+    if (access(path,F_OK) && errno == ENOENT) {
+        status = 404;
+        snprintf(error,IO_ERROR,"No such installation");
+    } else if (!(cfg = install_yaml(path,root,id,error))) status = 409;
+    else {
+        json_object *section = json_object_new_object();
+        json_object_object_add(section,"rules",json_object_get(rules));
+        json_object_object_add(cfg,"usb",section);
+        if (install_validate(cfg,root,id,error)) status = 400;
+        else if (save_json(path,cfg)) {
+            status = 500;
+            snprintf(error,IO_ERROR,"Could not save installation configuration: %s",strerror(errno));
+        }
+    }
+    json_object_put(cfg);
+    pthread_mutex_unlock(&install_lock);
+    return status;
+}
+
+int install_unlink(const char *path)
+{
+    pthread_mutex_lock(&install_lock);
+    int rc = unlink(path), saved = errno;
+    pthread_mutex_unlock(&install_lock);
+    errno = saved;
+    return rc;
 }
 
 static void with_location(const char *path, const char *problem, char error[IO_ERROR])

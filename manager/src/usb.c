@@ -419,32 +419,7 @@ static void rules_save(Manager *m, Http *r, const char *id)
     }
     char path[PATH_MAX], error[IO_ERROR];
     path_make(path,m->root,"configs/%s.yaml",id);
-    unsigned status = 204;
-    /* Under the lock no operation that rewrites the configuration can start. A
-     * running session does not: its rules take effect at once. */
-    pthread_mutex_lock(&m->lock);
-    if (m->busy && m->operation && !strcmp(m->active,id)) {
-        status = 409;
-        snprintf(error,IO_ERROR,"The installation is busy");
-    } else if (access(path,F_OK) && errno == ENOENT) {
-        status = 404;
-        snprintf(error,IO_ERROR,"No such installation");
-    } else {
-        json_object *cfg = install_yaml(path,m->root,id,error);
-        if (!cfg) status = 409;
-        else {
-            json_object *section = json_object_new_object();
-            json_object_object_add(section,"rules",json_object_get(rules));
-            json_object_object_add(cfg,"usb",section);
-            if (install_validate(cfg,m->root,id,error)) status = 400;
-            else if (save_json(path,cfg)) {
-                status = 500;
-                snprintf(error,IO_ERROR,"Could not save installation configuration: %s",strerror(errno));
-            }
-        }
-        json_object_put(cfg);
-    }
-    pthread_mutex_unlock(&m->lock);
+    unsigned status = install_save_rules(path,m->root,id,rules,error);
     json_object_put(form);
     if (status != 204) { api_error(r,status,error); return; }
     usb_rules_changed(id);

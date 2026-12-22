@@ -149,6 +149,14 @@ const char *mesa_cache_name(json_object *value);
 json_object *install_yaml(const char *path, const char *root, const char *id, char error[IO_ERROR]);
 json_object *yaml_parse(const char *path, char error[IO_ERROR]);
 int install_validate(json_object *o, const char *root, const char *id, char error[IO_ERROR]);
+/* An installation's USB rules are saved at any time, also while an operation
+ * holds an older copy of its configuration or it runs. So these three, under
+ * one lock, are how a saved configuration changes: install_save keeps the rules
+ * on disk, install_save_rules replaces only them (returning the HTTP status),
+ * and no save can bring back a configuration install_unlink removed. */
+int install_save(const char *path, json_object *cfg);
+unsigned install_save_rules(const char *path, const char *root, const char *id, json_object *rules, char error[IO_ERROR]);
+int install_unlink(const char *path);
 bool memory_valid(int64_t ram, int64_t vram);
 #define IO_VENUS_PROFILE_SIZE sizeof("65536 1 4294967295 2")
 /* Parse a setting into canonical decimal form; off produces an empty string. */

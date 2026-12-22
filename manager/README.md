@@ -80,7 +80,9 @@ can replace the old InnerOS symlink entry.
 ## USB devices
 
 Off by default. **Settings → USB devices for Linux** (`usb.enabled` in `manager.yaml`)
-lets the **USB devices** page hand devices plugged into the PS5 to Linux. The page lists what is
+turns USB support on. Each installation then has its own **USB devices** page, opened from its
+entry, also while it runs: changes apply at once to a running installation and at the next
+start otherwise. The page lists what is
 plugged in and adds rules by model (vendor:product), by exact device (with its serial
 number) or by port; a device matched by an enabled rule is attached while that
 installation runs and given back when the rule is disabled or deleted, the device is
@@ -100,8 +102,7 @@ usb:
 ```
 
 Quote the values in hand-written rules. API: `GET /api/usb` (current devices and state),
-`GET`/`POST /api/installs/<id>/usb` (`{"rules": [...]}`, replaces the list, also while
-that installation runs), `POST /api/usb/rescan`, and `usb: {"enabled": …}` in
+`GET`/`POST /api/installs/<id>/usb` (`{"rules": [...]}`, replaces the list, at any time), `POST /api/usb/rescan`, and `usb: {"enabled": …}` in
 `/api/settings`.
 
 The claiming and USB/IP serving is done by `usbipd` (`bin/usbipd.elf`, from the

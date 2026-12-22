@@ -37,7 +37,6 @@ function showPanel(id, opener) {
     panel.hidden = true;
     panel = $(id);
     panel.hidden = false;
-    if (id === 'usb-panel') openUsb();
     $('toolbar').hidden = id === 'run-panel';
     notice();
     if (id === 'installations-panel') {
@@ -337,6 +336,8 @@ function card(item, status, openDetails) {
         }
     }
     actions.append(button('Edit', ev => edit(item, ev.currentTarget), status.busy));
+    // USB rules change also while the installation runs.
+    actions.append(button('USB devices', ev => usbOpen(item, ev.currentTarget)));
     const more = document.createElement('details'), summary = document.createElement('summary');
     more.className = 'more';
     more.open = openDetails;
@@ -564,8 +565,8 @@ $('rotate').onclick = async () => {
     try { $('token').textContent = (await api('settings/token', {})).token; notice(null, 'New access code generated.'); }
     catch(e) { requestError(e); }
 };
-/* USB devices: the current ones from the helper, and one installation's rules. */
-let usbState, usbRules = [], usbInstalls = [], usbTimer, usbChosen = false, usbRendered, usbBusy = false;
+/* One installation's USB devices page: what is plugged in, and its rules. */
+let usbId, usbState, usbStatus, usbRules = [], usbInstalls = [], usbTimer, usbRendered, usbBusy = false;
 // Saves run one after another, each on the rules the server has by then.
 let usbSave = Promise.resolve();
 const usbChips = {visible:['Available'], matched:['Matched','running'], attached:['Attached','complete'],
@@ -577,9 +578,14 @@ const usbMatches = ({match:m}, d) => m.slot !== undefined ? m.slot === d.slot :
 const usbCriterion = m => m.slot !== undefined ? `Slot: ${usbSlot(m.slot)}` :
     m.serial !== undefined ? `This device: ${m.vid}:${m.pid}, serial ${m.serial}` : `Any ${m.vid}:${m.pid}`;
 const sameMatch = (a, b) => ['vid','pid','serial','slot'].every(k => a[k] === b[k]);
-function openUsb() {
-    usbChosen = false;
+function usbOpen(item, opener) {
+    usbId = item.id;
     usbRendered = undefined;
+    $('usb-name').textContent = item.name;
+    $('usb-applies').textContent = '';
+    for (const id of ['usb-devices', 'usb-rules']) $(id).replaceChildren();
+    for (const id of ['usb-notice', 'usb-settings', 'usb-empty', 'usb-no-rules']) $(id).hidden = true;
+    showPanel('usb-panel', opener);
     refreshUsb();
     usbTimer = setInterval(refreshUsb, 2000);
 }
@@ -590,34 +596,31 @@ function closeUsb() {
 async function refreshUsb() {
     if (usbBusy) return;
     usbBusy = true;
+    const id = usbId;
     try {
-        const select = $('usb-install');
-        const [state, installs] = await Promise.all([api('usb'), api('installs')]);
-        usbState = state;
-        usbInstalls = installs.filter(i => !i.error);
-        const names = JSON.stringify(usbInstalls.map(i => [i.id, i.name]));
-        if (select.dataset.names !== names) {
-            const chosen = select.value;
-            select.replaceChildren(...usbInstalls.map(i => new Option(i.name, i.id)));
-            select.dataset.names = names;
-            if (usbInstalls.some(i => i.id === chosen)) select.value = chosen;
-        }
-        // Follow the running installation until the user picks one.
-        if (!usbChosen && usbInstalls.some(i => i.id === state.install)) select.value = state.install;
-        usbRules = usbInstalls.find(i => i.id === select.value)?.usb?.rules || [];
+        const [state, status, installs] = await Promise.all([api('usb'), api('status'), api('installs')]);
+        if (id !== usbId || panel.id !== 'usb-panel') return;
+        const item = installs.find(i => i.id === id);
+        if (!item || item.error) { showPanel('installations-panel'); return; }
+        [usbState, usbStatus, usbInstalls] = [state, status, installs];
+        usbRules = item.usb?.rules || [];
         renderUsb();
     } catch(e) {
         if (e.status === 401) requestError(e);
         else notice(e);
-    } finally { usbBusy = false; }
+    } finally {
+        usbBusy = false;
+        // Another installation's page was opened meanwhile.
+        if (id !== usbId && panel.id === 'usb-panel') refreshUsb();
+    }
 }
 function changeRules(change, message) {
-    const install = $('usb-install').value;
+    const install = usbId;
     usbSave = usbSave.then(async () => {
         const {rules} = await api(`installs/${install}/usb`);
         change(rules);
         await api(`installs/${install}/usb`, {rules});
-        if ($('usb-install').value === install) {
+        if (usbId === install) {
             usbRules = rules;
             renderUsb();
         }
@@ -667,7 +670,13 @@ function usbDevice(d) {
         usbSlot(d.slot), speed].filter(Boolean).join(' · ')));
     const drivers = [...new Set((d.interfaces || []).map(i => i.driver).filter(Boolean))];
     if (drivers.length) title.append(usbText('small', `PS5 drivers: ${drivers.join(', ')}`));
-    const [label, style] = usbChips[d.state] || [d.state];
+    let [label, style] = usbChips[d.state] || [d.state];
+    // The helper's matches and claims are the running installation's.
+    const elsewhere = usbState.install && usbState.install !== usbId;
+    if (elsewhere && (d.state === 'attached' || d.state === 'matched')) {
+        label = `Used by ${usbInstalls.find(i => i.id === usbState.install)?.name || usbState.install}`;
+        style = 'running';
+    }
     const chip = usbText('span', label, 'state');
     if (style) chip.dataset.state = style;
     top.append(title, chip);
@@ -680,12 +689,11 @@ function usbDevice(d) {
     if (d.excluded || d.state === 'excluded') return row;
 
     const actions = usbText('div', '', 'actions');
-    const noInstall = !$('usb-install').value;
     const add = (kind, label, name, match) => {
         if (!match) return;
         const added = usbRules.some(r => sameMatch(r.match, match));
         actions.append(usbAction(`${d.key} ${kind}`, added ? `${label} (added)` : label, () => addRule(name, match),
-            noInstall || added || usbRules.length >= 32));
+            added || usbRules.length >= 32));
     };
     add('model', `Add model (${d.vid}:${d.pid})`, usbName(d), d.offer.model);
     add('exact', 'Add this exact device', usbName(d), d.offer.exact);
@@ -697,9 +705,9 @@ function usbDevice(d) {
             else changeRules(rules => {
                 for (const r of rules) if (r.enabled && usbMatches(r, d)) r.allow_mounted = true;
             }, 'Mounted drive confirmed.');
-        }, noInstall));
+        }));
     }
-    if (d.state === 'attached' && usbState.install === $('usb-install').value && matching.length) {
+    if (d.state === 'attached' && usbState.install === usbId && matching.length) {
         actions.append(usbAction(`${d.key} release`, 'Release', () => {
             if (!confirm(`Give ${usbName(d)} back to the PS5? Its rules are turned off.`)) return;
             changeRules(rules => {
@@ -754,7 +762,13 @@ function renderUsb() {
     $('usb-notice').textContent = message;
     $('usb-notice').hidden = !message;
     $('usb-settings').hidden = s.enabled;
-    const view = JSON.stringify([s.devices, s.enabled, s.mode, s.install, usbRules, $('usb-install').value]);
+    // Operations on a stopped installation also report it as the active one.
+    const running = usbStatus.busy && usbStatus.active === usbId && !usbStatus.operation;
+    const applies = !running ? 'This installation is not running. Changes are saved and apply the next time it starts.' :
+        `This installation is ${usbStatus.phase === 'ready' ? 'running' : 'starting'}. ` +
+        (s.enabled && s.included ? 'Changes apply at once.' : 'Changes are saved, but nothing attaches.');
+    if ($('usb-applies').textContent !== applies) $('usb-applies').textContent = applies;
+    const view = JSON.stringify([s.devices, s.enabled, s.mode, s.install, usbRules]);
     if (view === usbRendered) return;
     const focused = document.activeElement;
     // Not while a rule name is being typed.
@@ -772,9 +786,4 @@ function renderUsb() {
     const controls = Array.from($('usb-panel').querySelectorAll('[data-key]')).filter(el => !el.disabled);
     (controls.find(el => el.dataset.key === key) || controls.find(el => el.closest('[data-row]').dataset.row === rowKey))?.focus();
 }
-$('usb-install').onchange = () => {
-    usbChosen = true;
-    usbRules = usbInstalls.find(i => i.id === $('usb-install').value)?.usb?.rules || [];
-    renderUsb();
-};
 open();

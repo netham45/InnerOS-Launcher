@@ -719,7 +719,7 @@ static int grow_image(Manager *m, const char *dir, uint64_t old_disk, uint64_t d
     if (fsync(fd)) goto fail;
     storage_progress(m,"extending disk",extent,extent);
     step = "save installation configuration";
-    if (save_json(yaml,cfg)) goto fail;
+    if (install_save(yaml,cfg)) goto fail;
     close(fd);
     return 0;
 fail:;
@@ -743,7 +743,7 @@ static int edit(Manager *m, const char *id, json_object *cfg, json_object *form,
     if (json_object_object_get_ex(form,"venus_profile",&venus))
         json_object_object_add(cfg,"venus_profile",json_object_get(venus));
     if (install_validate(cfg,m->root,id,error)) return -1;
-    if (!save_json(yaml,cfg)) return 0;
+    if (!install_save(yaml,cfg)) return 0;
     snprintf(error,IO_ERROR,"Could not save installation configuration: %s",strerror(errno));
     return -1;
 }
@@ -833,7 +833,7 @@ static int dashboard(Manager *m, const char *id, json_object *c, const char *yam
     const char *profile = string_field(field(c,"distro"),"profile");
     if (platform_title(m,title,id,string_field(c,"name"),profile)) goto fail;
     json_object_object_add(dash,"title_id",json_object_new_string(title));
-    if (!save_json(yaml,c)) return 0;
+    if (!install_save(yaml,c)) return 0;
     if (!existing) platform_untitle(title);
 fail:
     snprintf(error,IO_ERROR,"Could not register the dashboard title: %s",strerror(errno));
@@ -911,7 +911,7 @@ bool install_api(Manager *m, Http *r)
             const char *title = string_field(field(c,"dashboard"),"title_id");
             const char *dir = string_field(field(c,"storage"),"dir");
             path_make(path,m->root,"state/%s.json",id);
-            if ((title && platform_untitle(title)) || remove_images(dir) || (unlink(path) && errno != ENOENT) || unlink(yaml))
+            if ((title && platform_untitle(title)) || remove_images(dir) || (unlink(path) && errno != ENOENT) || install_unlink(yaml))
                 snprintf(error,IO_ERROR,"Could not delete installation: %s",strerror(errno));
             else rc = 0;
         }

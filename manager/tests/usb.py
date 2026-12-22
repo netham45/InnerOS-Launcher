@@ -11,11 +11,12 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from server import config, request, wait_port
 from sessions import COMPOSITOR, HEAD, LOADER, LOCAL, install_fixture, script
 
-CONTROL_PORT = 19643     # -DIO_USB_CONTROL_PORT of the test build
+CONTROL_PORT = 19663     # -DIO_USB_CONTROL_PORT of the test build
 
 # A usbipd that speaks only the control protocol and records what it is asked.
 HELPER = '''import json, os, socket, time
@@ -174,6 +175,7 @@ def installation(root, ident):
     install_fixture(root, ident)
     cfg = json.loads(yaml_of(root, ident).read_text())
     cfg['storage']['disk_gib'] = 1
+    cfg['dashboard']['title_id'] = None  # the host cannot unregister a tile on delete
     yaml_of(root, ident).write_text(json.dumps(cfg))
     with (root/'disks'/ident/'root.img').open('r+b') as f:
         f.truncate(1 << 30)
@@ -261,7 +263,7 @@ def check_rules(m):
 
 
 def check_busy(m):
-    """Rules of an installation another operation is using are refused."""
+    """Rules save during any operation, and neither write loses the other."""
     image = m.root/'disks/demo/root.img'
     with image.open('r+b') as f:
         f.write(random.Random(1).randbytes(48 << 20))
@@ -270,11 +272,48 @@ def check_busy(m):
         s.connect((LOCAL, m.port))
         s.sendall(f'GET /api/installs/demo/export HTTP/1.1\r\nHost: {LOCAL}:{m.port}\r\n\r\n'.encode())
         assert s.recv(16).startswith(b'HTTP/1.1 200')
-        code, reply = m.rules('demo', [])
-        assert code == 409 and reply['error'], (code, reply)
-        assert m.rules('other', [])[0] == 204
+        stored = m.get('installs/demo/usb')['rules']
+        assert m.rules('demo', stored[:2])[0] == 204 and m.get('status')['busy']
+        assert m.rules('demo', stored)[0] == 204
     until(lambda: not m.get('status')['busy'], 12)
-    assert len(m.get('installs/demo/usb')['rules']) == 3
+    assert m.get('installs/demo/usb')['rules'] == stored
+
+    # A conversion rewrites the configuration from the copy it read at its start.
+    features = dict(core=['disk_stripe_v1'], frontend=['disk_stripe_v1'])
+    (m.root/'component-features.json').write_text(json.dumps(features))
+    installation(m.root, 'conv')
+    with (m.root/'disks/conv/root.img').open('r+b') as f:
+        f.write(random.Random(2).randbytes(96 << 20))
+    m.stop(); m.start()
+    assert m.rules('conv', stored)[0] == 204
+    result = []
+    worker = threading.Thread(target=lambda: result.append(slow_post(m, 'installs/conv/convert')))
+    worker.start()
+    during = 0
+    last = stored
+    while worker.is_alive():
+        if m.get('status')['busy']:
+            last = [rule(f'during {during}', slot='1-1')]
+            assert m.rules('conv', last)[0] == 204
+            during += m.get('status')['busy']
+        time.sleep(.01)
+    worker.join()
+    assert result == [204] and during, (result, during)
+    cfg = json.loads(yaml_of(m.root, 'conv').read_text())
+    assert cfg['storage']['root_sets'] and cfg['usb'] == dict(rules=last), cfg
+    until(lambda: not m.get('status')['busy'])  # released after the reply
+    assert m.post('installs/conv/delete')[0] == 204 and m.rules('conv', last)[0] == 404
+    assert not yaml_of(m.root, 'conv').exists()
+    (m.root/'component-features.json').unlink()
+    m.stop(); m.start()
+
+
+def slow_post(m, path):
+    client = http.client.HTTPConnection(LOCAL, m.port, timeout=30)
+    client.request('POST', '/api/' + path, '{}', HEAD)
+    code = client.getresponse().status
+    client.close()
+    return code
 
 
 def check_settings(m):
@@ -318,7 +357,7 @@ def check_list(m):
     root = m.root
     bundle(root, 'bin/usbipd.elf')
     m.stop(); m.start()
-    state = until(lambda: (s := m.get('usb'))['devices'] and s)
+    state = until(lambda: (s := m.get('usb'))['devices'] and s, what=lambda: (m.get('usb'), helper_log(root)))
     assert state['included'] and state['mode'] == 'list' and state['error'] is None and state['install'] == ''
     assert state['slots'] == dict(used=0, total=8) and state['exclusions'] == [dict(id='sony-hid', reason='Sony controller')]
     keyboard, pad, stick = state['devices']
@@ -435,6 +474,24 @@ def check_session(m):
     until(lambda: serving(root, pid))
     end_session(m)
 
+    # A second installation has its own rules: saved while stopped, used when it starts.
+    # A save before its frontend is ready reaches the helper too.
+    theirs = [rule('theirs', slot='9-9')]
+    assert m.rules('other', theirs)[0] == 204
+    for name in ('ready', 'frontend-loading'):
+        (root/'run'/name).unlink(missing_ok=True)
+    assert m.post('run/other', {'dashboard': False})[0] == 202
+    until(lambda: serving(root) and serving(root)['rules'] == theirs, what=lambda: helper_log(root))
+    until(lambda: (root/'run/frontend-loading').exists())
+    assert m.get('status')['phase'] != 'ready'
+    early = theirs + [rule('early', slot='9-8')]
+    assert m.rules('other', early)[0] == 204
+    until(lambda: serving(root)['rules'] == early)
+    (root/'run/ready').touch()
+    until(lambda: m.get('status')['phase'] == 'ready')
+    assert m.get('usb')['install'] == 'other' and m.get('installs/demo/usb')['rules'] == stored
+    end_session(m)
+
 
 def check_broken(m):
     """A helper that exits at once, or is missing, never holds up a session."""
@@ -504,9 +561,35 @@ def check_real(m, usbipd):
     (root/'devices.new').replace(devices)
     assert m.post('usb/rescan')[0] == 204
     until(attached)
+    # Two installations: the stopped one's rules wait, an edit of the running one acts at once.
+    mouse = dict(slot='1-3', vid='046d', pid='c077', product='Mouse', speed='low',
+                 interfaces=[{'class': 3, 'subclass': 1, 'protocol': 2, 'driver': 'usb_hid2'}])
+    (root/'devices.new').write_text(json.dumps(dict(devices=[keyboard, pad, mouse])))
+    (root/'devices.new').replace(devices)
+    assert m.post('usb/rescan')[0] == 204
+    states = lambda: {d['slot']: d['state'] for d in m.get('usb')['devices']}
+    expect = lambda kb, ms: until(lambda: (s := states()).get('1-1') == kb and s.get('1-3') == ms,
+                                  what=lambda: states())
+    expect('attached', 'visible')
+    assert m.rules('other', [rule('mouse', slot='1-3')])[0] == 204
+    time.sleep(.3)
+    assert states()['1-3'] == 'visible'
+    kb = m.get('installs/demo/usb')['rules']
+    assert m.rules('demo', kb + [rule('mouse too', slot='1-3')])[0] == 204
+    expect('attached', 'attached')
+    assert m.rules('demo', kb + [rule('mouse too', enabled=False, slot='1-3')])[0] == 204
+    expect('attached', 'visible')
+    assert m.rules('demo', [])[0] == 204
+    expect('visible', 'visible')
+    assert m.rules('demo', kb)[0] == 204
+    expect('attached', 'visible')
     end_session(m)
     until(lambda: (s := m.get('usb'))['mode'] == 'list' and
           all(d['state'] != 'attached' for d in s['devices']), what=lambda: m.get('usb'))
+    run_session(m, 'other')
+    expect('visible', 'attached')
+    assert m.get('usb')['install'] == 'other'
+    end_session(m)
 
 
 def main(exe, usbipd=None):
