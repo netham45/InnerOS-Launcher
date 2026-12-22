@@ -88,14 +88,16 @@ async function launch(id, name, opener, dashboard = false) {
     showPanel('run-panel', opener);
     try {
         await api('run/' + id, {dashboard});
-        let phase;
+        let phase, message = '';
         while (panel.id === 'run-panel') {
             const status = await api('status');
             if (!status.busy || status.active !== id || status.phase === 'idle')
                 throw new Error(status.message || 'Linux stopped before the frontend was ready.');
-            if (phase !== status.phase) {
+            if (phase !== status.phase || message !== status.message) {
                 phase = status.phase;
+                message = status.message;
                 launchPhase(phase);
+                if (message) $('run-status').textContent = message;   /* e.g. waiting for the previous session to finish stopping */
             }
             if (phase === 'ready') {
                 $('run-status').textContent = 'Frontend ready. You can close this page.';
@@ -365,6 +367,7 @@ function statusText(status) {
     if (!status.busy) return status.message || 'Ready';
     if (status.phase === 'collector') return 'Waiting for the PC log collector on port 9634…';
     const op = status.operation;
+    if (!op && status.message) return status.message;
     if (!op) return status.active ? `Running ${status.active}` : 'Busy';
     const name = status.active ? ` ${status.active}` : '';
     const stage = op.step ? ` — ${op.step}` : '';

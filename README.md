@@ -86,6 +86,8 @@ The manager refuses a new session while a compositor is still running, even afte
 
 If the PS5 loader reports that it has no verified table for the running firmware (status 71), the manager runs `discover.elf`, waits up to two minutes for it to exit, and retries the loader once if discovery finished successfully. Proof that discovery ran comes from `/data/inneros/core/fw/last-run.json`, which `discover.elf` rewrites at the end of every run. Normal boots skip discovery. If the table is still unavailable, the PC log collector or manager log relay shows the exit code, state, error, and report from the last discovery run. Loader statuses 72–74 mean the table exists but the loader could not use it; reboot the PS5 and try again.
 
+If the previous Linux session is still stopping when a new one is launched, the loader waits for it and checks again, for up to about half a minute; the launch page shows "Waiting for the previous Linux session to finish stopping". If it never stops (loader status 61), restart the PS5. Every other loader failure is shown in plain words with what to do and the loader status number; the manager log also records `Loader step N returned status S`.
+
 If an update replaces the loader while the previous copy is still running, reboot the PS5 before starting another Linux session.
 
 On PS5, the foreground profile is used to launch InnerOS. If the console has no valid foreground profile, the launcher uses the only signed-in profile if there is exactly one. If the manager asks you to select a PS5 profile, select one in GameOS and retry the launch.

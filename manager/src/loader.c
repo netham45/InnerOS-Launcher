@@ -103,7 +103,24 @@ static void pc_forward(Ring *ring, int *pc, const char *line, bool terminal, uns
     close(*pc); *pc = -1;
 }
 
-int loader_collect(Ring *ring,unsigned port,int *pc_fd,bool want_pc,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR])
+/* The loader calls the previous session's core FINI again while that core is still stopping (kernel tree ps5/loader-patches/standalone-99zsr-fini-retry.patch):
+ * "reinit-fini-wait a=<call> b=<calls>" before each wait, "reinit-finalized" once it stopped.  The launch page shows the wait as the status message. */
+static void fini_wait_status(Manager *m, const char *line)
+{
+    static const char wait[] = "PHASE3_ACK reinit-fini-wait a=", done[] = "PHASE3_ACK reinit-finalized ";
+    bool waiting = !strncmp(line,wait,sizeof(wait)-1);
+    if (!m || (!waiting && strncmp(line,done,sizeof(done)-1))) return;
+    pthread_mutex_lock(&m->lock);
+    if (waiting) {
+        unsigned long long call = strtoull(line+sizeof(wait)-1,NULL,16), calls = strtoull(line+sizeof(wait)-1+16+3,NULL,16);
+        snprintf(m->message,sizeof(m->message),"Waiting for the previous Linux session to finish stopping (check %llu of %llu)…",call+1,calls);
+    } else {
+        m->message[0] = 0;
+    }
+    pthread_mutex_unlock(&m->lock);
+}
+
+int loader_collect(Manager *m,Ring *ring,unsigned port,int *pc_fd,bool want_pc,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR])
 {
     *out = (AckResult){0};
     const char *problem = "Could not connect to the resident loader";
@@ -148,6 +165,7 @@ int loader_collect(Ring *ring,unsigned port,int *pc_fd,bool want_pc,unsigned con
             if (strlen(start) != (size_t)(end-start) || (!terminal && !regular && !raw)) goto done;
             if (!raw && ring) log_line(ring,"loader",terminal && out->status ? "error" : "info",start);
             else if (raw) log_relay_raw(ring,"loader",start);
+            if (regular) fini_wait_status(m,start);
             pc_forward(ring,&pc,start,terminal,silence_ms);
             if (terminal) { result = 0; goto done; }
             problem = "Could not acknowledge the loader marker";

@@ -49,7 +49,8 @@ int platform_autoload(int request); /* -1=query, 0=disable, 1=enable; returns en
 
 int loader_request(const char *blob, const char *config);
 int loader_accept_pc(Ring *ring, unsigned port, unsigned wait_ms);
-int loader_collect(Ring *ring,unsigned port,int *pc_fd,bool want_pc,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR]);
+/* m (optional): its status message shows the loader waiting for the previous session's core to stop. */
+int loader_collect(Manager *m,Ring *ring,unsigned port,int *pc_fd,bool want_pc,unsigned connect_ms,unsigned silence_ms,AckResult *out,char error[IO_ERROR]);
 int step_decision(bool incomplete, pid_t recorded, Processes p); /* 1 launch, 0 reuse */
 int session_recipe(Manager *m, json_object *c, json_object *state, bool install, Launch *launch, char error[IO_ERROR]);
 int session_reserve(Manager *m, const char *id, char error[IO_ERROR]);

@@ -82,14 +82,14 @@ with socket.socket() as server:
             assert conn.recv(1) == b'K'
             conn.sendall(f'PHASE3_RESULT status=0 pid={os.getpid()} last=terminal\\n'.encode())
 '''
-DISCOVERY_LOADER = '''import os, socket
+DISCOVERY_LOADER = '''import os, socket, time
 from pathlib import Path
 root = Path(__file__).parent.parent
 attempts = root/'loader-attempts'
 with attempts.open('a') as f: f.write(f'{os.getpid()}\\n')
 count = len(attempts.read_text().splitlines())
 mode = (root/'discovery-mode').read_text()
-status = 72 if mode == 'status72' else 71
+status = 72 if mode == 'status72' else 61 if mode == 'fini-wait' else 71
 if count > 1:
     assert count == 2
     pid = (root/'discover.pid').read_text()
@@ -105,6 +105,14 @@ with socket.socket() as server:
     server.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
     server.bind(('127.0.0.1',9634)); server.listen(1)
     with server.accept()[0] as conn:
+        if mode == 'fini-wait':
+            # the previous session's core answers FINI with EBUSY: the loader waits, calls again, and gives up after the last call
+            conn.sendall(b'PHASE3_ACK reinit-fini-wait a=0000000000000001 b=0000000000000008\\n')
+            assert conn.recv(1) == b'K'
+            until = time.monotonic()+5
+            while not (root/'wait-seen').exists() and time.monotonic() < until: time.sleep(.02)
+            conn.sendall(b'PHASE3_ACK reinit-fini-gave-up a=0000000000000008 b=0000000000000000\\n')
+            assert conn.recv(1) == b'K'
         conn.sendall(f'PHASE3_RESULT status={status} pid={os.getpid()} last=terminal\\n'.encode())
 '''
 DISCOVER = '''import json, os, signal, time
@@ -375,6 +383,11 @@ def discovery_session(exe, root, mode):
         frontend = root/'run/frontend-loading'
         assert post('run/demo') == 202
         deadline = time.monotonic()+3
+        if mode == 'fini-wait':
+            waiting = 'Waiting for the previous Linux session to finish stopping (check 2 of 8)…'
+            while status()['message'] != waiting and time.monotonic() < deadline: time.sleep(.02)
+            assert status()['busy'] and status()['message'] == waiting, status()
+            (root/'wait-seen').touch()
         while status()['busy'] and not frontend.exists() and time.monotonic() < deadline: time.sleep(.02)
         record = json.loads((root/'run/boot.json').read_text())
         count = 2 if mode in ('success','persistent','unverified') else 1
@@ -382,6 +395,13 @@ def discovery_session(exe, root, mode):
         attempts = (root/'loader-attempts').read_text().splitlines()
         assert len(attempts) == count and len(set(attempts)) == count
         log = ring_log(port)
+        if mode == 'fini-wait':
+            assert not (root/'discover.pid').exists()
+            assert status()['message'] == ('The previous Linux session did not finish stopping, even after waiting for it (status 61). '
+                                           'Restart the PS5, then launch again.'), status()
+            assert 'Loader step 1 returned status 61' in log and 'reinit-fini-gave-up' in log, log
+            assert not frontend.exists() and not status()['busy'] and record['incomplete'], status()
+            return
         if mode == 'status72':
             assert not (root/'discover.pid').exists() and 'Starting discover.elf' not in log
             assert status()['message'] == 'The loader could not read the PS5 boot identity (status 72). Reboot the PS5 and try again.'
@@ -449,5 +469,5 @@ if __name__ == '__main__':
         replay(helper,root,'silence',a[:1],'Loader silence timeout')
         end_to_end(exe,root)
         restarted_manager_with_live_compositor(exe,root/'restart-live')
-        for mode in ('success','persistent','timeout','stale','unverified','failed','status72'):
+        for mode in ('success','persistent','timeout','stale','unverified','failed','status72','fini-wait'):
             discovery_session(exe,root/mode,mode)
