@@ -229,10 +229,6 @@ static bool is_null_or_string(json_object *o, const char *k, const char **s)
     return !v || *s;
 }
 
-bool memory_valid(int64_t ram, int64_t vram)
-{
-    return ram >= 1 && ram <= 10 && vram >= 256 && vram <= 8192 && vram % 2 == 0 && ram * 1024 + vram <= 10752;
-}
 
 bool venus_profile_parse(const char *s, char profile[IO_VENUS_PROFILE_SIZE])
 {
@@ -378,8 +374,8 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
     json_object *sets;
     CHECK("storage." IO_ROOT_SETS, !json_object_object_get_ex(st,IO_ROOT_SETS,&sets) ||
         root_sets_valid(sets,json_object_get_int64(field(st,"disk_gib"))));
-    CHECK("memory", range(mem,"system_ram_gib",1,10) && range(mem,"vram_mib",256,8192) &&
-        memory_valid(json_object_get_int64(field(mem,"system_ram_gib")),json_object_get_int64(field(mem,"vram_mib"))));
+    /* system_ram_gib: written by earlier launchers and not read; the frontend derives the guest's RAM from vram_mib. */
+    CHECK("memory", range(mem,"vram_mib",256,8192) && json_object_get_int64(field(mem,"vram_mib")) % 2 == 0);
     CHECK("boot.extra_cmdline", safe_text(string_field(b,"extra_cmdline"),674,true));
     CHECK("boot.root_part", range(b,"root_part",0,255));
     CHECK("boot.root_opts", safe_text(string_field(b,"root_opts"),255,true));

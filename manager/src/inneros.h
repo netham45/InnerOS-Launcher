@@ -157,7 +157,6 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
 int install_save(const char *path, json_object *cfg);
 unsigned install_save_rules(const char *path, const char *root, const char *id, json_object *rules, char error[IO_ERROR]);
 int install_unlink(const char *path);
-bool memory_valid(int64_t ram, int64_t vram);
 #define IO_VENUS_PROFILE_SIZE sizeof("65536 1 4294967295 2")
 /* Parse a setting into canonical decimal form; off produces an empty string. */
 bool venus_profile_parse(const char *s, char profile[IO_VENUS_PROFILE_SIZE]);

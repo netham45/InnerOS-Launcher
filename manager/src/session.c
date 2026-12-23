@@ -93,12 +93,12 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
     path_make(result,m->root,"run/last_session.json");
     strcpy(launch->runtime,m->cfg.sockets);
     if (!image(launch->target,false)) { snprintf(error,IO_ERROR,"Compositor is missing"); return -1; }
-    int ram = json_object_get_int(field(mem,"system_ram_gib"))*1024, vram = json_object_get_int(field(mem,"vram_mib"));
+    int vram = json_object_get_int(field(mem,"vram_mib"));
     char *text = launch->recipe;
     size_t capacity = sizeof(launch->recipe);
     int n = snprintf(text,capacity,
-        "root.disk=0\ngpu.region_mib=%d\nram.donate_mib=%d\nram.boot_slack_mib=192\nram.adaptive=1\nvram.mib=%d\nsock.dir=%s\nresult.path=%s\n",
-        vram > 4096 ? vram : 4096,ram,vram,launch->runtime,result);
+        "root.disk=0\ngpu.region_mib=%d\nram.boot_slack_mib=192\nram.adaptive=1\nvram.mib=%d\nsock.dir=%s\nresult.path=%s\n",
+        vram > 4096 ? vram : 4096,vram,launch->runtime,result);
 #define ROOM (n >= 0 && (size_t)n < capacity)
     if (ROOM && install)
         n += snprintf(text+n,capacity-(size_t)n,"disk.0=%s:ro\ndisk.1=%s:ro\n",squash,config);

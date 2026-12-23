@@ -95,7 +95,7 @@ def install_config(root, ident, size):
     return dict(schema=1,id=ident,name='Sparse demo',distro=dict(profile='debian',release=None,packages=[]),
                 hostname='demo',timezone='Etc/UTC',user=dict(name='inneros',admin=True,ssh_authorized_keys=[]),
                 storage=dict(location='internal',dir=str(root/'disks'/ident),disk_gib=size),
-                memory=dict(system_ram_gib=5,vram_mib=4096),boot=dict(extra_cmdline='',root_part=0,root_opts=''),
+                memory=dict(vram_mib=4096),boot=dict(extra_cmdline='',root_part=0,root_opts=''),
                 dashboard=dict(title_id=None))
 
 
@@ -195,7 +195,7 @@ def check_archive(root, port):
     assert code==201 and o['id']!='sparse', (code,o)
     imported=root/'disks'/o['id']/'root.img'
     assert imported.stat().st_size == rf.stat().st_size and sparse_hash(rf)==sparse_hash(imported)
-    edit=dict(name='Grown',system_ram_gib=6,vram_mib=4608,extra_cmdline='test=1')
+    edit=dict(name='Grown',vram_mib=4608,extra_cmdline='test=1')
     api = '/api/installs/'+o['id']
     yaml = root/'configs'/f"{o['id']}.yaml"
     before = json.loads(yaml.read_text())
@@ -207,10 +207,10 @@ def check_archive(root, port):
     status = json.loads(request(LOCAL,port,'/api/status')[2])
     assert not status['busy'] and status['phase'] == 'idle' and 'operation' not in status
     assert (root/'run/boot.json').read_bytes() == boot
-    rename = dict(edit,name='Renamed',system_ram_gib=5,vram_mib=4096,extra_cmdline='')
+    rename = dict(edit,name='Renamed',vram_mib=4096,extra_cmdline='')
     assert request(LOCAL,port,api+'/edit','POST',rename,**HEAD)[0]==204
     assert json.loads(yaml.read_text()) == dict(before,name='Renamed')
-    assert request(LOCAL,port,api+'/edit','POST',dict(edit,vram_mib=4610),**HEAD)[0]==409
+    assert request(LOCAL,port,api+'/edit','POST',dict(edit,vram_mib=4611),**HEAD)[0]==409
     assert request(LOCAL,port,api+'/edit','POST',dict(edit,disk_gib=7),**HEAD)[0]==409
     code, _, body = request(LOCAL,port,api+'/grow')
     capacity = json.loads(body)
@@ -223,7 +223,7 @@ def check_archive(root, port):
     assert imported.stat().st_size==9*GIB
     edited = json.loads(yaml.read_text())
     assert edited['name'] == 'Grown'
-    assert edited['storage']['disk_gib'] == 9 and edited['memory'] == dict(system_ram_gib=6,vram_mib=4608)
+    assert edited['storage']['disk_gib'] == 9 and edited['memory'] == dict(vram_mib=4608)
     assert edited['boot']['extra_cmdline'] == 'test=1' and 'network' not in edited
     assert not (imported.parent/'swap.img').exists()
     shared = root/'swap.img'
@@ -252,7 +252,7 @@ def check_archive(root, port):
 
 def check_create(root, port, images, ident, profile, minimum, size=None, part=8, count=None):
     form = dict(id=ident,name='New',hostname=ident,username='inneros',password='SecretPassword',profile=profile,
-                location='internal',disk_gib=minimum,system_ram_gib=5,vram_mib=4096,packages=['htop','curl'])
+                location='internal',disk_gib=minimum,vram_mib=4096,packages=['htop','curl'])
     code, _, body = request(LOCAL,port,'/api/installs','POST',dict(form,disk_gib=minimum-1),**HEAD)
     assert code == 409 and f'{profile} requires at least {minimum} GiB' in json.loads(body)['error']
     assert request(LOCAL,port,'/api/installs','POST',dict(form,disk_gib=size or minimum),**HEAD)[0] == 202
@@ -529,7 +529,7 @@ def check_small_parts(exe, session_helper, images):
                 assert len(big) == 1 and 3*GIB < big[0]['part'] < 4*GIB and (big[0]['part']*96 >= 320*GIB)
                 big_parts = check_set(root/'disks/big-320/root/set-0',320,MIB,count=96)
                 code,_,body = request(LOCAL,port,'/api/installs','POST',dict(id='too-big',name='New',hostname='tb',username='inneros',password='SecretPassword',profile='debian',
-                                      location='internal',disk_gib=800,system_ram_gib=5,vram_mib=4096,packages=[]),**HEAD)
+                                      location='internal',disk_gib=800,vram_mib=4096,packages=[]),**HEAD)
                 assert code != 202 and 'part files' in (body.decode() if isinstance(body,bytes) else body), (code,body)   # 800 GiB needs 100 files even as 8 GiB parts
                 assert not (root/'disks/too-big').exists()
                 grow = post('/api/installs/big-320/grow',{'add_gib':20})                # 96 + 8 = the 104 root files allowed

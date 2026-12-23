@@ -126,28 +126,29 @@ const fields = (f, names) => Object.fromEntries(names.map(name => {
     return [name, e.type === 'checkbox' ? e.checked : ['number','range'].includes(e.type) ? e.valueAsNumber : e.value];
 }));
 const editNames = ['name','extra_cmdline','venus_profile'];
-const memoryBudgetMiB = 10752;
+/* The frontend gives Linux what the console's pool has after video memory and its own reserve (ps5wl_guest_ram_gib). */
+const consolePoolMiB = 11712, hostReserveMiB = 960;
+const guestRamGiB = vram => Math.min(12, Math.max(2, Math.floor((consolePoolMiB - vram - hostReserveMiB) / 1024)));
 function memoryValues(form) {
-    const split = form.elements.memory_split;
-    return {system_ram_gib:split.valueAsNumber, vram_mib:Number(split.dataset.vram)};
+    return {vram_mib:Number(form.elements.vram.dataset.vram)};
 }
+/* dataset keeps the exact stored value: the slider's steps must not change it unless the user moves it. */
 function displayMemory(form, vram) {
-    const split = form.elements.memory_split, ram = split.valueAsNumber;
-    const spare = memoryBudgetMiB - ram * 1024 - vram;
-    split.dataset.vram = vram;
-    const values = `${ram} GiB system RAM · ${vram} MiB video RAM`;
-    split.setAttribute('aria-valuetext', values);
-    split.nextElementSibling.value = spare ? `${values} · ${spare} MiB unassigned` : values;
+    const slider = form.elements.vram;
+    slider.dataset.vram = vram;
+    const values = `${vram} MiB video memory · about ${guestRamGiB(vram)} GiB system RAM`;
+    slider.setAttribute('aria-valuetext', values);
+    slider.nextElementSibling.value = values;
 }
 for (const id of ['edit','create']) {
-    const form = $(id), split = form.elements.memory_split;
-    split.oninput = () => displayMemory(form, Math.min(8192, memoryBudgetMiB - split.valueAsNumber * 1024));
+    const form = $(id), slider = form.elements.vram;
+    slider.oninput = () => displayMemory(form, slider.valueAsNumber);
 }
 displayMemory($('create'), 4096);
 function editValues(item) {
     return {
         name:item.name,
-        system_ram_gib:item.memory.system_ram_gib, vram_mib:item.memory.vram_mib,
+        vram_mib:item.memory.vram_mib,
         extra_cmdline:item.boot.extra_cmdline, venus_profile:item.venus_profile ?? ''
     };
 }
@@ -155,7 +156,7 @@ function edit(item, opener) {
     editing = item;
     const form = $('edit'), e = form.elements, values = editValues(item);
     for (const k of editNames) e[k].value = values[k];
-    e.memory_split.value = values.system_ram_gib;
+    e.vram.value = values.vram_mib;
     displayMemory(form, values.vram_mib);
     $('disk-size').value = `${item.storage.disk_gib} GiB`;
     updateConvert();
@@ -313,7 +314,7 @@ function card(item, status, openDetails) {
     if (item.error) return row;
 
     const info = row.querySelector('.card-info'), actions = row.querySelector('.actions');
-    info.textContent = `${item.storage.disk_gib} GiB disk · ${item.memory.system_ram_gib} GiB system RAM`;
+    info.textContent = `${item.storage.disk_gib} GiB disk · ${item.memory.vram_mib} MiB video memory`;
     info.hidden = actions.hidden = false;
     if (active) {
         const shutdown = button('Shut down', () => action('shutdown', 'Shutdown requested.'));

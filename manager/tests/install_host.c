@@ -5,8 +5,6 @@
 
 int main(int argc, char **argv)
 {
-    assert(memory_valid(5,4096) && memory_valid(6,4608) && memory_valid(10,512));
-    assert(!memory_valid(6,4610) && !memory_valid(11,0) && !memory_valid(0,4096) && !memory_valid(5,4095));
     assert(argc == 4);
     if (!strcmp(argv[1],"hash")) {
         char out[128]; assert(!sha512crypt(argv[2],argv[3],out)); puts(out); return 0;

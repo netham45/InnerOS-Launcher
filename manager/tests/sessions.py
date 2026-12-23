@@ -139,7 +139,7 @@ elif mode != 'stale':
 COMPOSITOR = '''import json, os, signal, socket, time
 from pathlib import Path
 s = dict(line.split('=',1) for line in Path(os.environ['PS5WL_SESSION_CONFIG']).read_text().splitlines())
-assert s['root.fstype']=='ext4' and s['ram.donate_mib']=='5120'
+assert s['root.fstype']=='ext4' and 'ram.donate_mib' not in s and s['vram.mib']=='4096'
 assert s['sock.dir']==os.environ['PS5WL_RUNTIME_DIR'] and 'PS5WL_SSH_FORWARD' not in os.environ
 def stop(sig, frame):
     reason = 'forced' if sig == signal.SIGUSR1 else 'shutdown'
@@ -221,7 +221,7 @@ def end_to_end(exe, root):
             install_fixture(root,ident)
         post = lambda p, body={}: request(LOCAL,port,'/api/'+p,'POST',body,**HEAD)[0]
         status = lambda: json.loads(request(LOCAL,port,'/api/status')[2])
-        edit = dict(name='demo',system_ram_gib=5,vram_mib=4096,extra_cmdline='')
+        edit = dict(name='demo',vram_mib=4096,extra_cmdline='')
         edit_path = 'installs/demo/edit'
         for invalid in (None, 1, '1 1 0', '0 1 0\0extra', '0 0 0 3'):
             assert post(edit_path,dict(edit,venus_profile=invalid)) == 409

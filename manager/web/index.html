@@ -97,8 +97,8 @@
                         <label class="field full">Storage location <select name="location"><option value="internal">Internal storage (/data)</option></select></label>
                         <label class="field">Disk size (GiB) <input name="disk_gib" type="number" min="1" value="64" required></label>
                         <div class="field full memory-split">
-                            <label for="create-memory">Memory split</label>
-                            <input id="create-memory" name="memory_split" type="range" min="1" max="10" value="5">
+                            <label for="create-memory">Video memory</label>
+                            <input id="create-memory" name="vram" type="range" min="256" max="8192" step="256" value="4096">
                             <output for="create-memory"></output>
                         </div>
                     </div>
@@ -128,8 +128,8 @@
                     <label class="field full">Display name <input name="name" maxlength="96" required></label>
                     <div class="field"><span>Disk size</span><div class="disk-size"><output id="disk-size"></output><button id="grow-open" type="button" aria-expanded="false" aria-controls="grow-form">Grow</button><button id="convert-disk" type="button" hidden>Convert to stripes</button></div></div>
                     <div class="field full memory-split">
-                        <label for="edit-memory">Memory split</label>
-                        <input id="edit-memory" name="memory_split" type="range" min="1" max="10" value="5">
+                        <label for="edit-memory">Video memory</label>
+                        <input id="edit-memory" name="vram" type="range" min="256" max="8192" step="256" value="4096">
                         <output for="edit-memory"></output>
                     </div>
                     <label class="field full">Additional kernel command line <input name="extra_cmdline" maxlength="674"><small>Append these arguments when Linux boots.</small></label>
