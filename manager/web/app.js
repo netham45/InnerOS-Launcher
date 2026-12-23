@@ -126,9 +126,14 @@ const fields = (f, names) => Object.fromEntries(names.map(name => {
     return [name, e.type === 'checkbox' ? e.checked : ['number','range'].includes(e.type) ? e.valueAsNumber : e.value];
 }));
 const editNames = ['name','extra_cmdline','venus_profile'];
-/* The frontend gives Linux what the console's pool has after video memory and its own reserve (ps5wl_guest_ram_gib). */
+/* The frontend donates what the console's pool has after video memory and its own reserve, in whole GiB (ps5wl_guest_ram_gib); the kernel's boot recipe (ps5wl_boot_core.c guest_ram_bytes)
+ * keeps the page tables, task stacks and frame table out of it, and Linux gets the rest. */
 const consolePoolMiB = 11712, hostReserveMiB = 960;
-const guestRamGiB = vram => Math.min(12, Math.max(2, Math.floor((consolePoolMiB - vram - hostReserveMiB) / 1024)));
+function guestRamGiB(vram) {
+    const donated = 1024 * Math.min(12, Math.max(2, Math.floor((consolePoolMiB - vram - hostReserveMiB) / 1024)));
+    const kept = Math.max(96, Math.ceil(donated / 64)) + 304 + Math.ceil(donated / 256);
+    return ((donated - kept) / 1024).toFixed(1);
+}
 function memoryValues(form) {
     return {vram_mib:Number(form.elements.vram.dataset.vram)};
 }

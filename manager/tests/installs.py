@@ -21,6 +21,14 @@ GIB = 1 << 30
 STRIPE = 65536
 MIB = 1 << 20
 SWAP_API = '/api/settings/swap'
+
+
+def reports_allocation(directory):
+    """A compressing filesystem (ZFS) accepts posix_fallocate and gives the file no blocks: there st_blocks says nothing about preallocation."""
+    with tempfile.NamedTemporaryFile(dir=directory) as probe:
+        os.posix_fallocate(probe.fileno(),0,MIB)
+        os.fsync(probe.fileno())
+        return os.fstat(probe.fileno()).st_blocks*512 >= MIB
 INSTALLER = '''import hashlib, json, os
 from pathlib import Path
 s = dict(line.split('=',1) for line in Path(os.environ['PS5WL_SESSION_CONFIG']).read_text().splitlines())
@@ -162,7 +170,7 @@ def enable_swap(root, port):
     assert not swap.exists() and json.loads(request(LOCAL,port,'/api/settings')[2])['swap_gib'] == 0
     stage.unlink()
     assert request(LOCAL,port,SWAP_API,'POST',{'swap_gib':1},**HEAD)[0]==204
-    assert swap.stat().st_size == GIB and swap.stat().st_blocks * 512 >= GIB
+    assert swap.stat().st_size == GIB and (swap.stat().st_blocks * 512 >= GIB or not reports_allocation(root))
     assert json.loads((root/'manager.yaml').read_text())['swap_gib'] == 1
     inode = swap.stat().st_ino
     assert request(LOCAL,port,SWAP_API,'POST',{'swap_gib':1},**HEAD)[0]==204
@@ -363,7 +371,7 @@ def check_striped_storage(exe, session_helper, images):
                     assert post(SWAP_API,{'swap_gib':bad})[0] == 400
                 assert post(SWAP_API,{'swap_gib':1})[0] == 204 and not old_swap.exists()
                 swaps = check_set(root/'swap',1,STRIPE,'stripe')
-                assert all(p.stat().st_blocks*512 >= p.stat().st_size for p in swaps)
+                assert not reports_allocation(root) or all(p.stat().st_blocks*512 >= p.stat().st_size for p in swaps)
                 assert f'disk.1={set_recipe(1,STRIPE,swaps)}:swap:stripe1\n' in recipe()
                 assert 'do not support striped swap' in recipe(cap=False)
                 with swaps[0].open('r+b') as f: f.truncate(GIB//8-1)
