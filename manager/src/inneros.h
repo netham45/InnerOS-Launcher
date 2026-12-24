@@ -177,7 +177,7 @@ int ring_next(Ring *r, uint64_t *seq, LogLine *line); /* 2=gap, 1=line, 0=wait *
 typedef struct { char step[9]; int error; } SwapFailure;
 bool swap_failure(const char *line, SwapFailure *swap);
 /* Nonnegative wait status, or a negative errno if it was unavailable. */
-int log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap);
+int log_follow(Manager *m, unsigned port, pid_t pid, const char *result, SwapFailure *swap);
 /* "up_ms=… first_line_ms=… ready_ms=… lines=… last_line_age_ms=…" of the last log_follow (-1: never), for the session end line; returns the length. */
 size_t log_follow_timeline(char *out, size_t cap);
 /* One "manager: self" and one "manager: relay" line now (serve_log also calls it every 15 s). */

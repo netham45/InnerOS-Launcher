@@ -15,7 +15,10 @@
 #define USB_PAGE_MS 10000    /* the helper stays up this long after the USB page last asked */
 #endif
 #ifndef USB_REPLY_MS
-#define USB_REPLY_MS 5000
+#define USB_REPLY_MS 5000    /* a later reply shows the helper as busy */
+#endif
+#ifndef USB_HUNG_MS
+#define USB_HUNG_MS 60000    /* a helper silent this long during a session is ended */
 #endif
 #ifndef USB_START_MS
 #define USB_START_MS 5000
@@ -139,6 +142,39 @@ static json_object *request(const char *op)
     return o;
 }
 
+/* Waits for the helper's reply. A device that stops answering can hold the helper for seconds in the
+ * console's kernel, and ending it then takes every other lent device away from Linux mid-write: during a
+ * session a late helper is only shown as busy, and it is given up on when the session ends or after a much
+ * longer silence. With no session it holds no device that is in use. */
+static bool await_reply(Helper *h, uint64_t start)
+{
+    bool late = false;
+    for (;;) {
+        pthread_mutex_lock(&usb.lock);
+        bool session = *usb.session != 0;
+        pthread_mutex_unlock(&usb.lock);
+        uint64_t now = mono_ms(), until = start+(session && late ? USB_HUNG_MS : USB_REPLY_MS);
+        if (now >= until) {
+            if (!session || late) return false;
+            late = true;
+            pthread_mutex_lock(&usb.lock);
+            snprintf(usb.error,sizeof(usb.error),"The USB helper is busy");
+            pthread_mutex_unlock(&usb.lock);
+            continue;
+        }
+        struct pollfd p[2] = {{h->fd,POLLIN,0},{usb.wake[0],POLLIN,0}};
+        int n = poll(p,2,(int)(until-now));
+        if (n < 0 && errno != EINTR) return false;
+        if (n <= 0) continue;
+        if (p[1].revents) {
+            /* The supervisor re-reads the shared state after this call. */
+            char drain[64];
+            while (read(usb.wake[0],drain,sizeof(drain)) > 0) {}
+        }
+        if (p[0].revents) return true;
+    }
+}
+
 /* One line out, one line back. Consumes req; NULL means the connection is unusable. */
 static json_object *call(Helper *h, json_object *req)
 {
@@ -149,7 +185,7 @@ static json_object *call(Helper *h, json_object *req)
     bool sent = !fd_write(h->fd,s,n) && !fd_write(h->fd,"\n",1);
     json_object_put(req);
     if (!sent) return NULL;
-    uint64_t until = mono_ms()+USB_REPLY_MS;
+    uint64_t start = mono_ms();
     for (size_t len = 0;;) {
         if (len == h->size) {
             size_t size = h->size ? h->size*2 : 4096;
@@ -157,9 +193,7 @@ static json_object *call(Helper *h, json_object *req)
             if (!line) return NULL;
             h->line = line; h->size = size;
         }
-        uint64_t now = mono_ms();
-        struct pollfd p = {h->fd,POLLIN,0};
-        if (now >= until || poll(&p,1,(int)(until-now)) <= 0) return NULL;
+        if (!await_reply(h,start)) return NULL;
         ssize_t got = read(h->fd,h->line+len,h->size-len);
         if (got <= 0) return NULL;
         char *end = memchr(h->line+len,'\n',(size_t)got);

@@ -70,6 +70,9 @@ for line in conn.makefile('rb'):
     record(**req)
     if (root/'hang').exists():
         time.sleep(60)
+    if (root/'slow').exists():
+        (root/'slow').unlink()
+        time.sleep(2)   # past USB_REPLY_MS, well inside USB_HUNG_MS
     reply = dict(id=req['id'], ok=True)
     if req['op'] == 'hello': reply.update(proto=1, version='test')
     elif req['op'] == 'rules': session, rules = req['session_active'], req['rules']
@@ -435,6 +438,14 @@ def check_session(m):
     until(lambda: (s := m.get('usb'))['mode'] == 'serve' and s['error'] is None)
     assert m.get('status')['phase'] == 'ready'
 
+    # A helper that is late, as with a device that does not answer, is shown busy and keeps its devices.
+    slow = again['pid']
+    (root/'slow').touch()
+    state = until(lambda: (s := m.get('usb'))['error'] and s, 8)
+    assert 'busy' in state['error'] and state['session_active'], state
+    until(lambda: (s := m.get('usb'))['error'] is None and s['mode'] == 'serve', 8)
+    assert alive(slow) and serving(root)['pid'] == slow
+
     # A hung helper delays nothing; it is dropped and replaced.
     hung = again['pid']
     (root/'hang').touch()
@@ -445,7 +456,7 @@ def check_session(m):
         assert m.rules('demo', stored)[0] == 204
         assert time.monotonic() - before < .4
         time.sleep(.05)
-    until(lambda: m.get('usb')['error'], 5)
+    until(lambda: (m.get('usb')['error'] or '').startswith('The USB helper stopped'), 8)
     # A hung helper would keep its claims, so its process is ended.
     until(lambda: not alive(hung))
     (root/'hang').unlink()

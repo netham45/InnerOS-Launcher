@@ -157,7 +157,9 @@ with socket.socket() as logs:
     marker.with_name('frontend-loading').touch()
     with logs.accept()[0] as manager:
         while not marker.exists(): time.sleep(.01)
-        manager.sendall(b'[123 ms] ps5wl-compositor: [compositor/src/session.c:368] session: guest booted (fixture)\\n')
+        # Ready is what the result file says; the log stream may have dropped the line that says so.
+        Path(s['result.path']).write_text('{"ready":true}\\n')
+        manager.sendall(b'[123 ms] ps5wl-compositor: fixture booted\\n')
         while True: signal.pause()
 '''
 
@@ -264,7 +266,7 @@ def end_to_end(exe, root):
             if pc:
                 with pc.makefile('rb') as logs:
                     received = []
-                    while b'session: guest booted' not in b''.join(received):
+                    while b'fixture booted' not in b''.join(received):
                         line = logs.readline()
                         assert line, received
                         received.append(line)

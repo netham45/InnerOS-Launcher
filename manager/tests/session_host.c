@@ -3,6 +3,7 @@
 #include "../platform/ps5/user.h"
 #include <assert.h>
 #include <arpa/inet.h>
+#include <stdatomic.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <poll.h>
@@ -104,6 +105,39 @@ static uint64_t pc_record(FILE *stream, char text[1200])
     return off;
 }
 
+/* A 9634 send can sleep in the kernel (no free page for a socket buffer): the manager's lock stays free while it does. */
+static _Atomic int pc_send_stall_ms;
+static _Atomic int pc_send_stalled;
+ssize_t __real_send(int fd, const void *data, size_t size, int flags);
+ssize_t __wrap_send(int fd, const void *data, size_t size, int flags);
+ssize_t __wrap_send(int fd, const void *data, size_t size, int flags)
+{
+    if (size > 64 && !strncmp(data,"PHASE3_ACK ",11)) {
+        int ms = atomic_exchange(&pc_send_stall_ms,0);
+        if (ms) {
+            atomic_store(&pc_send_stalled,1);
+            poll(NULL,0,ms);
+            atomic_store(&pc_send_stalled,0);
+        }
+    }
+    return __real_send(fd,data,size,flags);
+}
+
+static void pc_lock_free_during_send(Manager *m, FILE *stream)
+{
+    char text[1200];
+    atomic_store(&pc_send_stall_ms,1500);
+    log_line(m->ring,"manager","info","a record whose send sleeps");
+    uint64_t until = mono_ms()+1000;
+    while (!atomic_load(&pc_send_stalled)) { assert(mono_ms() < until); poll(NULL,0,5); }
+    uint64_t before = mono_ms();
+    pthread_mutex_lock(&m->lock);
+    pthread_mutex_unlock(&m->lock);
+    assert(mono_ms()-before < 500);
+    pc_record(stream,text);
+    assert(strstr(text,"a record whose send sleeps"));
+}
+
 static void pc_relay(const char *root)
 {
     char dir[PATH_MAX];
@@ -149,6 +183,7 @@ static void pc_relay(const char *root)
     assert(pc_record(fresh,text) == off+1 && strstr(text,"connected on TCP 9634"));
     log_line(m.ring,"manager","info","fresh record after reconnect");
     assert(pc_record(fresh,text) == off+2 && strstr(text,"fresh record after reconnect"));
+    pc_lock_free_during_send(&m,fresh);
     pthread_mutex_lock(&m.lock);
     m.exiting = true;
     while (m.pc_relaying) pthread_cond_wait(&m.changed,&m.lock);

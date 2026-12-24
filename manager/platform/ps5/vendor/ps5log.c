@@ -22,6 +22,7 @@
 #define RING_LINES 256
 #define LINE_BYTES 1024
 #define MAX_CLIENTS 16
+#define BATCH_LINES 32 /* lines per send */
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "fatal logger requires lock-free fd slots");
 static _Atomic int emergency_fds[MAX_CLIENTS]; /* descriptor+1; zero is empty */
 static struct client *active_clients;
@@ -30,6 +31,8 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static char ring[RING_LINES][LINE_BYTES];
 static size_t lengths[RING_LINES];
 static uint64_t next_line;
+/* The server thread's copy of the lines it is sending. */
+static char batch[BATCH_LINES * LINE_BYTES];
 static char log_name[64] = "ps5wl";
 static int listener = -1;
 static void (*_Atomic line_sink_fn)(const char *, size_t);
@@ -106,21 +109,34 @@ static void *serve(void *unused) {
             struct client *client = &clients[i];
             if (client->fd < 0)
                 continue;
-            pthread_mutex_lock(&lock);
-            /* Never splice a partially sent overwritten line into a new line. */
-            if (next_line - client->next > RING_LINES) {
-                disconnect_client(client);
+            /* The lock covers the ring only: a send can sleep for seconds in the kernel
+             * (FreeBSD allocates socket buffers with "may sleep" even on a non-blocking
+             * socket), and every thread that logs takes this lock.  So copy under it,
+             * send without it, and only this thread moves the client on. */
+            for (unsigned rounds = 0; rounds < 8; ++rounds) {
+                size_t batch_len[BATCH_LINES], count = 0, total = 0;
+                pthread_mutex_lock(&lock);
+                /* Never splice a partially sent overwritten line into a new line. */
+                const int lapped = next_line - client->next > RING_LINES;
+                while (!lapped && count < BATCH_LINES && client->next + count < next_line) {
+                    size_t slot = (client->next + count) % RING_LINES;
+                    const size_t from = count ? 0 : client->offset;
+                    memcpy(batch + total, ring[slot] + from, lengths[slot] - from);
+                    batch_len[count++] = lengths[slot] - from;
+                    total += lengths[slot] - from;
+                }
                 pthread_mutex_unlock(&lock);
-                continue;
-            }
-            while (client->next < next_line) {
-                size_t slot = client->next % RING_LINES;
+                if (lapped) {
+                    disconnect_client(client);
+                    break;
+                }
+                if (!count)
+                    break;
                 int flags = 0;
 #ifdef MSG_NOSIGNAL
                 flags |= MSG_NOSIGNAL;
 #endif
-                ssize_t sent = send(client->fd, ring[slot] + client->offset,
-                                    lengths[slot] - client->offset, flags);
+                ssize_t sent = send(client->fd, batch, total, flags);
                 if (sent < 0 && errno == EINTR)
                     continue;
                 if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
@@ -129,13 +145,14 @@ static void *serve(void *unused) {
                     disconnect_client(client);
                     break;
                 }
-                client->offset += (size_t)sent;
-                if (client->offset == lengths[slot]) {
-                    client->next++;
-                    client->offset = 0;
-                }
+                size_t left = (size_t)sent, done = 0;
+                while (done < count && left >= batch_len[done])
+                    left -= batch_len[done++];
+                client->next += done;
+                client->offset = done ? left : client->offset + left;
+                if ((size_t)sent < total)
+                    break;
             }
-            pthread_mutex_unlock(&lock);
             if (client->fd >= 0) {
                 char byte;
                 ssize_t n = recv(client->fd, &byte, 1, 0);

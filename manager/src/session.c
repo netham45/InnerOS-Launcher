@@ -237,26 +237,33 @@ static void *pc_collector_thread(void *context)
             pthread_cond_broadcast(&m->changed);
         }
         if (m->pc_relaying) {
+            /* The socket stays this thread's while pc_relaying is set, so it is used without
+             * m->lock: a send can sleep for seconds in the console's kernel. A handoff is
+             * judged only by a pump that started after the loader step paused the queue. */
             int held = m->pc_collector;
-            bool idle = true, drained = false;
+            bool handoff = m->loader_running;
+            pthread_mutex_unlock(&m->lock);
+            bool idle = true, drained = false, drop = false;
             int error = exiting ? 0 : log_pc_pump(held,&idle,&drained);
-            if (m->loader_running && !drained && !error) {
+            if (handoff && !drained && !error) {
                 uint64_t now = mono_ms();
                 if (!handoff_until) handoff_until = now+500;
                 if (now >= handoff_until) error = ETIMEDOUT;
             }
-            if (error || exiting || (m->loader_running && drained)) {
+            if (error || exiting || (handoff && drained)) {
+                pthread_mutex_lock(&m->lock);
                 log_pc_stop(m->ring,error);
-                if (error || exiting) {
-                    shutdown(held,SHUT_RDWR);
-                    close(held);
-                    m->pc_collector = -1;
-                }
+                drop = error || exiting;
+                if (drop) m->pc_collector = -1;
                 handoff_until = 0;
                 m->pc_relaying = false;
                 pthread_cond_broadcast(&m->changed);
+                pthread_mutex_unlock(&m->lock);
             }
-            pthread_mutex_unlock(&m->lock);
+            if (drop) {
+                shutdown(held,SHUT_RDWR);
+                close(held);
+            }
             if (exiting) break;
             if (idle && !error) poll(NULL,0,20);
             continue;
@@ -732,7 +739,7 @@ static void *run(void *arg)
     m->compositor = pid;
     pthread_mutex_unlock(&m->lock);
     SwapFailure swap = {0};
-    int wait_status = log_follow(m,SESSION_LOG_PORT,pid,&swap);
+    int wait_status = log_follow(m,SESSION_LOG_PORT,pid,result,&swap);
     json_object *reply = json_file(result), *last = field(reply,"last_session");
     if (!json_object_is_type(last,json_type_object)) {
         char detail[128];

@@ -382,7 +382,7 @@ bool swap_failure(const char *line, SwapFailure *swap)
     *swap = found; return true;
 }
 
-static bool ingest(Ring *r, char *b, SwapFailure *swap)
+static void ingest(Ring *r, char *b, SwapFailure *swap)
 {
     const char *source = "compositor", *text = b;
     char *prefix = strstr(b,"] ");
@@ -392,17 +392,23 @@ static bool ingest(Ring *r, char *b, SwapFailure *swap)
     }
     if (profiling_line(source,text)) {
         log_line(r,source,"info",text);
-        return false;
+        return;
     }
     if (strstr(text,"guest-console:")) source = "guest-console";
     else if (strstr(text,"guest-process:")) source = "guest-process";
     if (!strcmp(source,"compositor")) swap_failure(text,swap);
     log_line(r,source,"info",text);
     hosterr_line(r,text);
-    /* The compositor reports this only after successful guest BOOT. */
-    const char *location = *text == '[' ? strstr(text,"] ") : NULL;
-    if (location) text = location+2;
-    return !strcmp(source,"compositor") && !strncmp(text,"session: guest booted (",sizeof("session: guest booted (")-1);
+}
+
+/* The compositor writes {"ready":true} to the session's result file once the guest has booted.  The log stream
+ * cannot say it: a reader that falls behind loses lines. */
+static bool guest_booted(const char *result)
+{
+    json_object *state = result ? json_file(result) : NULL;
+    bool booted = json_object_get_boolean(field(state,"ready"));
+    json_object_put(state);
+    return booted;
 }
 
 #if defined(INNEROS_PS5) || defined(__FreeBSD__)
@@ -429,7 +435,7 @@ size_t log_follow_timeline(char *out, size_t cap)
     return n < 0 ? 0 : (size_t)n < cap ? (size_t)n : cap ? cap-1 : 0;
 }
 
-int log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
+int log_follow(Manager *m, unsigned port, pid_t pid, const char *result, SwapFailure *swap)
 {
     int fd = -1;
     char line[1025], buf[16384];
@@ -456,18 +462,27 @@ int log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
     uint64_t last_line = began;
     unsigned long long lines = 0;
     timeline = (SessionTimeline){.first_line_ms = -1,.ready_ms = -1,.last_line_age_ms = -1};
-    uint64_t grace = began+500;
+    uint64_t grace = began+500, ready_check = began;
     bool exited = false;
     for (;;) {
+        if (!ready && mono_ms() >= ready_check) {
+            ready_check = mono_ms()+200;
+            if ((ready = guest_booted(result))) {
+                pthread_mutex_lock(&m->lock);
+                if (m->phase == RUN_FRONTEND) m->phase = RUN_READY;
+                pthread_mutex_unlock(&m->lock);
+                timeline.ready_ms = (long long)(mono_ms()-began);
+            }
+        }
 #if defined(INNEROS_PS5) || defined(__FreeBSD__)
         if (!exited && watch >= 0) {
             status = process_exit_status(watch);
             exited = status >= 0;
         }
 #else
-        int result;
-        if (!exited && waitpid(pid,&result,WNOHANG) == pid) {
-            status = result;
+        int wait_status;
+        if (!exited && waitpid(pid,&wait_status,WNOHANG) == pid) {
+            status = wait_status;
             exited = true;
         }
 #endif
@@ -495,17 +510,10 @@ int log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
             if (buf[i] == '\n') {
                 if (used && line[used-1] == '\r') --used;
                 line[used] = 0;
-                const bool became_ready = ingest(m->ring,line,swap);
+                ingest(m->ring,line,swap);
                 ++lines;
                 last_line = mono_ms();
                 if (lines == 1) timeline.first_line_ms = (long long)(last_line-began);
-                if (became_ready && !ready) {
-                    pthread_mutex_lock(&m->lock);
-                    if (m->phase == RUN_FRONTEND) m->phase = RUN_READY;
-                    pthread_mutex_unlock(&m->lock);
-                    ready = true;
-                    timeline.ready_ms = (long long)(last_line-began);
-                }
                 used = 0; clipped = false;
             } else if (!clipped) {
                 if (used == 1024) clipped = true;
@@ -527,53 +535,40 @@ int log_follow(Manager *m, unsigned port, pid_t pid, SwapFailure *swap)
     return status;
 }
 
-/* Every client of the 9641 forwarder gets the same stream: ring lines from
- * serve_log and the loader's data records straight from loader_collect. One
- * lock keeps whole lines from the two writers from interleaving. */
+/* Every client of the 9641 forwarder gets the same stream of ring lines.  Only the relay thread touches them.
+ * A client keeps the line it has not taken yet, so one that stops reading delays nobody else, and it is dropped
+ * after RELAY_STALL_MS without progress. */
 #define RELAY_SLOTS 5
-static pthread_mutex_t relay_lock = PTHREAD_MUTEX_INITIALIZER;
-static int relay_fds[RELAY_SLOTS] = {-1,-1,-1,-1,-1};
-static bool relay_dead[RELAY_SLOTS];
+#define RELAY_STALL_MS 2000
+typedef struct { size_t len, off; uint64_t progress; char line[1200]; } RelayOut;
+static RelayOut relay_out[RELAY_SLOTS];
+static unsigned relay_count;
 
-static bool send_all(int fd, const char *p, size_t n)
+/* Sends what the client will take now.  False: drop it. */
+static bool relay_pump(RelayOut *o, int fd, Ring *r, uint64_t *cursor)
 {
-    uint64_t deadline = mono_ms()+2000;
-    while (n) {
-        ssize_t w = write(fd,p,n);
-        if (w > 0) { p += w; n -= (size_t)w; continue; }
+    for (unsigned burst = 0; burst < IO_RING; ++burst) {
+        if (o->off == o->len) {
+            LogLine l;
+            int n = ring_next(r,cursor,&l);
+            if (!n) return true;
+            if (n == 2) return false;
+            o->len = (size_t)snprintf(o->line,sizeof(o->line),"[%" PRIu64 " ms] %s: %s\n",l.ms,l.source,l.text);
+            o->off = 0;
+            o->progress = mono_ms();
+        }
+        ssize_t w = write(fd,o->line+o->off,o->len-o->off);
+        if (w > 0) { o->off += (size_t)w; o->progress = mono_ms(); continue; }
         if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
-        uint64_t now = mono_ms();
-        if (now >= deadline) return false;
-        struct pollfd q = {fd,POLLOUT,0};
-        poll(&q,1,(int)(deadline-now));
+        return mono_ms()-o->progress < RELAY_STALL_MS;
     }
     return true;
 }
 
-static void relay_set(size_t i, int fd)
-{
-    pthread_mutex_lock(&relay_lock);
-    relay_fds[i] = fd;
-    relay_dead[i] = false;
-    pthread_mutex_unlock(&relay_lock);
-}
-
 static void relay_close(struct pollfd *sockets, size_t i)
 {
-    relay_set(i,-1);
     close(sockets[i].fd);
     sockets[i].fd = -1;
-}
-
-static int relay_line(size_t i, const LogLine *l)
-{
-    char b[1200];
-    int size = snprintf(b,sizeof(b),"[%" PRIu64 " ms] %s: %s\n",l->ms,l->source,l->text);
-    pthread_mutex_lock(&relay_lock);
-    bool ok = !relay_dead[i] && relay_fds[i] >= 0 && send_all(relay_fds[i],b,(size_t)size);
-    if (!ok) relay_dead[i] = true;
-    pthread_mutex_unlock(&relay_lock);
-    return ok ? 0 : -1;
 }
 
 /* An ACK's hex payload can exceed LogLine.text. Number and split it so
@@ -662,11 +657,7 @@ void manager_self_report(Manager *m)
     const size_t queued = pc_queued;
     const uint64_t dropped = pc_dropped;
     pthread_mutex_unlock(&pc_lock);
-    unsigned relay_clients = 0;
-    pthread_mutex_lock(&relay_lock);
-    for (size_t i = 0; i < RELAY_SLOTS; ++i) if (relay_fds[i] >= 0 && !relay_dead[i]) ++relay_clients;
-    pthread_mutex_unlock(&relay_lock);
-    snprintf(line,sizeof(line),"manager: relay pc_q=%zu pc_drop=%" PRIu64 " filt_drop=%" PRIu64 " relay_clients=%u",queued,dropped,filtered,relay_clients);
+    snprintf(line,sizeof(line),"manager: relay pc_q=%zu pc_drop=%" PRIu64 " filt_drop=%" PRIu64 " relay_clients=%u",queued,dropped,filtered,relay_count);
     log_line(m->ring,"manager","info",line);
 }
 
@@ -683,6 +674,7 @@ static void *serve_log(void *context)
 {
     Manager *m = context;
     struct pollfd sockets[] = {{-1,POLLIN,0},{-1,POLLIN,0},{-1,POLLIN,0},{-1,POLLIN,0},{-1,POLLIN,0}};
+    _Static_assert(sizeof(sockets)/sizeof(*sockets) == RELAY_SLOTS,"one pending line per client");
     bool remote[sizeof(sockets)/sizeof(*sockets)] = {0};
     uint64_t cursors[sizeof(sockets)/sizeof(*sockets)] = {0};
     const size_t count = sizeof(sockets)/sizeof(*sockets);
@@ -714,7 +706,7 @@ static void *serve_log(void *context)
             continue;
         }
         pthread_mutex_unlock(&m->lock);
-        for (size_t i = 1; i < count; ++i) if (sockets[i].fd >= 0 && sockets[i].revents) {
+        for (size_t i = 1; i < count; ++i) if (sockets[i].fd >= 0 && (sockets[i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
             /* The collector never writes; POLLIN also detects an idle peer closing. */
             relay_close(sockets,i);
         }
@@ -727,21 +719,18 @@ static void *serve_log(void *context)
                 size_t i = 1;
                 while (i < count && sockets[i].fd >= 0) ++i;
                 if (i == count || (pc && !lan) || fcntl(fd,F_SETFD,FD_CLOEXEC) || fcntl(fd,F_SETFL,O_NONBLOCK)) close(fd);
-                else { sockets[i].fd = fd; remote[i] = pc; cursors[i] = 0; relay_set(i,fd); }
+                else { sockets[i].fd = fd; remote[i] = pc; cursors[i] = 0; relay_out[i].len = relay_out[i].off = 0; }
             }
         }
         bool connected = false;
+        unsigned clients = 0;
         for (size_t i = 1; i < count; ++i) if (sockets[i].fd >= 0) {
-            LogLine l;
-            for (unsigned burst = 0; burst < IO_RING; ++burst) {
-                int n = ring_next(m->ring,&cursors[i],&l);
-                if (!n) break;
-                if (n == 2 || relay_line(i,&l)) {
-                    relay_close(sockets,i); break;
-                }
-            }
-            connected |= remote[i] && sockets[i].fd >= 0;
+            if (!relay_pump(&relay_out[i],sockets[i].fd,m->ring,&cursors[i])) { relay_close(sockets,i); continue; }
+            sockets[i].events = relay_out[i].off < relay_out[i].len ? POLLIN | POLLOUT : POLLIN;
+            connected |= remote[i];
+            ++clients;
         }
+        relay_count = clients;
         pthread_mutex_lock(&m->lock);
         if (connected != m->log_pc_connected) {
             m->log_pc_connected = connected;
@@ -749,7 +738,7 @@ static void *serve_log(void *context)
         }
         pthread_mutex_unlock(&m->lock);
     }
-    for (size_t i = 0; i < count; ++i) if (sockets[i].fd >= 0) { if (i) relay_set(i,-1); close(sockets[i].fd); }
+    for (size_t i = 0; i < count; ++i) if (sockets[i].fd >= 0) close(sockets[i].fd);
     return NULL;
 }
 

@@ -4,6 +4,8 @@
 #include "inneros.h"
 #include "ps5log.h"
 #include <assert.h>
+#include <errno.h>
+#include <stdatomic.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,9 +19,68 @@ int http_listen(const char *ip, unsigned port)
 {
     int fd = socket(AF_INET,SOCK_STREAM,0);
     struct sockaddr_in a = {.sin_family=AF_INET,.sin_port=htons((uint16_t)port)};
-    assert(fd >= 0 && inet_pton(AF_INET,ip,&a.sin_addr)==1);
+    int one = 1;
+    assert(fd >= 0 && inet_pton(AF_INET,ip,&a.sin_addr)==1 && !setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one)));
     assert(!bind(fd,(struct sockaddr *)&a,sizeof(a)) && !listen(fd,4));
     return fd;
+}
+
+/* One 9641 client that takes nothing: its writes are refused, as a full socket would. */
+static _Atomic unsigned stuck_port;
+ssize_t __real_write(int fd, const void *data, size_t size);
+ssize_t __wrap_write(int fd, const void *data, size_t size);
+ssize_t __wrap_write(int fd, const void *data, size_t size)
+{
+    struct sockaddr_in peer;
+    socklen_t length = sizeof(peer);
+    if (atomic_load(&stuck_port) && !getpeername(fd,(struct sockaddr *)&peer,&length) &&
+        peer.sin_family == AF_INET && ntohs(peer.sin_port) == atomic_load(&stuck_port)) {
+        errno = EAGAIN;
+        return -1;
+    }
+    return __real_write(fd,data,size);
+}
+
+static int relay_client(unsigned *port)
+{
+    int fd = socket(AF_INET,SOCK_STREAM,0);
+    struct sockaddr_in a = {.sin_family=AF_INET,.sin_port=htons(9641),.sin_addr.s_addr=htonl(INADDR_LOOPBACK)};
+    struct timeval timeout = {.tv_sec = 5};
+    assert(fd >= 0 && !setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout)));
+    for (uint64_t until = mono_ms()+2000; connect(fd,(struct sockaddr *)&a,sizeof(a));)
+        assert(mono_ms() < until), usleep(10000);
+    socklen_t length = sizeof(a);
+    assert(!getsockname(fd,(struct sockaddr *)&a,&length));
+    if (port) *port = ntohs(a.sin_port);
+    return fd;
+}
+
+/* A reader that stops delays no other reader, and is dropped. */
+static void relay_isolation(void)
+{
+    static Manager m = {.lock = PTHREAD_MUTEX_INITIALIZER,.changed = PTHREAD_COND_INITIALIZER,.pc_collector = -1};
+    m.ring = ring_create();
+    assert(m.ring);
+    log_serve(&m);
+    unsigned port;
+    int stuck = relay_client(&port), reading = relay_client(NULL);
+    atomic_store(&stuck_port,port);
+    usleep(300000);                     /* both accepted */
+    uint64_t began = mono_ms();
+    log_line(m.ring,"relay","info","first");
+    log_line(m.ring,"relay","info","second");
+    FILE *lines = fdopen(reading,"r");
+    char line[1200];
+    while (assert(fgets(line,sizeof(line),lines)), !strstr(line,"relay: second")) {}
+    assert(mono_ms()-began < 1000);
+    assert(read(stuck,line,sizeof(line)) == 0);  /* closed after its two seconds without progress */
+    pthread_mutex_lock(&m.lock);
+    m.exiting = true;
+    pthread_mutex_unlock(&m.lock);
+    usleep(300000);
+    atomic_store(&stuck_port,0);
+    fclose(lines);
+    close(stuck);
 }
 
 int main(int argc, char **argv)
@@ -106,7 +167,7 @@ int main(int argc, char **argv)
         _exit(27);
     }
     close(mirror[1]);
-    int status = log_follow(&m,19530,pid,NULL);
+    int status = log_follow(&m,19530,pid,NULL,NULL);
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 27);
     assert(ring_next(m.ring,&seq,&l) == 1 && !strcmp(l.text,"logger test line"));
     assert(ring_next(m.ring,&seq,&l) == 1 && !strcmp(l.text,"logger TCP-only line"));
@@ -124,7 +185,7 @@ int main(int argc, char **argv)
         raise(SIGTERM);
         _exit(1);
     }
-    status = log_follow(&m,19530,pid,NULL);
+    status = log_follow(&m,19530,pid,NULL,NULL);
     assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM);
     ring_destroy(m.ring);
     m.ring = prior_ring;
@@ -264,5 +325,6 @@ int main(int argc, char **argv)
     }
     ring_destroy(m.ring);
     assert(access(old,F_OK) < 0);
+    relay_isolation();
     return 0;
 }

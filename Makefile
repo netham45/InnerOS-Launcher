@@ -23,7 +23,7 @@ STORM := $(KERNEL)/artifacts/ps5-loader-review/r4s4r20-evidence/9530-continuous-
 all: $(BUILD)/host/inneros-manager
 $(BUILD)/host/session-manager: CPPFLAGS += -DFW_DISCOVERY_TIMEOUT_MS=750
 $(BUILD)/host/diagnostics-manager: CPPFLAGS += -DDIAG_TIMEOUT_MS=2000
-$(BUILD)/host/usb-manager: CPPFLAGS += -DIO_USB_CONTROL_PORT=19663 -DUSB_PAGE_MS=1500 -DUSB_REPLY_MS=1000 -DUSB_START_MS=1000
+$(BUILD)/host/usb-manager: CPPFLAGS += -DIO_USB_CONTROL_PORT=19663 -DUSB_PAGE_MS=1500 -DUSB_REPLY_MS=1000 -DUSB_HUNG_MS=3000 -DUSB_START_MS=1000
 $(BUILD)/host/inneros-manager $(BUILD)/host/session-manager $(BUILD)/host/diagnostics-manager $(BUILD)/host/usb-manager: $(COMMON) $(HOST) $(HEADERS) $(ASSETS) Makefile
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(COMMON) $(HOST) manager/web/assets.S $(HOST_LIBS) -o $@
@@ -56,7 +56,7 @@ test-b8: $(BUILD)/host/session-manager $(BUILD)/host/session-test
 
 $(BUILD)/host/session-test: manager/tests/session_host.c $(filter-out manager/src/main.c,$(COMMON)) $(HOST) $(HEADERS) $(ASSETS) $(PS5_PLATFORM)/user.h
 	mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) -DPC_RELAY_STALL_MS=1500 $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
+	$(CC) $(CPPFLAGS) -DPC_RELAY_STALL_MS=1500 $(CFLAGS) $(LDFLAGS) -Wl,--wrap=send $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
 
 .PHONY: test-b11
 IMAGES ?= $(HOME)/inneros/InnerOS-Images
@@ -67,7 +67,8 @@ $(BUILD)/host/install-test: manager/tests/install_host.c $(filter-out manager/sr
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
 
-test-b7: all $(BUILD)/host/ws-test $(BUILD)/host/log-test $(BUILD)/host/session-test
+test-b7: all $(BUILD)/host/ws-test $(BUILD)/host/log-test $(BUILD)/host/session-test $(BUILD)/host/ps5log-stall-test
+	timeout 60 $(BUILD)/host/ps5log-stall-test
 	python3 manager/tests/server.py $(BUILD)/host/inneros-manager $(BUILD)/host/session-test
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; timeout 4 $(BUILD)/host/ws-test "$$tmp"
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
@@ -80,7 +81,11 @@ $(BUILD)/host/ps5log.o: $(PS5_VENDOR)/ps5log.c $(PS5_VENDOR)/ps5log.h
 
 $(BUILD)/host/log-test: manager/tests/log_host.c manager/src/log.c manager/src/volume.c manager/src/hosterr.c manager/src/fd_census.c manager/src/common.c $(HEADERS) $(PS5_VENDOR)/ps5log.h $(BUILD)/host/ps5log.o
 	mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -I$(PS5_VENDOR) $(filter %.c %.o,$^) $(HOST_LIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -I$(PS5_VENDOR) -Wl,--wrap=write $(filter %.c %.o,$^) $(HOST_LIBS) -o $@
+
+$(BUILD)/host/ps5log-stall-test: manager/tests/ps5log_stall.c $(PS5_VENDOR)/ps5log.c $(PS5_VENDOR)/ps5log.h
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(filter-out -Werror,$(CFLAGS)) $(LDFLAGS) -I$(PS5_VENDOR) $(filter %.c,$^) -pthread -Wl,--wrap=send,--wrap=sendmsg -o $@
 
 .PHONY: test-reserve
 test-reserve: $(BUILD)/host/reserve-test
