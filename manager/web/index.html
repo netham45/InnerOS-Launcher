@@ -125,6 +125,7 @@
                     <label class="field full">Additional kernel command line <input name="extra_cmdline" maxlength="674"><small>Append these arguments when Linux boots.</small></label>
                     <label class="field full">Venus profiling (diagnostic) <input name="venus_profile"><small>Leave blank for off. 0 1 0 = PC samples only; 64 1 0 = also time every 64th batch; 0 0 0 1 = pool census.</small></label>
                 </div>
+                <label class="setting-row"><span>Share the PS5’s localhost<small>Off by default. On: Linux reaches the PS5’s own services (elfldr, Payload Manager, InnerOS manager) at 127.0.0.1. Security risk: any program in Linux can then run code as root on the PS5. Applies on the next launch.</small></span><input name="share_localhost" type="checkbox" class="switch"></label>
                 <div class="actions"><button class="primary" type="submit">Save changes</button><button type="button" data-back>Cancel</button></div>
                 <p id="edit-save-status" class="lead" role="status" hidden></p>
             </form>

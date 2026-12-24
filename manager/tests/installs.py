@@ -185,6 +185,7 @@ def check_archive(root, port):
         for off in (0, 2*GIB, 3*GIB, 8*GIB-4096):
             f.seek(off); f.write(rand.randbytes(4096))
     c = install_config(root,'sparse',8)
+    c['boot']['share_localhost'] = True
     (root/'configs/sparse.yaml').write_text(json.dumps(c)); (root/'state/sparse.json').write_text('{"state":"complete"}')
     status, h, payload = request(LOCAL,port,'/api/installs/sparse/export')
     # ZFS has data extents of a whole record: the zeros around each 4 KiB are in the archive, compressed
@@ -210,6 +211,7 @@ def check_archive(root, port):
     yaml = root/'configs'/f"{o['id']}.yaml"
     before = json.loads(yaml.read_text())
     assert 'network' not in before and 'memory' not in before   # the saved config's memory split was dropped when it was loaded for export
+    assert 'share_localhost' not in before['boot']              # an archive cannot turn localhost sharing on
     # Installations saved by earlier launchers carry obsolete sections: they still load, and the next save drops them.
     yaml.write_text(json.dumps(dict(before,network=dict(ssh_forward=False),memory=dict(system_ram_gib=5,vram_mib=4611))))
     boot = (root/'run/boot.json').read_bytes()
@@ -235,6 +237,11 @@ def check_archive(root, port):
     assert edited['name'] == 'Grown'
     assert edited['storage']['disk_gib'] == 9 and 'memory' not in edited
     assert edited['boot']['extra_cmdline'] == 'test=1' and 'network' not in edited
+    assert 'share_localhost' not in edited['boot']
+    assert request(LOCAL,port,api+'/edit','POST',dict(edit,share_localhost=1),**HEAD)[0]==409
+    for value in (True, False):
+        assert request(LOCAL,port,api+'/edit','POST',dict(edit,share_localhost=value),**HEAD)[0]==204
+        assert json.loads(yaml.read_text())['boot'].get('share_localhost', False) is value
     assert not (imported.parent/'swap.img').exists()
     shared = root/'swap.img'
     shared_inode = shared.stat().st_ino
@@ -360,6 +367,13 @@ def check_striped_storage(exe, session_helper, images):
             assert status()['stripe_ok'] is False
             assert f'disk.1={old_swap}:swap\n' in recipe(cap=False)
             assert 'swap.zswap' not in recipe(cap=False)                 # zswap is off unless the setting asks for it
+            assert 'net.merge_loopback' not in recipe(cap=False)         # so is sharing the PS5's localhost
+            off = legacy_cfg.read_text()
+            shared_cfg = json.loads(off)
+            shared_cfg['boot']['share_localhost'] = True
+            legacy_cfg.write_text(json.dumps(shared_cfg))
+            assert 'net.merge_loopback=1\n' in recipe(cap=False)
+            legacy_cfg.write_text(off)
             for value in (True, False):
                 env = {**os.environ, **({'RECIPE_ZSWAP':'1'} if value else {})}
                 out = subprocess.check_output([session_helper,'recipe',str(root),str(legacy_cfg),'false','1','run'],text=True,env=env)

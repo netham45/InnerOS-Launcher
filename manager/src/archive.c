@@ -301,6 +301,8 @@ int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR])
             json_object_object_add(st,"dir",json_object_new_string(path));
             json_object_object_add(dash,"title_id",NULL);
             json_object_object_del(st,IO_ROOT_SETS);
+            /* The PS5 owner turns this on; an archive cannot. */
+            json_object_object_del(field(cfg,"boot"),"share_localhost");
             if (install_validate(cfg,m->root,id,error)) { why = NULL; goto end; }
             disk_size = json_object_get_int64(field(st,"disk_gib"))*IO_GIB;
             if (m->stripe_ok) {

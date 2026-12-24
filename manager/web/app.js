@@ -125,17 +125,18 @@ const fields = (f, names) => Object.fromEntries(names.map(name => {
     const e = f.elements[name];
     return [name, e.type === 'checkbox' ? e.checked : ['number','range'].includes(e.type) ? e.valueAsNumber : e.value];
 }));
-const editNames = ['name','extra_cmdline','venus_profile'];
+const editNames = ['name','extra_cmdline','venus_profile','share_localhost'];
 function editValues(item) {
     return {
         name:item.name,
-        extra_cmdline:item.boot.extra_cmdline, venus_profile:item.venus_profile ?? ''
+        extra_cmdline:item.boot.extra_cmdline, venus_profile:item.venus_profile ?? '',
+        share_localhost:item.boot.share_localhost === true
     };
 }
 function edit(item, opener) {
     editing = item;
     const form = $('edit'), e = form.elements, values = editValues(item);
-    for (const k of editNames) e[k].value = values[k];
+    for (const k of editNames) e[k][e[k].type === 'checkbox' ? 'checked' : 'value'] = values[k];
     $('disk-size').value = `${item.storage.disk_gib} GiB`;
     updateConvert();
     $('edit-name').textContent = item.name;
@@ -143,6 +144,10 @@ function edit(item, opener) {
     $('edit-save-status').hidden = true;
     showPanel('edit-panel', opener);
 }
+$('edit').elements.share_localhost.onchange = ev => {
+    if (ev.target.checked && !confirm('Share the PS5’s localhost with this installation?\n\nAny program in Linux will be able to run code as root on the PS5.'))
+        ev.target.checked = false;
+};
 $('edit').onsubmit = async ev => {
     ev.preventDefault();
     const item = editing, form = ev.target, submit = form.querySelector('[type="submit"]');

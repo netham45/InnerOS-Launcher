@@ -737,6 +737,9 @@ static int edit(Manager *m, const char *id, json_object *cfg, json_object *form,
     }
     add(cfg,"name",form,"name");
     add(field(cfg,"boot"),"extra_cmdline",form,"extra_cmdline");
+    json_object *share;
+    if (json_object_object_get_ex(form,"share_localhost",&share))
+        json_object_object_add(field(cfg,"boot"),"share_localhost",json_object_get(share));
     json_object *venus;
     if (json_object_object_get_ex(form,"venus_profile",&venus))
         json_object_object_add(cfg,"venus_profile",json_object_get(venus));

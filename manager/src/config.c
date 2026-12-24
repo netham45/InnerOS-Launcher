@@ -349,7 +349,7 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
                 *b = field(o, "boot"), *net = field(o, "network"), *dash = field(o, "dashboard");
     if (!allowed(d, "profile release packages", error, "distro") || !allowed(u, "name admin ssh_authorized_keys", error, "user") ||
         !allowed(st, "location dir disk_gib " IO_ROOT_SETS, error, "storage") ||
-        !allowed(b, "extra_cmdline root_part root_opts", error, "boot") ||
+        !allowed(b, "extra_cmdline root_part root_opts share_localhost", error, "boot") ||
         !allowed(dash, "title_id", error, "dashboard")) return -1;
     const char *profile = string_field(d, "profile");
     CHECK("distro.profile", profile && (!strcmp(profile,"debian") || !strcmp(profile,"ubuntu") ||
@@ -377,6 +377,12 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
     CHECK("boot.extra_cmdline", safe_text(string_field(b,"extra_cmdline"),674,true));
     CHECK("boot.root_part", range(b,"root_part",0,255));
     CHECK("boot.root_opts", safe_text(string_field(b,"root_opts"),255,true));
+    json_object *share;
+    if (json_object_object_get_ex(b,"share_localhost",&share)) {
+        CHECK("boot.share_localhost", json_object_is_type(share,json_type_boolean));
+        /* Absent is off: an installation that does not share stays readable by earlier managers. */
+        if (!json_object_get_boolean(share)) json_object_object_del(b,"share_localhost");
+    }
     /* Drop the obsolete setting on load/import without invalidating saved installations. */
     if (json_object_object_get_ex(o, "network", &net)) {
         if (!allowed(net, "ssh_forward", error, "network")) return -1;

@@ -142,6 +142,9 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
             n += k;
         }
         if (ROOM) n += snprintf(text+n,capacity-(size_t)n,"cmdline.extra=%s%s%s\n",ostree,*ostree && *extra ? " " : "",extra);
+        /* Off unless the installation asks: Linux programs then reach the PS5's localhost services (elfldr runs code as PS5 root). */
+        if (ROOM && json_object_get_boolean(field(b,"share_localhost")))
+            n += snprintf(text+n,capacity-(size_t)n,"net.merge_loopback=1\n");
     }
     if (!ROOM) goto too_large;
 #undef ROOM

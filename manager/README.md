@@ -45,6 +45,14 @@ passes `INNEROS_PF_TARGETS=<value>` (the core forwards it as `pf_targets=`).
 An empty value omits the variable, which leaves the kernel default list
 (`wineserver,Xwayland,kwin_wayland`).
 
+## Share the PS5's localhost
+
+Off by default. **Edit installation → Share the PS5’s localhost** lets programs in that installation reach the PS5's own localhost services (elfldr, Payload Manager, the InnerOS manager) at `127.0.0.1`.
+
+**Security warning:** with it on, any program in Linux can run code as root on the PS5. The web page asks for confirmation before turning it on.
+
+The setting is stored in the installation's YAML as `boot.share_localhost: true` (absent means off) and applies on the next launch. Set it with the boolean `share_localhost` in `POST /api/installs/<id>/edit`; omitting it leaves it unchanged. The manager writes `net.merge_loopback=1` into the session recipe, never into the installer's. Importing an archive turns it off.
+
 ## Per-install Venus profiling
 
 **Edit installation → Venus profiling (diagnostic)** is off by default.
