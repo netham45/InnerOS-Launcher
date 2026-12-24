@@ -80,6 +80,7 @@ typedef struct Manager {
     char session[IO_SESSION + 1];
     uint64_t code_retry_at;
     unsigned code_failures;
+    char stale_code[IO_TOKEN + 1];   /* last wrong remembered-code cookie counted against the limit */
     Settings cfg;
     bool stripe_ok;
     bool stripe2_ok;                        /* core and frontend both advertise disk_stripe_v2: new layouts use 2 GiB parts, and 2 GiB layouts can boot */
@@ -195,6 +196,7 @@ typedef struct Http {
     char method[8], target[2048];
     const char *host, *origin, *cookie, *csrf, *ws_key, *ws_version, *ws_upgrade, *connection;
     uint64_t remaining;
+    char set_cookie[224];            /* Set-Cookie lines for whatever response this request gets */
 } Http;
 ssize_t http_read(Http *r, void *buf, size_t n);
 json_object *http_json(Http *r);

@@ -312,6 +312,7 @@ int token_rotate(Manager *m)
     set_session(m,rnd+IO_TOKEN);
     m->code_failures = 0;
     m->code_retry_at = 0;
+    m->stale_code[0] = 0;
     return 0;
 }
 

@@ -443,6 +443,8 @@ async function open() {
             launch(id, installs.find(item => item.id === id)?.name || id, null, true);
         }
     } catch(e) {
+        // The remembered code has to wait out the wrong-code limit like a typed one.
+        if (e.status === 429) { notice(e); setTimeout(open, 5000); return; }
         $('loading').hidden = true;
         if (e.status === 401) signIn();
         else notice(e);

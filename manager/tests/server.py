@@ -46,7 +46,10 @@ def request(addr, port, path, method='GET', body=None, **headers):
     try:
         c.request(method, path, None if body is None else json.dumps(body), headers)
         r = c.getresponse()
-        return r.status, dict(r.getheaders()), r.read()
+        h = dict(r.getheaders())
+        if cookies := r.headers.get_all('Set-Cookie'):
+            h['Set-Cookie'] = '\n'.join(cookies)
+        return r.status, h, r.read()
     finally:
         c.close()
 
@@ -244,8 +247,19 @@ if __name__ == '__main__':
             assert post(lan,'/api/login',{'token':token},Origin='http://evil.example',**csrf)[0] == 403
             status, h, _ = post(lan,'/api/login',{'token':token},**csrf)
             assert status == 204 and 'HttpOnly' in h['Set-Cookie']
-            auth = dict(Cookie=h['Set-Cookie'].split(';')[0])
+            session_set, code_set = h['Set-Cookie'].split('\n')
+            auth = dict(Cookie=session_set.split(';')[0])
             assert re.fullmatch(r'inneros=[a-f0-9]{32}',auth['Cookie'])
+            assert not re.search('(?i)max-age|expires',session_set)
+            assert code_set.split('; ') == [f'inneros_code={token}', 'Path=/', 'Max-Age=315360000', 'HttpOnly', 'SameSite=Lax']
+            remembered = dict(Cookie=code_set.split(';')[0])
+            for _ in range(8):  # A valid remembered code signs in and is never a failed attempt.
+                status, h, _ = get(lan,'/api/settings',**remembered)
+                assert status == 200 and h['Set-Cookie'].split('\n') == [session_set, code_set]
+            assert 'Set-Cookie' not in get(lan,'/api/settings',**auth)[1]
+            sock, stream, reply, _ = ws(lan,port,'/ws/logs',remembered['Cookie'])
+            with sock, stream:
+                assert b'101' in reply
             assert get(lan,'/api/settings',Cookie='inneros='+token)[0] == 401
             status, _, body = get(lan,'/api/settings',**auth)
             assert status == 200 and not json.loads(body)['can_rotate_token']
@@ -269,6 +283,8 @@ if __name__ == '__main__':
                 with other, reader:
                     assert b'429' in reply
                 assert get(lan,'/api/settings',**auth)[0] == 200
+                status, h, _ = get(lan,'/api/settings',**remembered)  # Locked out: the cookie waits, and is kept.
+                assert status == 429 and 'Set-Cookie' not in h
                 assert get(local,'/api/settings')[0] == 200
                 other, reader, reply, _ = ws(lan,port,'/ws/logs',auth['Cookie'])
                 with other, reader:
@@ -281,17 +297,32 @@ if __name__ == '__main__':
             assert get(lan,'/api/settings',**auth)[0] == 401
             rotated = (root/'token').read_text()
             assert re.fullmatch(r'[2-9A-HJ-NP-Z]{8}',rotated) and rotated != token
+            for _ in range(8):  # A stale cookie is dropped, and its repeats count as one guess.
+                status, h, _ = get(lan,'/api/settings',Cookie=auth['Cookie']+'; '+remembered['Cookie'])
+                assert status == 401 and h['Set-Cookie'].startswith('inneros_code=; Path=/; Max-Age=0;')
             assert post(lan,'/api/login',{'token':old_token},**csrf)[0] == 401
-            assert post(lan,'/api/login',{'token':rotated},**csrf)[0] == 204
+            status, h, _ = post(lan,'/api/login',{'token':rotated},**csrf)
+            assert status == 204
+            session_set, code_set = h['Set-Cookie'].split('\n')
+            auth_again = dict(Cookie=session_set.split(';')[0]+'; '+code_set.split(';')[0])
             assert post(local,'/api/upgrade',{},**csrf)[0] == 202
             assert proc.wait(timeout=3) == 0
             proc = subprocess.Popen([exe,'--root',tmp],stderr=subprocess.PIPE)
             wait_port(port,proc)
             assert get(lan,'/api/settings',**auth)[0] == 401
+            status, h, _ = get(lan,'/api/settings',**auth_again)  # The old session is gone; the code signs in again.
+            assert status == 200
+            fresh, kept = h['Set-Cookie'].split('\n')
+            assert kept == code_set and fresh != session_set
+            assert get(lan,'/api/settings',Cookie=fresh.split(';')[0])[0] == 200
             settings = json.loads(get(local,'/api/settings')[2])
             assert settings['token'] == rotated and settings['cpus'] == 'all'
             assert settings['profiling'] == expected_pf
             assert post(lan,'/api/login',{'token':rotated},**csrf)[0] == 204
+            guesses = [value for value in (c*8 for c in 'ABCDEFG') if value != rotated]
+            for guess in guesses[:5]:  # Guessing through the cookie is limited like any other guess.
+                assert get(lan,'/api/settings',Cookie='inneros_code='+guess)[0] == 401
+            assert get(lan,'/api/settings',Cookie='inneros_code='+guesses[5])[0] == 429
             assert post(local,'/api/upgrade',{},**csrf)[0] == 202
             assert proc.wait(timeout=3) == 0
         finally:

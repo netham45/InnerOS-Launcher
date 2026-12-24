@@ -1,6 +1,6 @@
 # InnerOS manager
 
-The manager’s web UI creates, boots, and manages Linux installations. On PS5 it listens on port 9640; open **InnerOS Linux** from the Media dashboard. Enable LAN access in Settings to connect from another device with the access code shown on the PS5.
+The manager’s web UI creates, boots, and manages Linux installations. On PS5 it listens on port 9640; open **InnerOS Linux** from the Media dashboard. Enable LAN access in Settings to connect from another device with the access code shown on the PS5. The browser remembers the code in a cookie and stays signed in until the code is changed.
 
 The Create wizard lists profiles from the bundled installer. Arch Linux (GNOME)
 appears when the installer includes the `arch` profile.

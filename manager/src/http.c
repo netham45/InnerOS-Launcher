@@ -128,9 +128,9 @@ int http_head(Http *r, unsigned status, const char *type, uint64_t length, const
     case 503: reason="Service Unavailable"; break;
     default: reason="Error"; break;
     }
-    char h[1200], l[64] = "";
+    char h[1400], l[64] = "";
     if (length != UINT64_MAX) snprintf(l,sizeof(l),"Content-Length: %" PRIu64 "\r\n",length);
-    int n = snprintf(h,sizeof(h),"HTTP/1.1 %u %s\r\nContent-Type: %s\r\n%s%sConnection: close\r\nCache-Control: no-store\r\nX-InnerOS-Manager: 1\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'\r\n\r\n",status,reason,type,l,extra ? extra : "");
+    int n = snprintf(h,sizeof(h),"HTTP/1.1 %u %s\r\nContent-Type: %s\r\n%s%s%sConnection: close\r\nCache-Control: no-store\r\nX-InnerOS-Manager: 1\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'\r\n\r\n",status,reason,type,l,extra ? extra : "",r->set_cookie);
     return n > 0 && (size_t)n < sizeof(h) ? fd_write(r->fd,h,(size_t)n) : -1;
 }
 
@@ -194,17 +194,28 @@ static bool loop_host(const char *host, unsigned port)
     return false;
 }
 
-static bool cookie(const char *s, const char *session)
+/* name includes the '='; only a value of exactly len characters is one of ours. */
+static bool cookie(const char *s, const char *name, char *value, size_t len)
 {
-    static const char name[] = "inneros=";
+    size_t k = strlen(name);
     while (s && *s) {
         s += strspn(s," ;\t");
         size_t n = strcspn(s,";");
-        if (n == sizeof(name)-1+IO_SESSION && !strncmp(s,name,sizeof(name)-1))
-            return secret_equal(s+sizeof(name)-1,session,IO_SESSION);
+        if (n == k+len && !strncmp(s,name,k)) {
+            memcpy(value,s+k,len); value[len] = 0; return true;
+        }
         s += n;
     }
     return false;
+}
+
+/* The session cookie authorizes requests; it dies with this process. The code
+ * cookie outlives it and signs the browser in again until the code changes. */
+static void remember(Http *r, const char *session, const char *code)
+{
+    snprintf(r->set_cookie,sizeof(r->set_cookie),
+        "Set-Cookie: inneros=%s; Path=/; HttpOnly; SameSite=Strict\r\n"
+        "Set-Cookie: inneros_code=%s; Path=/; Max-Age=315360000; HttpOnly; SameSite=Lax\r\n",session,code);
 }
 
 /* Called under m->lock. Count guesses across both access-code entry points. */
@@ -217,6 +228,19 @@ static unsigned code_status(Manager *m, bool local, const char *code)
     if (!local && (!m->code_failures++ || m->code_failures == CODE_ATTEMPTS))
         m->code_retry_at = now + CODE_WINDOW_MS;
     return 401;
+}
+
+/* Called under m->lock. A remembered code is a guess like any other, but a
+ * browser sends a stale one on several requests at once: count it once. */
+static unsigned remembered_status(Manager *m, Http *r, const char *code)
+{
+    unsigned status = strcmp(code,m->stale_code) ? code_status(m,false,code) : 401;
+    if (status == 200) remember(r,m->session,m->token);
+    if (status == 401) {
+        strcpy(m->stale_code,code);
+        strcpy(r->set_cookie,"Set-Cookie: inneros_code=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax\r\n");
+    }
+    return status;
 }
 
 static void code_error(Http *r, unsigned status)
@@ -282,20 +306,19 @@ static void route(Manager *m, Http *r)
         json_object *o = http_json(r);
         pthread_mutex_lock(&m->lock);
         unsigned status = code_status(m,r->local,string_field(o,"token"));
-        if (status == 200) memcpy(session,m->session,sizeof(session));
+        if (status == 200) remember(r,m->session,m->token);
         pthread_mutex_unlock(&m->lock);
         json_object_put(o);
         if (status != 200) { code_error(r,status); return; }
-        char c[160];
-        snprintf(c,sizeof(c),"Set-Cookie: inneros=%s; Path=/; HttpOnly; SameSite=Strict\r\n",session);
-        http_send(r,204,"application/json",NULL,0,c); return;
+        http_send(r,204,"application/json",NULL,0,NULL); return;
     }
     pthread_mutex_lock(&m->lock);
     bool stop = m->exiting;
     unsigned status = 200;
-    if (!r->local && !cookie(r->cookie,m->session)) {
+    if (!r->local && !(cookie(r->cookie,"inneros=",session,IO_SESSION) && secret_equal(session,m->session,IO_SESSION))) {
         char supplied[IO_TOKEN+1];
-        status = ws && query(qs,"token",supplied,sizeof(supplied)) ? code_status(m,false,supplied) : 401;
+        if (ws && query(qs,"token",supplied,sizeof(supplied))) status = code_status(m,false,supplied);
+        else status = cookie(r->cookie,"inneros_code=",supplied,IO_TOKEN) ? remembered_status(m,r,supplied) : 401;
     }
     if (ws && !r->local && status == 200) memcpy(session,m->session,sizeof(session));
     pthread_mutex_unlock(&m->lock);
