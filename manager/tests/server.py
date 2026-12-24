@@ -155,7 +155,9 @@ if __name__ == '__main__':
             assert settings['streamer'] == migrated['streamer'] == {'wait_for_pc_collector':False}
             assert settings['profiling'] == migrated['profiling'] == dict(dict.fromkeys(PF_NAMES, True), targets=PF_TARGETS)
             change = {'bind':'0.0.0.0','wait_for_pc_collector':False}
-            assert post(local,'/api/settings',dict(change,cpus='all'))[0] == 403
+            for _ in range(200):                                # refused before the body is read: the answer must still arrive whole
+                code, _, body = post(local,'/api/settings',dict(change,cpus='all'))
+                assert code == 403 and json.loads(body)['error']
 
 
             for mode in ('all', 'game', 'all'):

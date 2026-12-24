@@ -367,6 +367,18 @@ int http_listen(const char *bind_ip, unsigned port)
     return fd;
 }
 
+/* A refused request is answered before its body is read. Closing with bytes
+ * unread resets the connection, which can take the answer with it. */
+static void drain(Http *r)
+{
+    char b[4096];
+    struct timeval timeout = {.tv_sec = 1};
+    if (!r->remaining) return;
+    shutdown(r->fd,SHUT_WR);
+    setsockopt(r->fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
+    for (unsigned n = 0; n < 256 && http_read(r,b,sizeof(b)) > 0; ++n) {}
+}
+
 typedef struct { Manager *m; int fd; bool local; } Client;
 
 static void *client(void *arg)
@@ -379,7 +391,7 @@ static void *client(void *arg)
     Http r = {.fd = c.fd, .local = c.local};
     char b[HEADERS+1];
     if (headers(&r,b) || !parse(&r,b)) api_error(&r,400,"Invalid HTTP request");
-    else route(c.m,&r);
+    else { route(c.m,&r); drain(&r); }
     close(c.fd);
     pthread_mutex_lock(&c.m->lock);
     --c.m->clients;

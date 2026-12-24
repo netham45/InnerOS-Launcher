@@ -187,7 +187,9 @@ def check_archive(root, port):
     c = install_config(root,'sparse',8)
     (root/'configs/sparse.yaml').write_text(json.dumps(c)); (root/'state/sparse.json').write_text('{"state":"complete"}')
     status, h, payload = request(LOCAL,port,'/api/installs/sparse/export')
-    assert status==200 and h['Content-Type']=='application/gzip' and abs(len(payload)-rf.stat().st_blocks*512)<2048, (status,len(payload))
+    # ZFS has data extents of a whole record: the zeros around each 4 KiB are in the archive, compressed
+    allocated, spare = (rf.stat().st_blocks*512, 2048) if reports_allocation(root) else (4*4096, 8192)
+    assert status==200 and h['Content-Type']=='application/gzip' and abs(len(payload)-allocated)<spare, (status,len(payload))
     p = subprocess.run(['tar','-tzf','-'],input=payload,capture_output=True,check=True)
     assert p.stdout.splitlines() == [b'config.yaml',b'state.json',b'root.img']
     def upload(data):
@@ -275,10 +277,10 @@ def check_create(root, port, images, ident, profile, minimum, size=None, part=8,
     if size:
         assert not (disk/'root.img').exists()
         parts = check_set(disk/'root/set-0',size,MIB,part=part,count=count)  # new root sets use 1 MiB stripes
-        assert all(p.stat().st_blocks == 0 for p in parts)
+        assert all(p.stat().st_blocks <= 1 for p in parts)  # sparse; ZFS counts one block for an empty file
         assert f'disk.2={set_recipe(size,MIB,parts)}:stripe1\n' in (root/'run/session.conf').read_text()
     else:
-        assert (disk/'root.img').stat().st_size==minimum*GIB and (disk/'root.img').stat().st_blocks==0
+        assert (disk/'root.img').stat().st_size==minimum*GIB and (disk/'root.img').stat().st_blocks<=1
     assert not (disk/'swap.img').exists()
     data = verify_config(disk/'config.raw',images)
     assert json.loads(data)['profile']==profile and b'SecretPassword' not in (root/f'configs/{ident}.yaml').read_bytes()
@@ -500,7 +502,7 @@ def check_small_parts(exe, session_helper, images):
                 layout = sets_of('new-40')[0]
                 assert layout['bytes'] == 40*GIB and layout['part'] == 2*GIB
                 new_parts = check_set(root/'disks/new-40/root/set-0',40,MIB,part=2)
-                assert len(new_parts) == 20 and all(p.stat().st_blocks == 0 for p in new_parts)
+                assert len(new_parts) == 20 and all(p.stat().st_blocks <= 1 for p in new_parts)
                 assert f'disk.0={set_recipe(40,MIB,new_parts)}:grow:stripe1\n' in recipe(root/'configs/new-40.yaml')
                 check_create(root,port,images,'new-12','debian',2,size=12,part=2)   # the part count would not change: the layout stays the old one
                 assert 'part' not in sets_of('new-12')[0] and len(list((root/'disks/new-12/root/set-0').glob('*.img'))) == 8
