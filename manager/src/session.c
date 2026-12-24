@@ -47,7 +47,7 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
     if (!status || strcmp(status,install ? "pending" : "complete")) {
         snprintf(error,IO_ERROR,"Installation is not ready for this operation"); return -1;
     }
-    json_object *b = field(c,"boot"), *mem = field(c,"memory");
+    json_object *b = field(c,"boot");
     char disk[PATH_MAX], swap[PATH_MAX], result[PATH_MAX], config[PATH_MAX], raw[PATH_MAX], squash[PATH_MAX];
     bool has_swap = !install && m->cfg.swap_gib, striped = false;
     uint64_t swap_unit = 0, swap_part = IO_STRIPE_PART_MAX;
@@ -93,12 +93,11 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
     path_make(result,m->root,"run/last_session.json");
     strcpy(launch->runtime,m->cfg.sockets);
     if (!image(launch->target,false)) { snprintf(error,IO_ERROR,"Compositor is missing"); return -1; }
-    int vram = json_object_get_int(field(mem,"vram_mib"));
     char *text = launch->recipe;
     size_t capacity = sizeof(launch->recipe);
     int n = snprintf(text,capacity,
-        "root.disk=0\ngpu.region_mib=%d\nram.boot_slack_mib=192\nram.adaptive=1\nvram.mib=%d\nsock.dir=%s\nresult.path=%s\n",
-        vram > 4096 ? vram : 4096,vram,launch->runtime,result);
+        "root.disk=0\nsock.dir=%s\nresult.path=%s\n",
+        launch->runtime,result);
 #define ROOM (n >= 0 && (size_t)n < capacity)
     if (ROOM && install)
         n += snprintf(text+n,capacity-(size_t)n,"disk.0=%s:ro\ndisk.1=%s:ro\n",squash,config);

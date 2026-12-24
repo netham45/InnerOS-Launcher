@@ -627,7 +627,7 @@ static void add(json_object *out, const char *k, json_object *src, const char *n
 static json_object *new_config(Manager *m, const char *id, json_object *form)
 {
     json_object *o = json_object_new_object(), *d = json_object_new_object(), *s = json_object_new_object(),
-        *u = json_object_new_object(), *mem = json_object_new_object(), *b = json_object_new_object(),
+        *u = json_object_new_object(), *b = json_object_new_object(),
         *tile = json_object_new_object();
 #define ADD(o,k,t,v) json_object_object_add(o,k,json_object_new_##t(v))
     ADD(o,"schema",int,1); ADD(o,"id",string,id); add(o,"name",form,"name"); add(o,"hostname",form,"hostname");
@@ -637,11 +637,10 @@ static json_object *new_config(Manager *m, const char *id, json_object *form)
     char dir[PATH_MAX]; path_make(dir,m->root,"disks/%s",id);
     ADD(s,"location",string,"internal"); ADD(s,"dir",string,dir);
     add(s,"disk_gib",form,"disk_gib");
-    add(mem,"vram_mib",form,"vram_mib");
     ADD(b,"extra_cmdline",string,""); ADD(b,"root_part",int,0); ADD(b,"root_opts",string,"");
     json_object_object_add(tile,"title_id",NULL);
     json_object_object_add(o,"distro",d); json_object_object_add(o,"user",u); json_object_object_add(o,"storage",s);
-    json_object_object_add(o,"memory",mem); json_object_object_add(o,"boot",b);
+    json_object_object_add(o,"boot",b);
     json_object_object_add(o,"dashboard",tile);
 #undef ADD
     return o;
@@ -737,7 +736,6 @@ static int edit(Manager *m, const char *id, json_object *cfg, json_object *form,
         snprintf(error,IO_ERROR,"Use Grow to change the disk size"); return -1;
     }
     add(cfg,"name",form,"name");
-    add(field(cfg,"memory"),"vram_mib",form,"vram_mib");
     add(field(cfg,"boot"),"extra_cmdline",form,"extra_cmdline");
     json_object *venus;
     if (json_object_object_get_ex(form,"venus_profile",&venus))

@@ -345,10 +345,10 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
     CHECK("hostname", pattern(s, letters, 63) && *s != '-' && s[strlen(s)-1] != '-');
     s = string_field(o, "timezone");
     CHECK("timezone", pattern(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+/-", 128) && *s != '/');
-    json_object *d = field(o, "distro"), *u = field(o, "user"), *st = field(o, "storage"), *mem = field(o, "memory"),
+    json_object *d = field(o, "distro"), *u = field(o, "user"), *st = field(o, "storage"),
                 *b = field(o, "boot"), *net = field(o, "network"), *dash = field(o, "dashboard");
     if (!allowed(d, "profile release packages", error, "distro") || !allowed(u, "name admin ssh_authorized_keys", error, "user") ||
-        !allowed(st, "location dir disk_gib " IO_ROOT_SETS, error, "storage") || !allowed(mem, "system_ram_gib vram_mib", error, "memory") ||
+        !allowed(st, "location dir disk_gib " IO_ROOT_SETS, error, "storage") ||
         !allowed(b, "extra_cmdline root_part root_opts", error, "boot") ||
         !allowed(dash, "title_id", error, "dashboard")) return -1;
     const char *profile = string_field(d, "profile");
@@ -374,8 +374,6 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
     json_object *sets;
     CHECK("storage." IO_ROOT_SETS, !json_object_object_get_ex(st,IO_ROOT_SETS,&sets) ||
         root_sets_valid(sets,json_object_get_int64(field(st,"disk_gib"))));
-    /* system_ram_gib: written by earlier launchers and not read; the frontend derives the guest's RAM from vram_mib. */
-    CHECK("memory", range(mem,"vram_mib",256,8192) && json_object_get_int64(field(mem,"vram_mib")) % 2 == 0);
     CHECK("boot.extra_cmdline", safe_text(string_field(b,"extra_cmdline"),674,true));
     CHECK("boot.root_part", range(b,"root_part",0,255));
     CHECK("boot.root_opts", safe_text(string_field(b,"root_opts"),255,true));
@@ -402,6 +400,9 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
         if (!json_object_array_length(field(usb,"rules"))) json_object_object_del(o,"usb");
     }
     json_object_object_del(o, "network");
+    /* Earlier launchers split memory into video memory and system RAM (memory.vram_mib, memory.system_ram_gib).  System RAM and GPU memory are
+     * one pool now and nothing is configured: saved installations keep loading and the section is dropped. */
+    json_object_object_del(o, "memory");
 #undef CHECK
     return 0;
 bad:

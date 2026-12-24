@@ -203,22 +203,22 @@ def check_archive(root, port):
     assert code==201 and o['id']!='sparse', (code,o)
     imported=root/'disks'/o['id']/'root.img'
     assert imported.stat().st_size == rf.stat().st_size and sparse_hash(rf)==sparse_hash(imported)
-    edit=dict(name='Grown',vram_mib=4608,extra_cmdline='test=1')
+    edit=dict(name='Grown',extra_cmdline='test=1')
     api = '/api/installs/'+o['id']
     yaml = root/'configs'/f"{o['id']}.yaml"
     before = json.loads(yaml.read_text())
-    assert 'network' not in before
-    yaml.write_text(json.dumps(dict(before,network=dict(ssh_forward=False))))
+    assert 'network' not in before and 'memory' not in before   # the saved config's memory split was dropped when it was loaded for export
+    # Installations saved by earlier launchers carry obsolete sections: they still load, and the next save drops them.
+    yaml.write_text(json.dumps(dict(before,network=dict(ssh_forward=False),memory=dict(system_ram_gib=5,vram_mib=4611))))
     boot = (root/'run/boot.json').read_bytes()
     assert request(LOCAL,port,'/api/installs')[0] == 200
     assert request(LOCAL,port,api+'/grow')[0] == 200
     status = json.loads(request(LOCAL,port,'/api/status')[2])
     assert not status['busy'] and status['phase'] == 'idle' and 'operation' not in status
     assert (root/'run/boot.json').read_bytes() == boot
-    rename = dict(edit,name='Renamed',vram_mib=4096,extra_cmdline='')
+    rename = dict(edit,name='Renamed',extra_cmdline='')
     assert request(LOCAL,port,api+'/edit','POST',rename,**HEAD)[0]==204
     assert json.loads(yaml.read_text()) == dict(before,name='Renamed')
-    assert request(LOCAL,port,api+'/edit','POST',dict(edit,vram_mib=4611),**HEAD)[0]==409
     assert request(LOCAL,port,api+'/edit','POST',dict(edit,disk_gib=7),**HEAD)[0]==409
     code, _, body = request(LOCAL,port,api+'/grow')
     capacity = json.loads(body)
@@ -231,7 +231,7 @@ def check_archive(root, port):
     assert imported.stat().st_size==9*GIB
     edited = json.loads(yaml.read_text())
     assert edited['name'] == 'Grown'
-    assert edited['storage']['disk_gib'] == 9 and edited['memory'] == dict(vram_mib=4608)
+    assert edited['storage']['disk_gib'] == 9 and 'memory' not in edited
     assert edited['boot']['extra_cmdline'] == 'test=1' and 'network' not in edited
     assert not (imported.parent/'swap.img').exists()
     shared = root/'swap.img'
@@ -239,6 +239,7 @@ def check_archive(root, port):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         legacy = Path(tmp)
         c['storage']['swap_gib'] = 2
+        c['memory'] = dict(system_ram_gib=5,vram_mib=4608)   # an archive exported by a launcher with the memory split
         (legacy/'config.yaml').write_text(json.dumps(c))
         (legacy/'state.json').write_text('{"state":"complete"}')
         (legacy/'root.img').hardlink_to(rf)
@@ -250,7 +251,7 @@ def check_archive(root, port):
     old_disk = root/'disks'/old['id']
     old_config = json.loads((root/'configs'/f"{old['id']}.yaml").read_text())
     assert sparse_hash(old_disk/'root.img') == sparse_hash(rf)
-    assert not (old_disk/'swap.img').exists() and 'swap_gib' not in old_config['storage']
+    assert not (old_disk/'swap.img').exists() and 'swap_gib' not in old_config['storage'] and 'memory' not in old_config
     assert shared.stat().st_ino == shared_inode and json.loads((root/'manager.yaml').read_text())['swap_gib'] == 1
     assert request(LOCAL,port,api+'/delete','POST',{},**HEAD)[0]==204 and not imported.exists()
     assert shared.stat().st_ino == shared_inode
@@ -260,7 +261,7 @@ def check_archive(root, port):
 
 def check_create(root, port, images, ident, profile, minimum, size=None, part=8, count=None):
     form = dict(id=ident,name='New',hostname=ident,username='inneros',password='SecretPassword',profile=profile,
-                location='internal',disk_gib=minimum,vram_mib=4096,packages=['htop','curl'])
+                location='internal',disk_gib=minimum,packages=['htop','curl'])
     code, _, body = request(LOCAL,port,'/api/installs','POST',dict(form,disk_gib=minimum-1),**HEAD)
     assert code == 409 and f'{profile} requires at least {minimum} GiB' in json.loads(body)['error']
     assert request(LOCAL,port,'/api/installs','POST',dict(form,disk_gib=size or minimum),**HEAD)[0] == 202
@@ -537,7 +538,7 @@ def check_small_parts(exe, session_helper, images):
                 assert len(big) == 1 and 3*GIB < big[0]['part'] < 4*GIB and (big[0]['part']*96 >= 320*GIB)
                 big_parts = check_set(root/'disks/big-320/root/set-0',320,MIB,count=96)
                 code,_,body = request(LOCAL,port,'/api/installs','POST',dict(id='too-big',name='New',hostname='tb',username='inneros',password='SecretPassword',profile='debian',
-                                      location='internal',disk_gib=800,vram_mib=4096,packages=[]),**HEAD)
+                                      location='internal',disk_gib=800,packages=[]),**HEAD)
                 assert code != 202 and 'part files' in (body.decode() if isinstance(body,bytes) else body), (code,body)   # 800 GiB needs 100 files even as 8 GiB parts
                 assert not (root/'disks/too-big').exists()
                 grow = post('/api/installs/big-320/grow',{'add_gib':20})                # 96 + 8 = the 104 root files allowed

@@ -122,9 +122,7 @@ input, select { color: var(--text); font: inherit; }
 }
 .field > input:disabled { opacity: .5; }
 .field .code-entry { max-width: 13rem; font: 700 1.2rem/1.5 monospace; letter-spacing: .2em; text-transform: uppercase; }
-.memory-split { border: 1px solid var(--edge); border-radius: .6rem; padding: .65rem .85rem; }
-.memory-split input { display: block; width: 100%; height: 2.55rem; margin: .25rem 0; accent-color: var(--accent); }
-.memory-split output, .disk-size output { color: var(--accent); }
+.disk-size output { color: var(--accent); }
 .disk-size { display: flex; align-items: center; margin-top: .33rem; }
 .disk-size output { margin-right: .85rem; }
 .grow-form { border-top: 1px solid var(--edge); background: #10192a; border-radius: 0 0 .85rem .85rem; }

@@ -244,7 +244,7 @@ def check_rules(m):
     assert 'usb' not in json.loads(yaml_of(root, 'other').read_text())
 
     # Other edits keep the rules; a restart reads them back.
-    edit = dict(name='renamed', vram_mib=4096, extra_cmdline='')
+    edit = dict(name='renamed', extra_cmdline='')
     assert m.post('installs/demo/edit', edit)[0] == 204
     m.stop(); m.start()
     assert m.get('installs/demo/usb') == dict(rules=stored)

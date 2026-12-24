@@ -92,15 +92,10 @@
                     </div>
                 </fieldset>
                 <fieldset>
-                    <legend>Storage and memory</legend>
+                    <legend>Storage</legend>
                     <div class="fields">
                         <label class="field full">Storage location <select name="location"><option value="internal">Internal storage (/data)</option></select></label>
                         <label class="field">Disk size (GiB) <input name="disk_gib" type="number" min="1" value="64" required></label>
-                        <div class="field full memory-split">
-                            <label for="create-memory">Video memory</label>
-                            <input id="create-memory" name="vram" type="range" min="256" max="8192" step="256" value="4096">
-                            <output for="create-memory"></output>
-                        </div>
                     </div>
                 </fieldset>
                 <div class="actions"><button class="primary" type="submit" disabled>Create and start installer</button><button type="button" data-back>Cancel</button></div>
@@ -127,11 +122,6 @@
                 <div class="fields">
                     <label class="field full">Display name <input name="name" maxlength="96" required></label>
                     <div class="field"><span>Disk size</span><div class="disk-size"><output id="disk-size"></output><button id="grow-open" type="button" aria-expanded="false" aria-controls="grow-form">Grow</button><button id="convert-disk" type="button" hidden>Convert to stripes</button></div></div>
-                    <div class="field full memory-split">
-                        <label for="edit-memory">Video memory</label>
-                        <input id="edit-memory" name="vram" type="range" min="256" max="8192" step="256" value="4096">
-                        <output for="edit-memory"></output>
-                    </div>
                     <label class="field full">Additional kernel command line <input name="extra_cmdline" maxlength="674"><small>Append these arguments when Linux boots.</small></label>
                     <label class="field full">Venus profiling (diagnostic) <input name="venus_profile"><small>Leave blank for off. 0 1 0 = PC samples only; 64 1 0 = also time every 64th batch; 0 0 0 1 = pool census.</small></label>
                 </div>

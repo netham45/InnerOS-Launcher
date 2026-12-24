@@ -126,34 +126,9 @@ const fields = (f, names) => Object.fromEntries(names.map(name => {
     return [name, e.type === 'checkbox' ? e.checked : ['number','range'].includes(e.type) ? e.valueAsNumber : e.value];
 }));
 const editNames = ['name','extra_cmdline','venus_profile'];
-/* The frontend donates what the console's pool has after video memory and its own reserve, in whole GiB (ps5wl_guest_ram_gib); the kernel's boot recipe (ps5wl_boot_core.c guest_ram_bytes)
- * keeps the page tables, task stacks and frame table out of it, and Linux gets the rest. */
-const consolePoolMiB = 11712, hostReserveMiB = 960;
-function guestRamGiB(vram) {
-    const donated = 1024 * Math.min(12, Math.max(2, Math.floor((consolePoolMiB - vram - hostReserveMiB) / 1024)));
-    const kept = Math.max(96, Math.ceil(donated / 64)) + 304 + Math.ceil(donated / 256);
-    return ((donated - kept) / 1024).toFixed(1);
-}
-function memoryValues(form) {
-    return {vram_mib:Number(form.elements.vram.dataset.vram)};
-}
-/* dataset keeps the exact stored value: the slider's steps must not change it unless the user moves it. */
-function displayMemory(form, vram) {
-    const slider = form.elements.vram;
-    slider.dataset.vram = vram;
-    const values = `${vram} MiB video memory · about ${guestRamGiB(vram)} GiB system RAM`;
-    slider.setAttribute('aria-valuetext', values);
-    slider.nextElementSibling.value = values;
-}
-for (const id of ['edit','create']) {
-    const form = $(id), slider = form.elements.vram;
-    slider.oninput = () => displayMemory(form, slider.valueAsNumber);
-}
-displayMemory($('create'), 4096);
 function editValues(item) {
     return {
         name:item.name,
-        vram_mib:item.memory.vram_mib,
         extra_cmdline:item.boot.extra_cmdline, venus_profile:item.venus_profile ?? ''
     };
 }
@@ -161,8 +136,6 @@ function edit(item, opener) {
     editing = item;
     const form = $('edit'), e = form.elements, values = editValues(item);
     for (const k of editNames) e[k].value = values[k];
-    e.vram.value = values.vram_mib;
-    displayMemory(form, values.vram_mib);
     $('disk-size').value = `${item.storage.disk_gib} GiB`;
     updateConvert();
     $('edit-name').textContent = item.name;
@@ -177,7 +150,7 @@ $('edit').onsubmit = async ev => {
     const label = submit.textContent;
     submit.disabled = true; submit.textContent = 'Saving…';
     try {
-        await api(archivePath(item,'edit'),{...fields(form,editNames), ...memoryValues(form)});
+        await api(archivePath(item,'edit'),fields(form,editNames));
         await refresh();
         if (editing === item && panel.id === 'edit-panel') showPanel('installations-panel');
         notice(null, 'Installation saved.');
@@ -261,11 +234,11 @@ $('create').elements.profile.onchange = profileChoice;
 $('create').onsubmit = async ev => {
     ev.preventDefault();
     if (createSubmit.disabled) return;
-    const f = ev.target, data = {...fields(f,['id','name','hostname','username','password','profile','location','disk_gib']), ...memoryValues(f)};
+    const f = ev.target, data = fields(f,['id','name','hostname','username','password','profile','location','disk_gib']);
     data.packages = f.elements.packages.disabled ? [] : [...new Set(f.elements.packages.value.trim().split(/\s+/).filter(Boolean))];
     try {
         await api('installs',data);
-        f.reset(); profileChoice(); displayMemory(f,4096);
+        f.reset(); profileChoice();
         await refresh();
         if (panel.id === 'create-panel') showPanel('installations-panel');
         notice(null, 'Installer started.');
@@ -319,7 +292,7 @@ function card(item, status, openDetails) {
     if (item.error) return row;
 
     const info = row.querySelector('.card-info'), actions = row.querySelector('.actions');
-    info.textContent = `${item.storage.disk_gib} GiB disk · ${item.memory.vram_mib} MiB video memory`;
+    info.textContent = `${item.storage.disk_gib} GiB disk`;
     info.hidden = actions.hidden = false;
     if (active) {
         const shutdown = button('Shut down', () => action('shutdown', 'Shutdown requested.'));
