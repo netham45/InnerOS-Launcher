@@ -47,6 +47,7 @@ button, .control, a.action {
     font-weight: 650; line-height: 1.33; text-align: center; text-decoration: none; cursor: pointer;
 }
 button svg, .control svg { margin-right: .42rem; }
+button.quiet { background: transparent; }
 button:hover, .control:hover, a.action:hover, details[open] > .control { background: #2e3c5a; border-color: #7789ae; }
 button.primary { background: var(--accent); color: var(--ink); border-color: transparent; font-weight: 750; }
 button.primary:hover, .toolbar button.primary:hover { background: #ccfff5; }
@@ -149,19 +150,24 @@ input, select { color: var(--text); font: inherit; }
 .code-row p { margin-top: .22rem; color: var(--muted); font-size: .86rem; }
 .code-row code { display: block; padding: .3rem .6rem; border: 1px solid var(--edge); border-radius: .45rem; color: var(--accent); font-size: 1.22rem; font-weight: 700; letter-spacing: .15em; }
 #logs { background: #0b1020; border: 1px solid var(--edge); border-radius: .55rem; margin: 1.1rem; padding: .8rem; height: 23rem; max-height: 55vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: .85rem/1.5 monospace; }
-#usb-panel h2 { margin-top: 1.4rem; }
-#usb-settings { margin-bottom: 1rem; }
-.usb-notice { margin-top: .9rem; margin-bottom: .9rem; padding: .65rem .9rem; border: 1px solid #6e5b43; border-radius: .55rem; background: #3f3429; color: #fad796; }
+#usb-run { margin-left: .5rem; vertical-align: .1rem; }
+.usb-section + .usb-section, .usb-notice + .usb-section { margin-top: 1.4rem; }
+.usb-notice { margin-bottom: 1.1rem; padding: .65rem .9rem; border: 1px solid #6e5b43; border-radius: .55rem; background: #3f3429; color: #fad796; }
 .usb-list { display: grid; gap: .6rem; margin: .7rem 0 0; padding: 0; list-style: none; }
 .usb-item { min-width: 0; padding: .75rem .9rem; border: 1px solid var(--edge); border-radius: .6rem; background: #10192a; overflow-wrap: anywhere; }
-.usb-item[data-state="excluded"] { opacity: .55; }
-.usb-item h3 { margin: 0; font-size: 1rem; line-height: 1.3; }
+.usb-item[data-on] { border-color: #3b615d; }
+.usb-item h3 { display: inline; margin: 0 .5rem 0 0; font-size: 1rem; line-height: 1.3; }
+.usb-head { display: flex; align-items: center; flex-wrap: wrap; margin: -.25rem; }
+.usb-head > * { margin: .25rem; }
+.usb-head > .actions { margin: 0; }
+.usb-about { flex: 1 1 17rem; min-width: 0; }
+.usb-about .state { display: inline-block; vertical-align: .1rem; }
 .usb-reason { margin-top: .3rem; color: var(--danger); font-size: .88rem; }
-.usb-item[data-state="excluded"] .usb-reason { color: var(--muted); }
-.usb-rule { display: flex; align-items: center; flex-wrap: wrap; margin: -.25rem; }
-.usb-rule > * { margin: .25rem; }
-.usb-rule > div { flex: 1 1 14rem; }
-.usb-rule .field input { max-width: 22rem; }
+.usb-choices { display: grid; gap: .5rem; margin-top: .7rem; padding-top: .7rem; border-top: 1px solid var(--edge); }
+.usb-choices button { display: block; text-align: left; }
+.usb-rule-name { width: 100%; max-width: 22rem; margin-bottom: .25rem; padding: .3rem .55rem; background: #0d1324; border: 1px solid var(--edge); border-radius: .47rem; font-size: .95rem; font-weight: 650; }
+.usb-section .empty-state { margin-top: .7rem; padding: 1.2rem 1rem; }
+.usb-section .more { margin-top: .6rem; }
 .run-panel { margin-top: 6vh; text-align: center; padding: 2rem 1.45rem; max-width: 39rem; }
 .run-panel h1 { margin-top: .4rem; }
 .run-panel .actions { justify-content: center; }

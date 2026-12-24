@@ -549,30 +549,43 @@ $('rotate').onclick = async () => {
 };
 /* One installation's USB devices page: what is plugged in, and its rules. */
 let usbId, usbState, usbStatus, usbRules = [], usbInstalls = [], usbTimer, usbRendered, usbBusy = false;
+let usbChoosing;    // the device whose ways of attaching are shown
 // Saves run one after another, each on the rules the server has by then.
 let usbSave = Promise.resolve();
-const usbChips = {visible:['Available'], matched:['Matched','running'], attached:['Attached','complete'],
-    excluded:['Not available'], blocked:['Blocked','failed'], error:['Error','failed']};
 const usbSlot = slot => `bus ${slot.replace('-', ', port ')}`;
-const usbName = d => [d.vendor, d.product].filter(Boolean).join(' ') || 'USB device';
+// Many devices repeat the maker in the product string.
+const usbName = ({vendor:v, product:p}) =>
+    (v && p?.toLowerCase().startsWith(v.toLowerCase()) ? p : [v, p].filter(Boolean).join(' ')) || 'USB device';
+const usbKinds = [[14,'Camera'], [8,'Storage drive'], [3,'Input device'], [1,'Audio device'], [224,'Wireless adapter'], [7,'Printer']];
+const usbKind = d => usbKinds.find(([c]) => d.interfaces?.some(i => i.class === c))?.[1];
 const usbMatches = ({match:m}, d) => m.slot !== undefined ? m.slot === d.slot :
     m.vid === d.vid && m.pid === d.pid && (m.serial === undefined || m.serial === d.serial);
-const usbCriterion = m => m.slot !== undefined ? `Slot: ${usbSlot(m.slot)}` :
-    m.serial !== undefined ? `This device: ${m.vid}:${m.pid}, serial ${m.serial}` : `Any ${m.vid}:${m.pid}`;
 const sameMatch = (a, b) => ['vid','pid','serial','slot'].every(k => a[k] === b[k]);
-// The helper's reasons are short fragments; these two need the whole story.
+// The helper's reasons are short fragments; say each in a full sentence.
 const usbReasons = {
-    'internal-radio':'This is the PS5’s own Bluetooth radio, which is never offered.',
-    'radio-not-identified':'Nothing can be attached: the PS5’s own Bluetooth radio was not found where it should be, so no device is safe to offer.'
+    hub:'A hub. What is plugged into it is listed on its own.',
+    'internal-radio':'The PS5’s own Bluetooth.',
+    'bt-driver':'The PS5 is using it for Bluetooth.',
+    'sony-hid':'A Sony input device the PS5 uses.',
+    'sony-accessory-driver':'A Sony accessory the PS5 uses.',
+    'no-perm-quirk':'The PS5 does not allow access to it.',
+    'ps5-uplink':'The PS5’s network connection goes through it.',
+    'radio-not-identified':'Not offered until the PS5’s own Bluetooth is identified.',
+    'storage-mounted':'The PS5 is using this drive.',
+    'claim-slots':'No room to attach another device. Detach one first.'
 };
-const usbReason = block => block && (usbReasons[block.id] || block.reason.charAt(0).toUpperCase() + block.reason.slice(1));
+const usbReason = block => block.id === 'claim-failed' ? `Attaching failed: ${block.reason}. Unplug it and plug it in again to retry.` :
+    usbReasons[block.id] || block.reason.charAt(0).toUpperCase() + block.reason.slice(1);
 function usbOpen(item, opener) {
     usbId = item.id;
-    usbRendered = undefined;
+    usbRendered = usbChoosing = undefined;
     $('usb-name').textContent = item.name;
     $('usb-applies').textContent = '';
-    for (const id of ['usb-devices', 'usb-rules']) $(id).replaceChildren();
-    for (const id of ['usb-notice', 'usb-settings', 'usb-empty', 'usb-no-rules']) $(id).hidden = true;
+    for (const id of ['usb-devices', 'usb-rules', 'usb-excluded-list']) $(id).replaceChildren();
+    for (const id of ['usb-run', 'usb-notice', 'usb-excluded', 'usb-no-rules']) $(id).hidden = true;
+    $('usb-excluded').open = false;
+    $('usb-plugged').hidden = $('usb-empty').hidden = false;
+    $('usb-empty').textContent = 'Looking for USB devices…';
     showPanel('usb-panel', opener);
     refreshUsb();
     usbTimer = setInterval(refreshUsb, 2000);
@@ -615,18 +628,37 @@ function changeRules(change, message) {
         notice(null, message);
     }).catch(requestError);
 }
-function addRule(name, match, allowMounted) {
-    // Device strings are the default name: at most 63 bytes, no control characters.
+// Device strings are the default name: at most 63 bytes, no control characters.
+function usbRuleName(name) {
     let clean = '';
     for (const c of name.replace(/[\x00-\x1f\x7f]/g, ' ').trim()) {
         if (new TextEncoder().encode(clean + c).length > 63) break;
         clean += c;
     }
+    return clean || 'USB device';
+}
+// Adds the rule, or turns on the one that already matches the same way.
+function usbAttach(d, name, match) {
+    const mounted = d.blocked?.id === 'storage-mounted';
+    if (mounted && !confirm('The PS5 is using this drive. Giving it to Linux is like unplugging it from the PS5, and data the PS5 has not written yet may be lost. Attach it anyway?')) return;
+    usbChoosing = undefined;
+    const running = usbState.install === usbId;
     changeRules(rules => {
-        const rule = {name:clean || 'USB device', enabled:true, match};
-        if (allowMounted) rule.allow_mounted = true;
-        rules.push(rule);
-    }, 'Rule added.');
+        let rule = rules.find(r => sameMatch(r.match, match));
+        if (!rule) rules.push(rule = {name:usbRuleName(name), match});
+        rule.enabled = true;
+        if (mounted) rule.allow_mounted = true;
+    }, running ? 'Rule saved.' : 'Saved. It attaches when this installation starts.');
+}
+function usbDetach(d) {
+    const rules = usbRules.filter(r => r.enabled && usbMatches(r, d));
+    const others = usbState.devices.filter(o => o.key !== d.key && !o.excluded && rules.some(r => usbMatches(r, o))).length;
+    const attached = usbState.install === usbId && d.state === 'attached';
+    if ((attached || others) && !confirm(`${attached ? `Give ${usbName(d)} back to the PS5` : `Stop attaching ${usbName(d)}`}? Its rules are turned off.` +
+        (others ? ` This also affects ${others} other plugged-in device${others === 1 ? '' : 's'}.` : ''))) return;
+    changeRules(list => {
+        for (const r of list) if (usbMatches(r, d)) r.enabled = false;
+    }, attached ? 'Device detached.' : 'Rules turned off.');
 }
 // Finds the rule again in the server's list, which another page may have changed.
 function changeRule(rule, change, message) {
@@ -648,81 +680,114 @@ function usbAction(key, label, fn, disabled) {
     b.dataset.key = key;
     return b;
 }
-function usbDevice(d) {
-    const row = usbText('li', '', 'usb-item');
-    row.dataset.state = d.state;
-    row.dataset.row = d.key;
-    const top = usbText('div', '', 'card-top'), title = usbText('div', '', 'card-title');
-    const speed = d.speed ? `${d.speed} speed` : '';
-    title.append(usbText('h3', usbName(d)), usbText('small', [`${d.vid}:${d.pid}`, d.serial && `serial ${d.serial}`,
-        usbSlot(d.slot), speed].filter(Boolean).join(' · ')));
-    const drivers = [...new Set((d.interfaces || []).map(i => i.driver).filter(Boolean))];
-    if (drivers.length) title.append(usbText('small', `PS5 drivers: ${drivers.join(', ')}`));
-    let [label, style] = usbChips[d.state] || [d.state];
-    // The helper's matches and claims are the running installation's.
-    const elsewhere = usbState.install && usbState.install !== usbId;
-    if (elsewhere && (d.state === 'attached' || d.state === 'matched')) {
-        label = `Used by ${usbInstalls.find(i => i.id === usbState.install)?.name || usbState.install}`;
-        style = 'running';
+// The ways a rule can pick this device up again.
+function usbChoices(d) {
+    const box = usbText('div', '', 'usb-choices');
+    box.append(usbText('p', 'What should this installation attach?'));
+    const mounted = d.blocked?.id === 'storage-mounted', full = usbRules.length >= 32;
+    const port = usbSlot(d.slot), {exact, model, slot} = d.offer;
+    for (const [kind, title, text, name, match] of [
+        ['exact', 'This device only', `Recognised by serial number ${d.serial}, in any port.`, usbName(d), exact],
+        ['model', `Any ${usbName(d)}`, 'Every device of this model, in any port.', usbName(d), model],
+        ['slot', 'Whatever is in this port', `Anything plugged into ${port}.`, port.charAt(0).toUpperCase() + port.slice(1), slot]]) {
+        if (!match) continue;
+        const rule = usbRules.find(r => sameMatch(r.match, match));
+        const added = rule?.enabled && !(mounted && !rule.allow_mounted);
+        const choice = usbAction(`${d.key} ${kind}`, title, () => usbAttach(d, name, match), added || !rule && full);
+        choice.append(usbText('small', added ? `${text} Already added.` : text));
+        box.append(choice);
     }
+    if (full) box.append(usbText('small', 'There are 32 rules, the most an installation can have. Delete one to add another.'));
+    return box;
+}
+function usbDevice(d) {
+    const row = usbText('li', '', 'usb-item'), head = usbText('div', '', 'usb-head'), about = usbText('div', '', 'usb-about');
+    row.dataset.row = d.key;
+    // The helper's matches and claims are those of the running installation.
+    const running = usbState.install === usbId;
+    const elsewhere = !running && usbState.install && (d.state === 'attached' || d.state === 'matched');
+    const attached = running && d.state === 'attached';
+    const matching = usbRules.filter(r => r.enabled && usbMatches(r, d));
+    // Between sessions the helper has no rules, so it still reports a confirmed drive as blocked.
+    const mounted = d.blocked?.id === 'storage-mounted', confirmed = mounted && matching.some(r => r.allow_mounted);
+    const [label, style] =
+        elsewhere ? [`Used by ${usbInstalls.find(i => i.id === usbState.install)?.name || usbState.install}`, 'running'] :
+        attached ? matching.length ? ['Attached', 'complete'] : ['Detaching…', 'running'] :
+        mounted && !confirmed ? ['In use by PS5', 'failed'] :
+        d.state === 'error' ? ['Failed', 'failed'] :
+        !matching.length ? ['Not attached'] :
+        !running ? ['Attaches on start', 'running'] :
+        d.blocked && !confirmed ? ['Waiting', 'failed'] : ['Attaching…', 'running'];
     const chip = usbText('span', label, 'state');
     if (style) chip.dataset.state = style;
-    top.append(title, chip);
-    row.append(top);
-    const matching = usbRules.filter(r => r.enabled && usbMatches(r, d));
-    const mounted = d.blocked?.id === 'storage-mounted', confirmed = mounted && matching.some(r => r.allow_mounted);
-    const reason = usbReason(d.excluded || d.blocked);
-    // Between sessions the helper has no rules, so it still reports a confirmed drive as blocked.
-    if (reason) row.append(usbText('p', confirmed ? `${reason}. A rule of this installation attaches it anyway.` : reason, 'usb-reason'));
-    if (d.excluded || d.state === 'excluded') return row;
+    about.append(usbText('h3', usbName(d)), chip,
+        usbText('small', [usbKind(d), usbSlot(d.slot), `ID ${d.vid}:${d.pid}`].filter(Boolean).join(' · ')));
+    if (matching.length) {
+        row.dataset.on = '';
+        about.append(usbText('small', `Rule: ${matching.map(r => r.name).join(', ')}`));
+    }
+    if (d.blocked) about.append(usbText('p', confirmed ? 'The PS5 is using this drive. Your rule takes it anyway.' : usbReason(d.blocked), 'usb-reason'));
 
-    const actions = usbText('div', '', 'actions');
-    const add = (kind, label, name, match) => {
-        if (!match) return;
-        const added = usbRules.some(r => sameMatch(r.match, match));
-        actions.append(usbAction(`${d.key} ${kind}`, added ? `${label} (added)` : label, () => addRule(name, match),
-            added || usbRules.length >= 32));
+    const actions = usbText('div', '', 'actions'), open = usbChoosing === d.key;
+    const chooser = text => {
+        const b = usbAction(`${d.key} attach`, text, () => {
+            usbChoosing = open ? undefined : d.key;
+            renderUsb();
+            if (!open) $('usb-devices').querySelector('.usb-choices button:not(:disabled)')?.focus();
+        });
+        b.setAttribute('aria-expanded', String(open));
+        return b;
     };
-    add('model', `Add model (${d.vid}:${d.pid})`, usbName(d), d.offer.model);
-    add('exact', 'Add this exact device', usbName(d), d.offer.exact);
-    add('slot', 'Add this slot', `Slot ${usbSlot(d.offer.slot.slot)}`, d.offer.slot);
-    if (mounted && !confirmed) {
-        actions.append(usbAction(`${d.key} mounted`, 'Attach anyway', () => {
-            if (!confirm('The PS5 has this drive mounted. Giving it to Linux is like unplugging it from the PS5, and data the PS5 has not written yet may be lost. Attach it anyway?')) return;
-            if (!matching.length) addRule(usbName(d), d.offer.exact || d.offer.model, true);
-            else changeRules(rules => {
-                for (const r of rules) if (r.enabled && usbMatches(r, d)) r.allow_mounted = true;
-            }, 'Mounted drive confirmed.');
-        }));
+    if (matching.length) {
+        if (mounted && !confirmed) {
+            const anyway = usbAction(`${d.key} mounted`, 'Attach anyway', () => usbAttach(d, matching[0].name, matching[0].match));
+            anyway.className = 'primary';
+            actions.append(anyway);
+        }
+        const another = chooser('Add rule');
+        another.className = 'quiet';
+        actions.append(another, usbAction(`${d.key} detach`, running ? 'Detach' : 'Don’t attach', () => usbDetach(d)));
+    } else {
+        const attach = chooser('Attach');
+        attach.className = 'primary';
+        actions.append(attach);
     }
-    if (d.state === 'attached' && usbState.install === usbId && matching.length) {
-        actions.append(usbAction(`${d.key} release`, 'Release', () => {
-            if (!confirm(`Give ${usbName(d)} back to the PS5? Its rules are turned off.`)) return;
-            changeRules(rules => {
-                for (const r of rules) if (usbMatches(r, d)) r.enabled = false;
-            }, 'Device released.');
-        }));
-    }
-    row.append(actions);
+    head.append(about, actions);
+    row.append(head);
+    if (open) row.append(usbChoices(d));
+    return row;
+}
+function usbKept(d) {
+    const row = usbText('li', '', 'usb-item');
+    row.append(usbText('h3', usbName(d)), usbText('small', usbReason(d.excluded)));
     return row;
 }
 function usbRule(rule, index) {
-    const row = usbText('li', '', 'usb-item'), body = usbText('div', '', 'usb-rule');
+    const row = usbText('li', '', 'usb-item'), head = usbText('div', '', 'usb-head'), about = usbText('div', '', 'usb-about');
     row.dataset.row = `rule ${index}`;
-    const about = usbText('div', ''), label = usbText('label', 'Name', 'field');
+    if (rule.enabled) row.dataset.on = '';
     const input = document.createElement('input');
     input.value = input.defaultValue = rule.name;
     input.maxLength = 63;
+    input.className = 'usb-rule-name';
     input.dataset.key = `${index} name`;
+    input.setAttribute('aria-label', 'Rule name');
     input.onchange = () => {
         const name = input.value.trim();
         if (!name) input.value = rule.name;
         else changeRule(rule, (rules, i) => rules[i].name = name, 'Rule renamed.');
     };
-    label.append(input);
-    const count = (usbState.devices || []).filter(d => usbMatches(rule, d)).length;
-    about.append(label, usbText('small', `${usbCriterion(rule.match)} · matches ${count} device${count === 1 ? '' : 's'} now` +
-        (rule.allow_mounted ? ' · mounted drives allowed' : '')));
+    const {slot, serial, vid, pid} = rule.match;
+    const matched = usbState.devices.filter(d => usbMatches(rule, d)), usable = matched.filter(d => !d.excluded);
+    const what = slot !== undefined ? `Anything plugged into ${usbSlot(slot)}` :
+        serial !== undefined ? `Only the device with serial number ${serial} (ID ${vid}:${pid}), in any port` :
+        `Any ${matched.length ? usbName(matched[0]) : 'device'} (ID ${vid}:${pid}), in any port`;
+    // With the helper off there is no list to match against.
+    const now = !rule.enabled ? 'Off' : usbState.mode === 'off' ? '' :
+        usable.length ? `Plugged in: ${usable.map(usbName).join(', ')}` :
+        matched.length ? 'Only matches a device that stays with the PS5' : 'Nothing plugged in matches';
+    about.append(input, usbText('small', what),
+        usbText('small', [now, rule.allow_mounted && 'takes a drive the PS5 is using'].filter(Boolean).join(' · ')));
     const toggle = document.createElement('input');
     toggle.type = 'checkbox';
     toggle.className = 'switch';
@@ -737,26 +802,38 @@ function usbRule(rule, index) {
         if (confirm(`Delete the rule "${rule.name}"?`)) changeRule(rule, (rules, i) => rules.splice(i, 1), 'Rule deleted.');
     });
     remove.className = 'danger';
-    body.append(about, toggle, remove);
-    row.append(body);
+    const actions = usbText('div', '', 'actions');
+    actions.append(toggle, remove);
+    head.append(about, actions);
+    row.append(head);
     return row;
+}
+function usbSetText(el, text) {
+    if (el.textContent !== text) el.textContent = text;
 }
 function renderUsb() {
     const s = usbState;
+    // Operations on a stopped installation also report it as the active one.
+    const running = usbStatus.busy && usbStatus.active === usbId && !usbStatus.operation;
+    const run = $('usb-run');
+    usbSetText(run, !running ? 'Not running' : usbStatus.phase === 'ready' ? 'Running' : 'Starting');
+    run.dataset.state = running ? 'running' : '';
+    run.hidden = false;
+    usbSetText($('usb-applies'), !running ? 'Changes are saved and apply the next time it starts.' :
+        s.enabled && s.included ? 'Changes apply at once.' : 'Changes are saved, but nothing attaches.');
     const message = !s.enabled ? 'USB devices are turned off in Settings. Rules can be edited, but nothing attaches.' :
         !s.included ? 'The USB helper (usbipd) is not included in this InnerOS bundle. Rules can be edited, but nothing attaches.' :
         s.error ? s.error :
-        s.mode === 'off' ? 'Starting the USB helper…' : '';
-    $('usb-notice').textContent = message;
+        s.devices.some(d => d.excluded?.id === 'radio-not-identified') ?
+            'Nothing can be attached: the PS5’s own Bluetooth radio was not found where it should be, so no device is safe to offer.' : '';
+    usbSetText($('usb-notice-text'), message);
     $('usb-notice').hidden = !message;
     $('usb-settings').hidden = s.enabled;
-    // Operations on a stopped installation also report it as the active one.
-    const running = usbStatus.busy && usbStatus.active === usbId && !usbStatus.operation;
-    const applies = !running ? 'This installation is not running. Changes are saved and apply the next time it starts.' :
-        `This installation is ${usbStatus.phase === 'ready' ? 'running' : 'starting'}. ` +
-        (s.enabled && s.included ? 'Changes apply at once.' : 'Changes are saved, but nothing attaches.');
-    if ($('usb-applies').textContent !== applies) $('usb-applies').textContent = applies;
-    const view = JSON.stringify([s.devices, s.enabled, s.mode, s.install, usbRules]);
+    $('usb-plugged').hidden = !s.enabled || !s.included || Boolean(s.error);
+
+    if (!s.devices.some(d => d.key === usbChoosing)) usbChoosing = undefined;
+    const view = JSON.stringify([s.devices, s.mode, s.install, usbRules, usbChoosing,
+        usbInstalls.find(i => i.id === s.install)?.name]);
     if (view === usbRendered) return;
     const focused = document.activeElement;
     // Not while a rule name is being typed.
@@ -764,9 +841,15 @@ function renderUsb() {
     usbRendered = view;
     const key = $('usb-panel').contains(focused) && focused.dataset.key;
     const rowKey = key && focused.closest('[data-row]').dataset.row;
-    $('usb-devices').replaceChildren(...s.devices.map(usbDevice));
-    $('usb-empty').textContent = s.enabled && s.included && s.mode !== 'off' ? 'No USB devices are plugged in.' : '';
-    $('usb-empty').hidden = s.devices.length > 0 || !$('usb-empty').textContent;
+    const offered = s.devices.filter(d => !d.excluded), kept = s.devices.filter(d => d.excluded);
+    $('usb-devices').replaceChildren(...offered.map(usbDevice));
+    usbSetText($('usb-empty'), s.mode === 'off' ? 'Looking for USB devices…' :
+        'No devices to attach. Plug one into the PS5 and it appears here.');
+    $('usb-empty').hidden = offered.length > 0;
+    usbSetText($('usb-excluded').querySelector('summary'),
+        kept.length === 1 ? '1 device stays with the PS5' : `${kept.length} devices stay with the PS5`);
+    $('usb-excluded-list').replaceChildren(...kept.map(usbKept));
+    $('usb-excluded').hidden = !kept.length;
     $('usb-rules').replaceChildren(...usbRules.map(usbRule));
     $('usb-no-rules').hidden = usbRules.length > 0;
     // Keep the controller's focus on the control it was on, or at least in its row.

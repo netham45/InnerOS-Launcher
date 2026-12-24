@@ -83,8 +83,9 @@ Off by default. **Settings → USB devices for Linux** (`usb.enabled` in `manage
 turns USB support on. Each installation then has its own **USB devices** page, opened from its
 entry, also while it runs: changes apply at once to a running installation and at the next
 start otherwise. The page lists what is
-plugged in and adds rules by model (vendor:product), by exact device (with its serial
-number) or by port; a device matched by an enabled rule is attached while that
+plugged in; **Attach** on a device adds a rule for that one device (by serial number, when
+it has one), for every device of its model, or for whatever is in its port, and **Detach**
+turns its rules off. A device matched by an enabled rule is attached while that
 installation runs and given back when the rule is disabled or deleted, the device is
 unplugged, or the session ends. The PS5's own controllers, Bluetooth, hubs and network
 uplink are never offered, and a drive the PS5 has mounted is attached only after you

@@ -191,19 +191,30 @@
             <header class="panel-header">
                 <button class="back" type="button" data-back><svg aria-hidden="true"><use href="#back" xlink:href="#back"/></svg> Installations</button>
                 <h1>USB devices</h1>
-                <p id="usb-name" class="lead"></p>
+                <p class="lead"><span id="usb-name"></span> <span id="usb-run" class="state" role="status"></span></p>
+                <p id="usb-applies" class="lead" role="status"></p>
             </header>
             <div class="form-body">
-                <p id="usb-applies" class="lead" role="status"></p>
-                <p class="lead">This installation gets full control of an attached device, and the PS5 cannot use it until it is given back.</p>
-                <p id="usb-notice" class="usb-notice" role="status" hidden></p>
-                <div class="actions" id="usb-settings" hidden><button type="button" data-panel="settings-panel">Open Settings</button></div>
-                <h2>Current devices</h2>
-                <ul id="usb-devices" class="usb-list"></ul>
-                <p id="usb-empty" class="lead" hidden></p>
-                <h2>Rules</h2>
-                <ul id="usb-rules" class="usb-list"></ul>
-                <p id="usb-no-rules" class="lead" hidden>No rules yet. Add one from a device above.</p>
+                <div id="usb-notice" class="usb-notice" hidden>
+                    <p id="usb-notice-text" role="status"></p>
+                    <div class="actions" id="usb-settings"><button type="button" data-panel="settings-panel">Open Settings</button></div>
+                </div>
+                <section id="usb-plugged" class="usb-section" aria-labelledby="usb-plugged-title">
+                    <h2 id="usb-plugged-title">Plugged into the PS5</h2>
+                    <p class="lead">While a device is attached, only Linux can use it.</p>
+                    <ul id="usb-devices" class="usb-list"></ul>
+                    <p id="usb-empty" class="lead empty-state" hidden></p>
+                    <details id="usb-excluded" class="more" hidden>
+                        <summary class="control"></summary>
+                        <ul id="usb-excluded-list" class="usb-list"></ul>
+                    </details>
+                </section>
+                <section class="usb-section" aria-labelledby="usb-rules-title">
+                    <h2 id="usb-rules-title">Attach rules</h2>
+                    <p class="lead">What this installation takes from the PS5 while it runs.</p>
+                    <ul id="usb-rules" class="usb-list"></ul>
+                    <p id="usb-no-rules" class="lead empty-state" hidden>No rules yet. Use Attach on a plugged-in device to make one.</p>
+                </section>
             </div>
         </section>
         <section id="logs-panel" class="panel wide-panel" hidden>
