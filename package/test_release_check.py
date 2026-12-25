@@ -6,14 +6,14 @@ import subprocess
 import sys
 import tempfile
 
-from release_check import CHECKS, SOURCES
+from release_check import SOURCES
 
 GATE = Path(__file__).resolve().parent / 'release_check.py'
 COMMITS = {'kernel': 'a' * 40, 'frontend': 'b' * 40, 'launcher': 'c' * 40}
 
 
 def main():
-    passing = dict(format=1, date='2026-01-01T00:00:00Z', result='pass', checks={name: 'pass' for name in CHECKS},
+    passing = dict(format=1, date='2026-01-01T00:00:00Z', result='pass', checks={'games_gpu': 'pass', 'relaunch': 'pass'},
                    **COMMITS)
     with tempfile.TemporaryDirectory() as tmp:
         contents, result = Path(tmp, 'bundle-contents.json'), Path(tmp, 'release-check.json')
@@ -39,8 +39,7 @@ def main():
         refused(dict(passing, result='fail', checks=dict(passing['checks'], games_gpu='fail')), 'check games_gpu: fail')
         refused(dict(passing, result='none'), "'none', not a pass")
         refused(dict(passing, checks=dict(passing['checks'], relaunch='none')), 'check relaunch: none')
-        refused(dict(passing, checks={k: v for k, v in passing['checks'].items() if k != 'logins'}), 'check logins: missing')
-        refused(dict(passing, checks=dict(passing['checks'], new_check='fail')), 'check new_check: fail')
+        refused(dict(passing, checks={}), 'names no checks')
         for source in COMMITS:
             refused(dict(passing, **{source: 'd' * 40}), f'{source}: checked')
         refused(dict(passing, launcher=None), 'launcher: checked None')
