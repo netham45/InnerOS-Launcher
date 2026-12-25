@@ -60,6 +60,17 @@ bash package/build.sh --tag v0.1.0
 
 Output is written under `build/package/`, including `inneros-launcher.elf` and `bundle-contents.json`. On a version tag, [GitHub Actions](.github/workflows/release.yml) runs the same packaging process and publishes the release.
 
+The release is published only if the tag's message is a passing release-check result for exactly the kernel, frontend and launcher commits that were packaged ([`package/release_check.py`](package/release_check.py)). Commit the pins, run the check for that commit, then tag it with the result:
+
+```sh
+# in the InnerOS-Kernel checkout
+testbed/desktop/check.py --core REV --frontend REV --launcher REV --result release-check.json
+# in this repository
+git tag -a v0.1.0 -F release-check.json
+```
+
+For a trial build that publishes nothing, run the [Package workflow](.github/workflows/package.yml) by hand or `package/build.sh` locally.
+
 GitHub CI shares the verified Ubuntu/LLVM build image and the installed PS5
 cross-libraries in `ghcr.io/netham45/inneros-launcher-ci-cache`. Every run still
 builds the manager and bundles the selected inputs. Downloaded components,

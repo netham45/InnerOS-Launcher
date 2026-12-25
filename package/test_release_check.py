@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The publish step's own command, run as release.yml runs it."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from release_check import CHECKS, SOURCES
+
+GATE = Path(__file__).resolve().parent / 'release_check.py'
+COMMITS = {'kernel': 'a' * 40, 'frontend': 'b' * 40, 'launcher': 'c' * 40}
+
+
+def main():
+    passing = dict(format=1, date='2026-01-01T00:00:00Z', result='pass', checks={name: 'pass' for name in CHECKS},
+                   **COMMITS)
+    with tempfile.TemporaryDirectory() as tmp:
+        contents, result = Path(tmp, 'bundle-contents.json'), Path(tmp, 'release-check.json')
+        contents.write_text(json.dumps({'resources': [
+            {'path': path, 'commit': COMMITS[source]} for path, source in SOURCES.items()
+        ] + [{'path': 'component-features.json'}]}))
+
+        def gate(text):
+            result.unlink(missing_ok=True)
+            if text is not None:
+                result.write_text(text)
+            return subprocess.run([sys.executable, '-B', GATE, result, contents], capture_output=True, text=True, timeout=10)
+
+        def refused(value, reason):
+            run = gate(value if value is None or isinstance(value, str) else json.dumps(value))
+            assert run.returncode == 1 and reason in run.stderr, (reason, run)
+
+        run = gate(json.dumps(passing))
+        assert run.returncode == 0, run
+        refused(None, 'no release-check result')
+        refused('', 'no release-check result')
+        refused('Pin releases for v0.1.0\n', 'no release-check result')  # a lightweight tag's commit message
+        refused(dict(passing, result='fail', checks=dict(passing['checks'], games_gpu='fail')), 'check games_gpu: fail')
+        refused(dict(passing, result='none'), "'none', not a pass")
+        refused(dict(passing, checks=dict(passing['checks'], relaunch='none')), 'check relaunch: none')
+        refused(dict(passing, checks={k: v for k, v in passing['checks'].items() if k != 'logins'}), 'check logins: missing')
+        refused(dict(passing, checks=dict(passing['checks'], new_check='fail')), 'check new_check: fail')
+        for source in COMMITS:
+            refused(dict(passing, **{source: 'd' * 40}), f'{source}: checked')
+        refused(dict(passing, launcher=None), 'launcher: checked None')
+    print('release check gate: passed')
+
+
+if __name__ == '__main__':
+    main()
