@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 import zlib
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # also when imported as package.build
 import no_reboot
 
 ROOT = Path(__file__).resolve().parent.parent
