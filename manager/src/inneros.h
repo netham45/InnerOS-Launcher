@@ -196,6 +196,7 @@ typedef struct Http {
     char method[8], target[2048];
     const char *host, *origin, *cookie, *csrf, *ws_key, *ws_version, *ws_upgrade, *connection;
     uint64_t remaining;
+    bool drain_all;                  /* an upload: take the whole body before closing, so a refusal reaches the browser */
     char set_cookie[224];            /* Set-Cookie lines for whatever response this request gets */
 } Http;
 ssize_t http_read(Http *r, void *buf, size_t n);

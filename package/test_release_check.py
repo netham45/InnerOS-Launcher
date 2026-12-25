@@ -9,7 +9,7 @@ import tempfile
 from release_check import SOURCES
 
 GATE = Path(__file__).resolve().parent / 'release_check.py'
-COMMITS = {'kernel': 'a' * 40, 'frontend': 'b' * 40, 'launcher': 'c' * 40}
+COMMITS = {'kernel': 'a' * 40, 'frontend': 'b' * 40, 'launcher': 'c' * 40, 'usbipd': 'd' * 40}
 
 
 def main():
@@ -41,8 +41,13 @@ def main():
         refused(dict(passing, checks=dict(passing['checks'], relaunch='none')), 'check relaunch: none')
         refused(dict(passing, checks={}), 'names no checks')
         for source in COMMITS:
-            refused(dict(passing, **{source: 'd' * 40}), f'{source}: checked')
+            refused(dict(passing, **{source: 'e' * 40}), f'{source}: checked')
         refused(dict(passing, launcher=None), 'launcher: checked None')
+        # usbipd is optional in a bundle: without it there is no commit to match.
+        contents.write_text(json.dumps({'resources': [
+            {'path': path, 'commit': COMMITS[source]} for path, source in SOURCES.items() if source != 'usbipd']}))
+        run = gate(json.dumps(dict(passing, usbipd=None)))
+        assert run.returncode == 0, run
     print('release check gate: passed')
 
 

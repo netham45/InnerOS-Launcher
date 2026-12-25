@@ -191,6 +191,12 @@ def check_archive(root, port):
     # ZFS has data extents of a whole record: the zeros around each 4 KiB are in the archive, compressed
     allocated, spare = (rf.stat().st_blocks*512, 2048) if reports_allocation(root) else (4*4096, 8192)
     assert status==200 and h['Content-Type']=='application/gzip' and abs(len(payload)-allocated)<spare, (status,len(payload))
+    # what the page asks before a download, so that a refusal is shown and not saved as the archive
+    assert request(LOCAL,port,'/api/installs/sparse/export','POST',{},**HEAD)[0]==204
+    rf.rename(folder/'moved')
+    code, _, body = request(LOCAL,port,'/api/installs/sparse/export','POST',{},**HEAD)
+    assert code==409 and b'Could not read the disk image' in body, (code,body)
+    (folder/'moved').rename(rf)
     p = subprocess.run(['tar','-tzf','-'],input=payload,capture_output=True,check=True)
     assert p.stdout.splitlines() == [b'config.yaml',b'state.json',b'root.img']
     def upload(data):
@@ -200,7 +206,12 @@ def check_archive(root, port):
             r=with_request.getresponse(); return r.status,json.loads(r.read())
         finally: with_request.close()
     assert upload(payload[:-2])[0] == 400
+    # refused at its first block: the sender of a large body still gets the reason, not a reset
+    assert upload(bytes(8<<20))[0] == 400
     assert upload(payload+b'x')[0] == 400
+    with tempfile.TemporaryDirectory(dir=root) as tmp:           # an archive without a section every installation has
+        (Path(tmp)/'config.yaml').write_text(json.dumps({k:v for k,v in c.items() if k != 'boot'}))
+        assert upload(subprocess.check_output(['tar','-czf','-','-C',tmp,'config.yaml']))[0] == 400
     assert not list((root/'disks').glob('.import*'))
     code, o = upload(payload)
     assert code==201 and o['id']!='sparse', (code,o)

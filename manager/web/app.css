@@ -40,7 +40,7 @@ svg { display: block; width: 1.13rem; height: 1.13rem; flex: none; fill: none; s
 .toolbar button { background: transparent; }
 .toolbar button.primary { background: var(--accent); }
 
-button, .control, a.action {
+button, .control {
     display: inline-flex; align-items: center; justify-content: center; min-height: 2.65rem;
     padding: .49rem .78rem; border: 1px solid var(--edge); border-radius: .52rem;
     background: var(--control); color: var(--text); font: inherit; font-size: .88rem;
@@ -48,7 +48,7 @@ button, .control, a.action {
 }
 button svg, .control svg { margin-right: .42rem; }
 button.quiet { background: transparent; }
-button:hover, .control:hover, a.action:hover, details[open] > .control { background: #2e3c5a; border-color: #7789ae; }
+button:hover, .control:hover, details[open] > .control { background: #2e3c5a; border-color: #7789ae; }
 button.primary { background: var(--accent); color: var(--ink); border-color: transparent; font-weight: 750; }
 button.primary:hover, .toolbar button.primary:hover { background: #ccfff5; }
 button.danger { color: var(--danger); }

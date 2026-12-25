@@ -6,6 +6,7 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -128,7 +129,7 @@ static int tar_sparse(gzFile f, const char *name, Sparse *s, unsigned char *buf)
     return padding(f,wire);
 }
 
-int export_install(Manager *m, Http *r, const char *id, char error[IO_ERROR])
+int export_install(Manager *m, Http *r, const char *id, bool check, char error[IO_ERROR])
 {
     char path[PATH_MAX], extra[144];
     path_make(path,m->root,"configs/%s.yaml",id);
@@ -145,9 +146,10 @@ int export_install(Manager *m, Http *r, const char *id, char error[IO_ERROR])
     disk.size = json_object_get_int64(field(st,"disk_gib"))*IO_GIB;
     buf = malloc(BLOCK);
     if (!buf || !(disk.disk = root_open(dir,field(st,IO_ROOT_SETS),disk.size,false)) ||
-        root_scan(disk.disk,buf,BLOCK,extent,&disk)) {
-        snprintf(error,IO_ERROR,"Could not map root image: %s",strerror(errno)); goto done;
+        (!check && root_scan(disk.disk,buf,BLOCK,extent,&disk))) {
+        snprintf(error,IO_ERROR,"Could not read the disk image: %s",strerror(errno)); goto done;
     }
+    if (check) { rc = 0; goto done; }
     json_object_object_del(st,IO_ROOT_SETS);
     clean = json_object_new_object();
     json_object_object_add(clean,"state",json_object_new_string("complete"));
@@ -167,7 +169,12 @@ int export_install(Manager *m, Http *r, const char *id, char error[IO_ERROR])
             !tar_sparse(g,IO_ROOT_IMAGE,&disk,buf) && !gz(g,eof,sizeof(eof))) rc = 0;
     }
     if (gzclose(g) != Z_OK) rc = -1;
-    if (rc) log_line(m->ring,"manager","warn","Export stream interrupted");
+    if (rc) {
+        log_line(m->ring,"manager","warn","Export stream interrupted");
+        /* The response has no length: only a reset tells the browser that the file is not whole. */
+        struct linger reset = {.l_onoff = 1};
+        setsockopt(r->fd,SOL_SOCKET,SO_LINGER,&reset,sizeof(reset));
+    }
 done:
     root_close(disk.disk);
     free(disk.ext); free(buf);
@@ -288,8 +295,9 @@ int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR])
             const char *old = string_field(cfg,"id");
             if (!valid_id(old) || get_id(m,old,id)) goto end;
             path_make(path,m->root,"disks/%s",id);
-            json_object *st = field(cfg,"storage"), *dash = field(cfg,"dashboard");
-            if (!json_object_is_type(st,json_type_object) || !json_object_is_type(dash,json_type_object)) goto end;
+            json_object *st = field(cfg,"storage"), *dash = field(cfg,"dashboard"), *boot = field(cfg,"boot");
+            if (!json_object_is_type(st,json_type_object) || !json_object_is_type(dash,json_type_object) ||
+                !json_object_is_type(boot,json_type_object)) goto end;
             json_object *legacy;
             if (json_object_object_get_ex(st,"swap_gib",&legacy)) {
                 int64_t gib = json_object_get_int64(legacy);
@@ -302,7 +310,7 @@ int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR])
             json_object_object_add(dash,"title_id",NULL);
             json_object_object_del(st,IO_ROOT_SETS);
             /* The PS5 owner turns this on; an archive cannot. */
-            json_object_object_del(field(cfg,"boot"),"share_localhost");
+            json_object_object_del(boot,"share_localhost");
             if (install_validate(cfg,m->root,id,error)) { why = NULL; goto end; }
             disk_size = json_object_get_int64(field(st,"disk_gib"))*IO_GIB;
             if (m->stripe_ok) {
