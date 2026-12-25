@@ -19,6 +19,8 @@ import urllib.parse
 import urllib.request
 import zlib
 
+import no_reboot
+
 ROOT = Path(__file__).resolve().parent.parent
 FILE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}', re.ASCII)
 REPO = re.compile(r'[A-Za-z0-9][-A-Za-z0-9]*/[A-Za-z0-9][-A-Za-z0-9_.]*', re.ASCII)
@@ -281,6 +283,7 @@ def main(argv=None):
         commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
         resources.extend(local_resources(destination, args.tag, commit))
         resources.append(version_resource(destination, resources))
+    no_reboot.check(file for file, _ in resources)
     resources = [(file, dict(meta, sha256=file_sha256(file))) for file, meta in resources]
     receipt = dict(resources=[meta for _, meta in resources])
     manifest = destination / 'bundle-contents.json'

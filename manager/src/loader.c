@@ -107,9 +107,9 @@ static void pc_forward(Ring *ring, int *pc, const char *line, bool terminal, uns
  * "reinit-fini-wait a=<call> b=<calls>" before each wait, "reinit-finalized" once it stopped.  The launch page shows the wait as the status message. */
 static void fini_wait_status(Manager *m, const char *line)
 {
-    static const char wait[] = "PHASE3_ACK reinit-fini-wait a=", done[] = "PHASE3_ACK reinit-finalized ";
+    static const char wait[] = "PHASE3_ACK reinit-fini-wait a=", done[] = "PHASE3_ACK reinit-finalized ", aside[] = "PHASE3_ACK old-core-aside ";
     bool waiting = !strncmp(line,wait,sizeof(wait)-1);
-    if (!m || (!waiting && strncmp(line,done,sizeof(done)-1))) return;
+    if (!m || (!waiting && strncmp(line,done,sizeof(done)-1) && strncmp(line,aside,sizeof(aside)-1))) return;
     pthread_mutex_lock(&m->lock);
     if (waiting) {
         unsigned long long call = strtoull(line+sizeof(wait)-1,NULL,16), calls = strtoull(line+sizeof(wait)-1+16+3,NULL,16);

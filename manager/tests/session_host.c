@@ -268,14 +268,14 @@ int main(int argc, char **argv)
         test_ps5_user_selection();
         test_busy_session_reserve();
         test_pf_targets_validation();
-        const struct {bool incomplete; pid_t recorded; Processes p; int expected;} table[] = {
-            {false,0,{0},1}, {false,4,{.loader=4,.loaders=1},0},
-            {true,0,{0},1}, {false,4,{0},1}, {false,0,{.loader=4,.loaders=1},0},
-            {false,4,{.loader=5,.loaders=1},0}, {true,4,{.loader=4,.loaders=1},0}, {false,4,{.loader=4,.loaders=2},0},
-            {false,4,{.loader=4,.loaders=1,.compositor=7,.compositors=1},0}
-        };
-        for (size_t i=0;i<sizeof(table)/sizeof(*table);++i)
-            assert(step_decision(table[i].incomplete,table[i].recorded,table[i].p)==table[i].expected);
+        for (int status = 1; status < 90; ++status) {
+            char text[IO_ERROR], code[8];
+            loader_status_text(status,text);
+            snprintf(code,sizeof(code),"(%d)",status);
+            assert(strlen(text) < 300 && !strcmp(text+strlen(text)-strlen(code),code));
+            assert(strstr(text,"Try again.") || strstr(text,"Reinstall InnerOS.") || strstr(text,"Run the jailbreak again"));
+            assert(!strstr(text,"core") && !strstr(text,"loader") && !strstr(text,"state"));
+        }
         const struct { const char *input, *expected; } profiles[] = {
             {"",""}, {"0 0 0",""}, {"0 0 0 0",""}, {" 0\t01  0 ","0 1 0"},
             {"2 0 1","2 0 1"}, {"2 0 1 0","2 0 1"},

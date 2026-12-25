@@ -180,14 +180,6 @@ swap_error:
     return -1;
 }
 
-/* Reuse a resident loader (it decides HOLD, SOFT or a full re-arm itself),
- * otherwise start a fresh one. */
-int step_decision(bool incomplete, pid_t recorded, Processes p)
-{
-    (void)incomplete; (void)recorded;
-    return p.loaders ? 0 : 1;
-}
-
 typedef struct { char id[32]; pid_t pid; unsigned step; bool incomplete; } Boot;
 static int boot_read(const char *path, Boot *b)
 {
@@ -310,10 +302,9 @@ void pc_collector_serve(Manager *m)
     if (!pthread_create(&thread,NULL,pc_collector_thread,m)) pthread_detach(thread);
 }
 
-/* Loader ack statuses for the firmware table (see the kernel loader README):
- * 71 = no verified cache entry for the live kernel (run discover.elf once),
- * 72-74 = the table exists but the loader could not use it (no discovery). */
-enum { LOADER_FW_TABLE_MISSING = 71, LOADER_FW_BOOT_ID = 72, LOADER_FW_RETAIN = 73, LOADER_FW_RETAINED_LOST = 74 };
+/* Loader statuses the manager acts on (see the kernel loader README): 71 = no verified firmware table for the live kernel (run discover.elf once),
+ * 75 = the jailbreak has not opened the kernel yet (only the user can). Any other failure is tried again with a new loader. */
+enum { LOADER_FW_TABLE_MISSING = 71, LOADER_KERNEL_PROTECTED = 75 };
 
 enum { LOADER_ID_SIZE = 160 };
 
@@ -441,35 +432,41 @@ static int discover_firmware(Manager *m, char error[IO_ERROR])
     return 0;
 }
 
-/* What failed and what to do, for every status the PS5 loader reports (ps5/loader-patches in the kernel tree). 60-68 come from loading the core again
- * over the one the previous session left in the kernel; the loader already retries the previous core's stop (61) for up to about half a minute. */
-static const char *loader_status_error(int status)
+/* What the user reads when a launch failed twice: what happened and what to do, with the loader's status for a bug report (ps5/loader-patches in the kernel tree). */
+void loader_status_text(int status, char out[IO_ERROR])
 {
+    const char *text;
     switch (status) {
-    case 16: return "The loader could not set up its access to the PS5 kernel (status 16). Restart the PS5 and try again.";
-    case 20: return "The loader stopped because nothing connected to it in time (status 20). Restart the PS5 and try again.";
-    case 41: return "The loader could not install the InnerOS core: the kernel's entry points did not match this firmware (status 41). Restart the PS5 and try again.";
-    case 42: return "The loader could not install the InnerOS core: the core does not fit the reserved kernel memory (status 42). Reinstall or update InnerOS.";
-    case 43: return "The loader could not install the InnerOS core: the copy in kernel memory did not read back correctly (status 43). Restart the PS5 and try again.";
-    case 46: return "The InnerOS core was installed but did not start (status 46). Restart the PS5 and try again.";
-    case 52: return "The InnerOS core was loaded again but did not start (status 52). Restart the PS5 and try again.";
-    case 53: return "The InnerOS core was loaded again but was left in an unexpected state (status 53). Restart the PS5 and try again.";
-    case 60: return "The core left by the previous session is in a state the loader will not touch (status 60). Restart the PS5 and try again.";
-    case 61: return "The previous Linux session did not finish stopping, even after waiting for it (status 61). Restart the PS5, then launch again.";
-    case 62: return "The previous Linux session could not be stopped safely, so its core was locked in place (status 62). Restart the PS5 before launching again.";
-    case 63: return "The previous Linux session's core did not go idle after it was stopped, so it was locked in place (status 63). Restart the PS5 before launching again.";
-    case 64: return "Loading the InnerOS core again failed while unlocking its kernel memory (status 64). Launch again; if it fails again, restart the PS5.";
-    case 65: return "Loading the InnerOS core again failed while copying it into kernel memory (status 65). Launch again; if it fails again, restart the PS5.";
-    case 66: return "Loading the InnerOS core again failed while protecting its kernel memory (status 66). Launch again; if it fails again, restart the PS5.";
-    case 67: return "Loading the InnerOS core again failed while connecting it to the kernel (status 67). Launch again; if it fails again, restart the PS5.";
-    case 68: return "Loading the InnerOS core again failed while recording its new state (status 68). Launch again; if it fails again, restart the PS5.";
-    case 69: return "The loader rejected the launch request the manager wrote for it (status 69). Reinstall or update InnerOS, then restart the PS5.";
-    case LOADER_FW_BOOT_ID: return "The loader could not read the PS5 boot identity (status 72). Reboot the PS5 and try again.";
-    case LOADER_FW_RETAIN: return "The loader could not keep its firmware table after setup (status 73). Reboot the PS5 and try again.";
-    case LOADER_FW_RETAINED_LOST: return "The running loader lost its firmware table (status 74). Reboot the PS5 and try again.";
-    case 75: return "The PS5 kernel is still protected on this boot (status 75): the jailbreak's kernel unlock and rest-mode step did not run. Run the full jailbreak again, then launch.";
-    case 76: return "The loader could not check whether the PS5 kernel is unlocked (status 76). Restart the PS5, run the jailbreak again, then launch.";
-    default: return NULL;
+    case 14: case 15: case 40: case 42: case 69:
+        text = "InnerOS's files are damaged or incomplete. Reinstall InnerOS."; break;
+    case 16: case 17: case 18: case 73:
+        text = "InnerOS couldn't get the PS5 memory it needs to start Linux. Try again."; break;
+    case 20:
+        text = "Starting Linux took too long. Try again."; break;
+    case 41: case 43: case 44: case 45: case 48: case 49:
+        text = "InnerOS couldn't load Linux into the PS5's memory. Try again."; break;
+    case 46: case 47: case 52: case 53:
+        text = "Linux was loaded but didn't start. Try again."; break;
+    case 60: case 61: case 62: case 63: case 64: case 65: case 66: case 67: case 68: case 74:
+        text = "The last Linux session didn't shut down cleanly, and InnerOS couldn't start a new one next to it. Try again."; break;
+    case LOADER_FW_TABLE_MISSING:
+        text = "InnerOS couldn't work out how to run on this PS5's firmware. Try again. If that doesn't help, install the latest InnerOS."; break;
+    case LOADER_KERNEL_PROTECTED:
+        text = "The jailbreak isn't finished: the PS5's kernel is still locked. Run the jailbreak again, including its rest mode step, then start Linux."; break;
+    default:
+        text = "Linux couldn't be started. Try again."; break;
+    }
+    snprintf(out,IO_ERROR,"%s (%d)",text,status);
+}
+
+/* Ends every running loader: one from before an update, or one whose step failed. The next loader takes over whatever it was doing. */
+static void stop_loaders(Manager *m)
+{
+    Processes p;
+    for (unsigned tries = 0; tries < 100 && !platform_processes(m,&p) && p.loaders; ++tries) {
+        if (!tries) log_line(m->ring,"manager","info","Replacing the running loader");
+        kill(p.loader,SIGKILL);
+        poll(NULL,0,50);
     }
 }
 
@@ -482,46 +479,35 @@ static int loader_step_owned(Manager *m, const char *runtime, bool want_pc, int 
     path_make(elf,m->root,"bin/loader.elf");
     Boot b;
     Processes p;
-    if (boot_read(path,&b)) log_line(m->ring,"manager","error","Could not read run/boot.json; continuing");
-    if (platform_processes(m,&p)) { snprintf(error,IO_ERROR,"Could not list PS5 processes to check for a running loader"); return -1; }
-    if (p.compositors) { snprintf(error,IO_ERROR,"session already running"); return -1; }
-    int decision = step_decision(b.incomplete,b.pid,p);
     struct stat loader;
-    bool loader_ok = image_stat(elf,false,&loader);
+    if (!image_stat(elf,false,&loader)) { loader_status_text(14,error); return -1; }
+    if (boot_read(path,&b)) log_line(m->ring,"manager","error","Could not read run/boot.json; continuing");
+    if (platform_processes(m,&p)) {
+        log_line(m->ring,"manager","error","Could not list PS5 processes; starting a new loader");
+        p = (Processes){0};
+    }
+    if (p.compositors) { snprintf(error,IO_ERROR,"session already running"); return -1; }
     bool identity_path_ok = !path_make(identity,runtime,"loader.identity");
     char id[LOADER_ID_SIZE];
-    if (!decision) {
-        size_t len = loader_ok ? loader_id(id,&b,p.loader,&loader) : 0;
-        if (!identity_path_ok || p.loaders != 1 || !loader_id_matches(identity,id,len)) {
-            snprintf(error,IO_ERROR,"Reboot the PS5 to finish the InnerOS update"); return -1;
+    /* Only the loader of this installation is used again; it picks the quickest way to a fresh core itself. */
+    bool resident = p.loaders == 1 && identity_path_ok && loader_id_matches(identity,id,loader_id(id,&b,p.loader,&loader));
+    bool discovered = false;
+    for (unsigned failures = 0;;) {
+        if (loader_request(blob,request)) {
+            log_line(m->ring,"manager","error","Could not write the loader's request from core/lkl-core-ps5.blob");
+            loader_status_text(14,error); return -1;
         }
-    }
-    if (!loader_ok) {
-        snprintf(error,IO_ERROR,"Loader asset missing or invalid"); return -1;
-    }
-    if (loader_request(blob,request)) {
-        snprintf(error,IO_ERROR,"Core asset missing or invalid: %s",strerror(errno)); return -1;
-    }
-    for (unsigned attempt = 0; attempt < 2; ++attempt) {
         /* Each attempt retains its progress in the TCP collector and manager ring. */
         b.incomplete = true; ++b.step;
         if (boot_write(path,&b)) log_line(m->ring,"manager","error","Could not write run/boot.json; continuing");
-        if (decision && platform_load(elf,false)) {
-            snprintf(error,IO_ERROR,"Could not start the loader"); return -1;
-        }
-        AckResult ack;
-        if (loader_collect(m,m->ring,LOADER_PORT,pc,want_pc && *pc < 0,120000,120000,&ack,error)) return -1;
-        if (ack.status != LOADER_FW_TABLE_MISSING) {
-            if (ack.status) {
-                const char *known = loader_status_error(ack.status);
-                char line[96];
-                snprintf(line,sizeof(line),"Loader step %u returned status %d",b.step,ack.status);
-                log_line(m->ring,"manager","error",line);
-                if (known) snprintf(error,IO_ERROR,"%s",known);
-                else snprintf(error,IO_ERROR,"The loader failed with status %d. Restart the PS5 and try again; if it keeps failing, save the manager log.",ack.status);
-                return -1;
-            }
-            if (decision) {
+        bool started = !resident;
+        AckResult ack = {0};
+        char problem[IO_ERROR] = "Could not start the loader";
+        if (started) stop_loaders(m);
+        bool answered = !(started && platform_load(elf,false)) &&
+            !loader_collect(m,m->ring,LOADER_PORT,pc,want_pc && *pc < 0,120000,120000,&ack,problem);
+        if (answered && !ack.status) {
+            if (started) {
                 /* Certify only the loader this step started: it must be the one resident loader now. */
                 Processes now;
                 size_t len = 0;
@@ -534,19 +520,28 @@ static int loader_step_owned(Manager *m, const char *runtime, bool want_pc, int 
             if (boot_write(path,&b)) log_line(m->ring,"manager","error","Could not write run/boot.json; continuing");
             return 0;
         }
-        if (attempt) {
+        resident = false; /* A loader exits after reporting a failure. */
+        char line[IO_ERROR+64];
+        if (answered) snprintf(line,sizeof(line),"Loader step %u returned status %d",b.step,ack.status);
+        else snprintf(line,sizeof(line),"Loader step %u ended without a result: %s",b.step,problem);
+        log_line(m->ring,"manager","error",line);
+        if (answered && ack.status == LOADER_FW_TABLE_MISSING && !discovered) {
+            if (discover_firmware(m,error)) return -1;
+            log_line(m->ring,"manager","info","discover.elf finished; retrying the loader");
+            discovered = true;
+            continue;
+        }
+        if (answered && ack.status == LOADER_FW_TABLE_MISSING) {
             json_object *run = last_run_json(m);
             log_last_run(m,run);
             json_object_put(run);
-            break;
+        } else if ((!answered || ack.status != LOADER_KERNEL_PROTECTED) && !failures++) {
+            log_line(m->ring,"manager","info","Trying again with a new loader");
+            continue;
         }
-        log_line(m->ring,"manager","info","Loader reported status 71: no verified firmware table");
-        if (discover_firmware(m,error)) return -1;
-        log_line(m->ring,"manager","info","discover.elf finished; retrying the loader");
-        decision = 1; /* The loader exits after reporting status 71. */
+        loader_status_text(answered ? ack.status : 20,error);
+        return -1;
     }
-    snprintf(error,IO_ERROR,"No verified firmware table after discovery (loader status 71). See the manager log for details.");
-    return -1;
 }
 
 /* "Wait for the PC log collector": while no loader step runs, the manager

@@ -90,7 +90,7 @@ with attempts.open('a') as f: f.write(f'{os.getpid()}\\n')
 count = len(attempts.read_text().splitlines())
 mode = (root/'discovery-mode').read_text()
 status = 72 if mode == 'status72' else 61 if mode == 'fini-wait' else 71
-if count > 1:
+if count > 1 and mode not in ('status72','fini-wait'):
     assert count == 2
     pid = (root/'discover.pid').read_text()
     cmdline = Path(f'/proc/{pid}/cmdline')
@@ -304,7 +304,6 @@ def end_to_end(exe, root):
         identity = root/'run/sock/loader.identity'
         record = identity.read_bytes()
         (root/'run/frontend-loading').unlink()
-        boot = (root/'run/boot.json').read_bytes()
         proc = subprocess.Popen([exe,'--root',str(root)],stderr=subprocess.PIPE)
         wait_port(port,proc)
         for failure in ('missing', 'replaced'):
@@ -315,12 +314,18 @@ def end_to_end(exe, root):
                 replacement = root/'bin/loader.new'
                 script(replacement, LOADER + '\n# new bundle\n')
                 replacement.replace(root/'bin/loader.elf')
+            before = int((root/'loader.pid').read_text())
             assert post('run/demo') == 202
-            stop = time.monotonic()+2
-            while status()['busy'] and time.monotonic()<stop: time.sleep(.02)
-            assert not status()['busy'] and status()['message'] == 'Reboot the PS5 to finish the InnerOS update', status()
-            assert (root/'run/boot.json').read_bytes() == boot
-            assert not (root/'run/frontend-loading').exists()
+            stop = time.monotonic()+4
+            while not (root/'run/frontend-loading').exists() and time.monotonic()<stop: time.sleep(.02)
+            taken = json.loads((root/'run/boot.json').read_text())
+            assert taken['loader_pid'] == int((root/'loader.pid').read_text()) != before and not taken['incomplete'], (taken, status())
+            assert 'Replacing the running loader' in ring_log(port)
+            assert post('kill') == 202
+            while status()['busy'] and time.monotonic()<stop: time.sleep(.04)
+            assert not status()['busy'], status()
+            (root/'run/frontend-loading').unlink()
+            record = identity.read_bytes()
         assert post('upgrade') == 202 and proc.wait(timeout=2) == 0
     finally:
         if proc.poll() is None:
@@ -393,26 +398,27 @@ def discovery_session(exe, root, mode):
             (root/'wait-seen').touch()
         while status()['busy'] and not frontend.exists() and time.monotonic() < deadline: time.sleep(.02)
         record = json.loads((root/'run/boot.json').read_text())
-        count = 2 if mode in ('success','persistent','unverified') else 1
+        count = 2 if mode in ('success','persistent','unverified','status72','fini-wait') else 1
         assert record['step'] == count
         attempts = (root/'loader-attempts').read_text().splitlines()
         assert len(attempts) == count and len(set(attempts)) == count
         log = ring_log(port)
         if mode == 'fini-wait':
             assert not (root/'discover.pid').exists()
-            assert status()['message'] == ('The previous Linux session did not finish stopping, even after waiting for it (status 61). '
-                                           'Restart the PS5, then launch again.'), status()
+            assert status()['message'] == ("The last Linux session didn't shut down cleanly, and InnerOS couldn't start a new one next to it. "
+                                           'Try again. (61)'), status()
+            assert 'Trying again with a new loader' in log
             assert 'Loader step 1 returned status 61' in log and 'reinit-fini-gave-up' in log, log
             assert not frontend.exists() and not status()['busy'] and record['incomplete'], status()
             return
         if mode == 'status72':
             assert not (root/'discover.pid').exists() and 'Starting discover.elf' not in log
-            assert status()['message'] == 'The loader could not read the PS5 boot identity (status 72). Reboot the PS5 and try again.'
+            assert status()['message'] == "Linux couldn't be started. Try again. (72)"
             assert not frontend.exists() and not status()['busy'] and record['incomplete'], status()
             assert post('upgrade') == 202 and proc.wait(timeout=2) == 0
             return
         assert (root/'discover.pid').exists()
-        assert 'Loader reported status 71: no verified firmware table' in log
+        assert 'Loader step 1 returned status 71' in log
         assert 'Starting discover.elf to find the firmware table' in log
         assert ('discover.elf finished; retrying the loader' in log) == (count == 2)
         assert 'PHASE3_RESULT status=71' in log
@@ -431,7 +437,7 @@ def discovery_session(exe, root, mode):
             if mode == 'timeout':
                 assert status()['message'] == 'Firmware discovery timed out waiting for discover.elf to exit'
             elif mode in ('persistent','unverified'):
-                assert 'No verified firmware table after discovery (loader status 71)' in status()['message']
+                assert status()['message'].endswith('(71)')
                 state = 'verified' if mode == 'persistent' else 'discovered'
                 assert f'discover.elf exit=0 state={state}' in log, log
             elif mode == 'stale':

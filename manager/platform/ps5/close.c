@@ -21,12 +21,16 @@ static int close_owned(void)
 {
     uint32_t app = sceLncUtilGetAppIdOfRunningBigApp();
     char title[32] = {0};
-    if (!app || app == UINT32_MAX || sceLncUtilGetAppTitleId(app,title) || strcmp(title,CONTAINER_TITLE)) return -1;
+    if (!app || app == UINT32_MAX) return 0;
+    int rc = sceLncUtilGetAppTitleId(app,title);
+    if (rc) return -1;
+    if (strcmp(title,CONTAINER_TITLE)) return 0; /* Linux is not what is running. */
     ps5log("Suspend owned compositor app=0x%x rc=0x%x",app,sceLncUtilSuspendApp(app));
     sleep(2);
     if (ps5_process_walk(kill_owned,&app)) return -1;
-    ps5log("Kill owned compositor app=0x%x rc=0x%x",app,sceLncUtilKillApp(app));
-    for (unsigned i=0;i<50;++i) {
+    /* A killed session first writes its data to the disk, for up to half a minute. */
+    for (unsigned i=0;i<600;++i) {
+        if (i%50 == 0) ps5log("Kill owned compositor app=0x%x rc=0x%x",app,sceLncUtilKillApp(app));
         if (sceLncUtilGetAppIdOfRunningBigApp()!=app) return 0;
         usleep(100000);
     }
@@ -37,7 +41,7 @@ int main(void)
 {
     ps5log_init("inneros-close",9642);
     int rc = sceUserServiceInitialize(NULL) || close_owned() ? 1 : 0;
-    if (rc) ps5_notify("InnerOS could not close the compositor. Restart the PS5.");
+    if (rc) ps5_notify("Linux is still closing. Try again in a moment.");
     ps5log("EXIT %d",rc);
     ps5log_flush_wait(500);
     return rc;

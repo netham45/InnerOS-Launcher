@@ -15,6 +15,7 @@ import urllib.error
 import urllib.request
 from unittest.mock import patch
 
+import no_reboot
 from build import ASSETS, ROOT, ReleaseRedirect, download, emit_table, file_sha256, private_release, tile_resources
 
 
@@ -138,6 +139,18 @@ def authenticate_private_release(root):
     ]
 
 
+def no_reboot_demands(root):
+    no_reboot.check(no_reboot.files(ROOT))
+    text = root/'text'
+    for demand in (b'Restart the PS5 and try again.', b'\0x\0reboot the PS5\0', b'Close other apps or restart the console.', b'please power-cycle your console', b'cleanup incomplete; reboot required'):
+        text.write_bytes(demand)
+        try: no_reboot.check([text])
+        except ValueError: pass
+        else: raise AssertionError(demand)
+    text.write_bytes(b'read after the reboot; restart the console log; Linux restarts; Turn off the console output')
+    no_reboot.check([text])
+
+
 def reject_tls(root):
     key, cert = root/'key.pem', root/'cert.pem'
     subprocess.run(['openssl','req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1','-noenc',
@@ -167,4 +180,5 @@ with tempfile.TemporaryDirectory(prefix='inos-package-') as tmp:
     check_tiles(root)
     reject_non_github(root)
     authenticate_private_release(root)
+    no_reboot_demands(root)
     reject_tls(root)
