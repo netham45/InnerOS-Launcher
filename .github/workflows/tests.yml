@@ -21,7 +21,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libyaml-dev libjson-c-dev libssl-dev libarchive-dev zlib1g-dev
+      - name: Mount a sparse disk for the install tests
+        # They create installations of up to 320 GiB; the runner's own disk has less free.
+        run: |
+          truncate -s 2T "$RUNNER_TEMP/disks.img"
+          mkfs.ext4 -q -T largefile4 -O ^has_journal "$RUNNER_TEMP/disks.img"
+          sudo mkdir /disks
+          sudo mount -o loop "$RUNNER_TEMP/disks.img" /disks
+          sudo chown "$USER" /disks
       - name: Test launcher on Linux
+        env:
+          TMPDIR: /disks
         run: |
           make test-b7 test-b8 test-b11 test-b12 test-usb
           PYTHONDONTWRITEBYTECODE=1 python3 package/test.py
