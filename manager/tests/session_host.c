@@ -273,7 +273,7 @@ int main(int argc, char **argv)
             loader_status_text(status,text);
             snprintf(code,sizeof(code),"(%d)",status);
             assert(strlen(text) < 300 && !strcmp(text+strlen(text)-strlen(code),code));
-            assert(strstr(text,"Try again.") || strstr(text,"Reinstall InnerOS.") || strstr(text,"Run the jailbreak again"));
+            assert(strstr(text,"Try again.") || strstr(text,"Reinstall InnerOS."));
             assert(!strstr(text,"core") && !strstr(text,"loader") && !strstr(text,"state"));
         }
         const struct { const char *input, *expected; } profiles[] = {
