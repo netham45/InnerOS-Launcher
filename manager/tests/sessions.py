@@ -440,16 +440,16 @@ def discovery_session(exe, root, mode):
         else:
             assert not frontend.exists() and not status()['busy'] and record['incomplete'], status()
             if mode == 'timeout':
-                assert status()['message'] == 'Firmware discovery timed out waiting for discover.elf to exit'
+                assert status()['message'] == 'Starting Linux took too long. Try again. (20)' and 'Timed out waiting for discover.elf to exit' in log
             elif mode in ('persistent','unverified'):
                 assert status()['message'].endswith('(71)')
                 state = 'verified' if mode == 'persistent' else 'discovered'
                 assert f'discover.elf exit=0 state={state}' in log, log
             elif mode == 'stale':
-                assert status()['message'] == 'discover.elf did not run or did not finish'
+                assert status()['message'] == "InnerOS couldn't work out how to run on this PS5's firmware. Try again. If that doesn't help, install the latest InnerOS. (71)" and 'discover.elf did not run or did not finish' in log
                 assert 'discover.elf exit=0 state=verified error=none entry=none' in log
             else:
-                assert status()['message'] == 'Firmware discovery failed. See the manager log for details.'
+                assert status()['message'] == "InnerOS couldn't work out how to run on this PS5's firmware. Try again. If that doesn't help, install the latest InnerOS. (71)" and 'discover.elf found no usable firmware table' in log
                 assert 'discover.elf exit=1 state=failed:verify:reference' in log and 'report=reference mismatch' in log
             if count == 2:
                 assert ring_log(port).count('PHASE3_RESULT status=71') >= 2

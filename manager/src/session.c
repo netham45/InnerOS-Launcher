@@ -388,6 +388,14 @@ static void log_last_run(Manager *m, json_object *o)
     json_object_put(entry);
 }
 
+/* The log gets the technical reason, the launch page the plain text of a loader status. */
+static int discovery_failed(Manager *m, const char *reason, int status, char error[IO_ERROR])
+{
+    log_line(m->ring,"manager","error",reason);
+    loader_status_text(status,error);
+    return -1;
+}
+
 static int discover_firmware(Manager *m, char error[IO_ERROR])
 {
     const char *probe_error = "Could not check whether discover.elf is running";
@@ -397,26 +405,25 @@ static int discover_firmware(Manager *m, char error[IO_ERROR])
     json_object_put(prior);
     time_t launched = time(NULL);
     Processes p;
-    if (platform_processes(m,&p)) { snprintf(error,IO_ERROR,"%s",probe_error); return -1; }
+    if (platform_processes(m,&p)) return discovery_failed(m,probe_error,LOADER_FW_TABLE_MISSING,error);
     if (p.discoverers) {
         log_line(m->ring,"manager","info","Waiting for the already running discover.elf");
     } else {
         char elf[PATH_MAX];
-        if (path_make(elf,m->root,"bin/discover.elf") || !image(elf,false)) {
-            snprintf(error,IO_ERROR,"Firmware discovery payload is missing or invalid. Reinstall the InnerOS bundle.");
-            return -1;
-        }
+        if (path_make(elf,m->root,"bin/discover.elf") || !image(elf,false))
+            return discovery_failed(m,"discover.elf is missing or damaged",14,error);
         log_line(m->ring,"manager","info","Starting discover.elf to find the firmware table");
-        if (platform_load(elf,true)) { snprintf(error,IO_ERROR,"Could not start discover.elf: %s",strerror(errno)); return -1; }
+        if (platform_load(elf,true)) {
+            char reason[128];
+            snprintf(reason,sizeof(reason),"Could not start discover.elf: %s",strerror(errno));
+            return discovery_failed(m,reason,LOADER_FW_TABLE_MISSING,error);
+        }
     }
     for (;;) {
-        if (platform_processes(m,&p)) { snprintf(error,IO_ERROR,"%s",probe_error); return -1; }
+        if (platform_processes(m,&p)) return discovery_failed(m,probe_error,LOADER_FW_TABLE_MISSING,error);
         if (!p.discoverers) break;
         uint64_t now = mono_ms();
-        if (now >= until) {
-            snprintf(error,IO_ERROR,"Firmware discovery timed out waiting for discover.elf to exit");
-            return -1;
-        }
+        if (now >= until) return discovery_failed(m,"Timed out waiting for discover.elf to exit",20,error);
         poll(NULL,0,until-now < 100 ? (int)(until-now) : 100);
     }
     json_object *run = last_run_json(m);
@@ -429,8 +436,8 @@ static int discover_firmware(Manager *m, char error[IO_ERROR])
     bool usable = ran && code == 0 && state && (!strcmp(state,"verified") || !strcmp(state,"discovered"));
     if (!usable) log_last_run(m,run);
     json_object_put(run);
-    if (!ran) { snprintf(error,IO_ERROR,"discover.elf did not run or did not finish"); return -1; }
-    if (!usable) { snprintf(error,IO_ERROR,"Firmware discovery failed. See the manager log for details."); return -1; }
+    if (!ran) return discovery_failed(m,"discover.elf did not run or did not finish",LOADER_FW_TABLE_MISSING,error);
+    if (!usable) return discovery_failed(m,"discover.elf found no usable firmware table",LOADER_FW_TABLE_MISSING,error);
     return 0;
 }
 
