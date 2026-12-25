@@ -1,7 +1,7 @@
 {
-  "core": {"repo": "netham45/InnerOS-Kernel", "tag": "v0.1.72-pf209"},
-  "loader": {"repo": "netham45/InnerOS-Kernel", "tag": "v0.1.72-pf209"},
-  "frontend": {"repo": "netham45/InnerOS-Frontend", "tag": "v0.1.67-pf354"},
+  "core": {"repo": "netham45/InnerOS-Kernel", "tag": "v0.1.72-pf210"},
+  "loader": {"repo": "netham45/InnerOS-Kernel", "tag": "v0.1.72-pf210"},
+  "frontend": {"repo": "netham45/InnerOS-Frontend", "tag": "v0.1.67-pf355"},
   "provisioner": {"repo": "netham45/InnerOS-Images", "tag": "v0.1.5"},
   "usbipd": {"repo": "netham45/inneros-usbipd", "tag": "v0.1.1"}
 }
