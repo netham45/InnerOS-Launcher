@@ -89,7 +89,7 @@ attempts = root/'loader-attempts'
 with attempts.open('a') as f: f.write(f'{os.getpid()}\\n')
 count = len(attempts.read_text().splitlines())
 mode = (root/'discovery-mode').read_text()
-status = 72 if mode == 'status72' else 61 if mode == 'fini-wait' else 71
+status = 72 if mode == 'status72' else 61 if mode == 'fini-wait' else 75 if mode == 'locked' else 71
 if count > 1 and mode not in ('status72','fini-wait'):
     assert count == 2
     pid = (root/'discover.pid').read_text()
@@ -411,6 +411,11 @@ def discovery_session(exe, root, mode):
             assert 'Loader step 1 returned status 61' in log and 'reinit-fini-gave-up' in log, log
             assert not frontend.exists() and not status()['busy'] and record['incomplete'], status()
             return
+        if mode == 'locked':       # the user ordered this stop: one try, no compositor, and the advice
+            assert 'Loader step 1 returned status 75' in log and 'Trying again with a new loader' not in log, log
+            assert status()['message'] == "The PS5's kernel is still protected. Run the jailbreak with its kernel unlock and rest mode step, then start Linux. (75)", status()
+            assert not frontend.exists() and not status()['busy'] and record['incomplete'], status()
+            return
         if mode == 'status72':
             assert not (root/'discover.pid').exists() and 'Starting discover.elf' not in log
             assert status()['message'] == "Linux couldn't be started. Try again. (72)"
@@ -478,5 +483,5 @@ if __name__ == '__main__':
         replay(helper,root,'silence',a[:1],'Loader silence timeout')
         end_to_end(exe,root)
         restarted_manager_with_live_compositor(exe,root/'restart-live')
-        for mode in ('success','persistent','timeout','stale','unverified','failed','status72','fini-wait'):
+        for mode in ('success','persistent','timeout','stale','unverified','failed','status72','fini-wait','locked'):
             discovery_session(exe,root/mode,mode)

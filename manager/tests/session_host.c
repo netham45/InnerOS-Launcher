@@ -273,7 +273,9 @@ int main(int argc, char **argv)
             loader_status_text(status,text);
             snprintf(code,sizeof(code),"(%d)",status);
             assert(strlen(text) < 300 && !strcmp(text+strlen(text)-strlen(code),code));
-            assert(strstr(text,"Try again.") || strstr(text,"Reinstall InnerOS."));
+            /* 75, 76: the user ordered this stop and this advice (his words are in session.c) */
+            if (status == 75 || status == 76) assert(strstr(text,"Run the jailbreak with its kernel unlock and rest mode step, then start Linux.") && !strstr(text,"Try again."));
+            else assert(strstr(text,"Try again.") || strstr(text,"Reinstall InnerOS."));
             assert(!strstr(text,"core") && !strstr(text,"loader") && !strstr(text,"state"));
         }
         const struct { const char *input, *expected; } profiles[] = {

@@ -302,9 +302,11 @@ void pc_collector_serve(Manager *m)
     if (!pthread_create(&thread,NULL,pc_collector_thread,m)) pthread_detach(thread);
 }
 
-/* Loader statuses the manager acts on (see the kernel loader README): 71 = no verified firmware table for the live kernel (run discover.elf once).
- * Any other failure is tried again with a new loader. */
-enum { LOADER_FW_TABLE_MISSING = 71 };
+/* Loader statuses the manager acts on (see the kernel loader README): 71 = no verified firmware table for the live kernel (run discover.elf once),
+ * 75 = the kernel is still protected, 76 = the check for that failed: nothing was touched and only the jailbreak helps. Any other failure is tried again with a new loader.
+ * The user ordered the stop at 75 and 76; never remove it. 2026-12-25: "telling the user to bypervise is not telling them to reboot and is not covered by that rule and you just
+ * removed something I directly ordered be in place" */
+enum { LOADER_FW_TABLE_MISSING = 71, LOADER_KERNEL_PROTECTED = 75, LOADER_KERNEL_UNCHECKED = 76 };
 
 enum { LOADER_ID_SIZE = 160 };
 
@@ -451,6 +453,10 @@ void loader_status_text(int status, char out[IO_ERROR])
         text = "The last Linux session didn't shut down cleanly, and InnerOS couldn't start a new one next to it. Try again."; break;
     case LOADER_FW_TABLE_MISSING:
         text = "InnerOS couldn't work out how to run on this PS5's firmware. Try again. If that doesn't help, install the latest InnerOS."; break;
+    case LOADER_KERNEL_PROTECTED:
+        text = "The PS5's kernel is still protected. Run the jailbreak with its kernel unlock and rest mode step, then start Linux."; break;
+    case LOADER_KERNEL_UNCHECKED:
+        text = "InnerOS couldn't check whether the PS5's kernel is still protected. Run the jailbreak with its kernel unlock and rest mode step, then start Linux."; break;
     default:
         text = "Linux couldn't be started. Try again."; break;
     }
@@ -533,7 +539,7 @@ static int loader_step_owned(Manager *m, const char *runtime, bool want_pc, int 
             json_object *run = last_run_json(m);
             log_last_run(m,run);
             json_object_put(run);
-        } else if (!failures++) {
+        } else if ((!answered || (ack.status != LOADER_KERNEL_PROTECTED && ack.status != LOADER_KERNEL_UNCHECKED)) && !failures++) {
             log_line(m->ring,"manager","info","Trying again with a new loader");
             continue;
         }
