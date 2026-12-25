@@ -14,7 +14,10 @@ SOURCES = {
     'bin/loader.elf': 'kernel',
     'native/bin/ps5wl-compositor.elf': 'frontend',
     'bin/inneros-manager.elf': 'launcher',
+    'bin/usbipd.elf': 'usbipd',
 }
+# A bundle built without its pin has no usbipd, and then nothing of it to check.
+OPTIONAL = {'bin/usbipd.elf'}
 
 
 def refusals(result, contents):
@@ -32,6 +35,8 @@ def refusals(result, contents):
         why += [f'check {name}: {said}' for name, said in checks.items() if said != 'pass']
     commits = {entry['path']: entry['commit'] for entry in contents['resources'] if 'commit' in entry}
     for path, source in SOURCES.items():
+        if path in OPTIONAL and path not in commits:
+            continue
         if result.get(source) != commits[path]:
             why.append(f'{source}: checked {result.get(source)}, but {path} is from {commits[path]}')
     return why

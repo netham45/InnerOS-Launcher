@@ -862,6 +862,7 @@ bool install_api(Manager *m, Http *r)
         return true;
     }
     bool importing = post && !strcmp(p,"/api/import");
+    r->drain_all = importing;
     if (!importing) {
         if (strncmp(p,"/api/installs/",14)) return false;
         p += 14;
@@ -883,10 +884,11 @@ bool install_api(Manager *m, Http *r)
             }
             return true;
         }
-        if (!(get && !strcmp(p,"export")) && !(post && (!strcmp(p,"edit") || !strcmp(p,"grow") ||
+        if (!((get || post) && !strcmp(p,"export")) && !(post && (!strcmp(p,"edit") || !strcmp(p,"grow") ||
             !strcmp(p,"delete") || !strcmp(p,"dashboard") || !strcmp(p,"convert")))) return false;
     }
-    const char *operation = importing ? "Importing" : get ? "Exporting" :
+    bool exporting = !importing && !strcmp(p,"export");
+    const char *operation = importing ? "Importing" : exporting ? "Exporting" :
         !strcmp(p,"edit") ? "Saving" : !strcmp(p,"grow") ? "Growing" :
         !strcmp(p,"convert") ? "Converting" :
         !strcmp(p,"dashboard") ? "Updating dashboard tile for" : "Deleting";
@@ -895,8 +897,17 @@ bool install_api(Manager *m, Http *r)
         if (!r->remaining) api_error(r,411,"Missing archive body");
         else if (import_install(m,r,id,error)) api_error(r,400,error);
         else { json_object *o = json_object_new_object(); json_object_object_add(o,"id",json_object_new_string(id)); api_json(r,201,o); }
-    } else if (get) {
-        if (export_install(m,r,id,error) > 0) api_error(r,409,error);
+    } else if (exporting) {
+        /* The page asks with POST first: a download cannot show why it was refused. */
+        int rc = export_install(m,r,id,post,error);
+        if (post) {
+            /* Released before the answer: the download that follows it must not find the manager busy. */
+            session_release(m);
+            if (rc) api_error(r,409,error);
+            else http_send(r,204,"application/json",NULL,0,NULL);
+            return true;
+        }
+        if (rc > 0) api_error(r,409,error);
     } else {
         char yaml[PATH_MAX], path[PATH_MAX]; path_make(yaml,m->root,"configs/%s.yaml",id);
         json_object *c = install_yaml(yaml,m->root,id,error);

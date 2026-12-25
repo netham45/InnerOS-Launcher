@@ -17,7 +17,7 @@ const profileNames = new Map([['arch','Arch Linux'], ['kodi','Kubuntu + Kodi (HT
     ['retroarch','Kubuntu + RetroArch'], ...artworkProfiles]);
 async function api(path, body) {
     const opts = body === undefined ? {} : {method: 'POST', headers: {'X-InnerOS':'1','Content-Type':'application/json'}, body: JSON.stringify(body)};
-    const r = await fetch('/api/' + path, opts);
+    const r = await fetch('/api/' + path, opts).catch(() => { throw new Error('InnerOS isn’t answering.'); });
     if (r.status === 204) return null;
     const reply = await r.json();
     if (!r.ok) throw Object.assign(new Error(reply.error), {status:r.status});
@@ -254,7 +254,8 @@ $('import').onsubmit = async ev => {
     const form = ev.target, submit = form.querySelector('[type="submit"]');
     submit.disabled = true;
     try {
-        const r = await fetch('/api/import',{method:'POST',headers:{'X-InnerOS':'1','Content-Type':'application/gzip'},body:form.elements.archive.files[0]});
+        const r = await fetch('/api/import',{method:'POST',headers:{'X-InnerOS':'1','Content-Type':'application/gzip'},body:form.elements.archive.files[0]})
+            .catch(() => { throw new Error('The upload was interrupted. Import the archive again.'); });
         const o = await r.json();
         if (!r.ok) throw Object.assign(new Error(o.error), {status:r.status});
         form.reset();
@@ -314,12 +315,7 @@ function card(item, status, openDetails) {
             action(archivePath(item,'dashboard'), registered ? 'Dashboard tile updated.' : 'Added to the PS5 dashboard.'), status.busy);
         dashboard.dataset.action = 'dashboard';
         actions.append(dashboard);
-        if (!status.busy) {
-            const a = document.createElement('a');
-            a.className = 'action'; a.dataset.action = a.textContent = 'Export';
-            a.href = '/api/' + archivePath(item,'export'); a.download = `inneros-${item.id}.tar.gz`;
-            actions.append(a);
-        }
+        actions.append(button('Export', () => exportInstall(item), status.busy));
     }
     actions.append(button('Edit', ev => edit(item, ev.currentTarget), status.busy));
     // USB rules change also while the installation runs.
@@ -334,7 +330,7 @@ function card(item, status, openDetails) {
         more.append(button('Force shutdown', () => {
             if (confirm('Immediately halt the guest without waiting for it to shut down?')) action('force');
         }), button('Kill helper', () => {
-            if (confirm('Kill the foreground helper? A PS5 restart may be required and data may be lost.')) action('kill');
+            if (confirm('Kill the foreground helper? Data may be lost.')) action('kill');
         }));
     } else {
         const remove = button('Delete installation', () => {
@@ -347,6 +343,17 @@ function card(item, status, openDetails) {
     return row;
 }
 
+async function exportInstall(item) {
+    try {
+        await api(archivePath(item,'export'), {});
+        const a = document.createElement('a');
+        a.href = '/api/' + archivePath(item,'export'); a.download = `inneros-${item.id}.tar.gz`;
+        document.body.append(a);
+        a.click();
+        a.remove();
+        notice(null, 'Download started.');
+    } catch(e) { requestError(e); }
+}
 function statusText(status) {
     if (!status.busy) return status.message || 'Ready';
     if (status.phase === 'collector') return 'Waiting for the PC log collector on port 9634…';
@@ -633,7 +640,13 @@ function changeRules(change, message) {
             renderUsb();
         }
         notice(null, message);
-    }).catch(requestError);
+    }).catch(e => {
+        requestError(e);
+        // A refused change stays in its control until the list is drawn again.
+        usbRendered = undefined;
+        for (const input of document.querySelectorAll('.usb-rule-name')) input.value = input.defaultValue;
+        if (usbId === install && panel.id === 'usb-panel') renderUsb();
+    });
 }
 // Device strings are the default name: at most 63 bytes, no control characters.
 function usbRuleName(name) {
@@ -780,7 +793,7 @@ function usbRule(rule, index) {
     input.dataset.key = `${index} name`;
     input.setAttribute('aria-label', 'Rule name');
     input.onchange = () => {
-        const name = input.value.trim();
+        const name = input.value.trim() && usbRuleName(input.value);
         if (!name) input.value = rule.name;
         else changeRule(rule, (rules, i) => rules[i].name = name, 'Rule renamed.');
     };

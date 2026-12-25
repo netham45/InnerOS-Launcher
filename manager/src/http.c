@@ -375,8 +375,8 @@ static void drain(Http *r)
     struct timeval timeout = {.tv_sec = 1};
     if (!r->remaining) return;
     shutdown(r->fd,SHUT_WR);
-    setsockopt(r->fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
-    for (unsigned n = 0; n < 256 && http_read(r,b,sizeof(b)) > 0; ++n) {}
+    if (!r->drain_all) setsockopt(r->fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
+    for (unsigned n = 0; (r->drain_all || n < 256) && http_read(r,b,sizeof(b)) > 0; ++n) {}
 }
 
 typedef struct { Manager *m; int fd; bool local; } Client;

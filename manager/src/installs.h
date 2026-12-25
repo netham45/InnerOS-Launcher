@@ -32,6 +32,6 @@ int remove_images(const char *path);
 int commit_install(Manager *m, const char *id, const char *stage, json_object *cfg, json_object *state);
 json_object *install_profiles(Manager *m);
 bool install_api(Manager *m, Http *r);
-int export_install(Manager *m, Http *r, const char *id, char error[IO_ERROR]);
+int export_install(Manager *m, Http *r, const char *id, bool check, char error[IO_ERROR]);
 int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR]);
 #endif
