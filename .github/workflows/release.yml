@@ -28,8 +28,9 @@ jobs:
         with:
           name: inneros-launcher
           path: output
-      # The tag's message is the release-check result. checkout leaves the pushed tag
-      # without its message, so fetch the tag object again.
+      # The tag's message is the release-check result, or a test build's words with a result
+      # that may have failed. checkout leaves the pushed tag without its message, so fetch
+      # the tag object again.
       - name: Require a release-check pass for these sources
         env:
           GH_TOKEN: ${{ github.token }}
@@ -38,10 +39,16 @@ jobs:
           if [[ -s tag-object ]]; then
             gh api "repos/$GITHUB_REPOSITORY/git/tags/$(<tag-object)" --jq .message > release-check.json
           fi
-          python3 package/release_check.py release-check.json output/bundle-contents.json
+          python3 package/release_check.py release-check.json output/bundle-contents.json --test-build test-build
       - name: Publish the launcher release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --prerelease \
-            -- "$GITHUB_REF_NAME" output/inneros-launcher.elf output/bundle-contents.json
+          options=(--generate-notes)
+          assets=(output/inneros-launcher.elf output/bundle-contents.json)
+          if [[ -d test-build ]]; then
+            options=(--title "Test build $GITHUB_REF_NAME" --notes-file test-build/notes.md)
+            assets+=(test-build/release-check.json)
+          fi
+          gh release create --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease "${options[@]}" \
+            -- "$GITHUB_REF_NAME" "${assets[@]}"

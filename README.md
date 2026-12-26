@@ -69,6 +69,8 @@ testbed/desktop/check.py --core REV --frontend REV --launcher REV --result relea
 git tag -a v0.1.0 -F release-check.json
 ```
 
+A test build is published although the check does not allow a release: its tag's message is the line `Test build`, what you want to say about it, the line `Release check result:` and the result as the check wrote it. The pre-release is named a test build, and its notes list every failed check and every commit that differs from the checked one.
+
 For a trial build that publishes nothing, run the [Package workflow](.github/workflows/package.yml) by hand or `package/build.sh` locally.
 
 GitHub CI shares the verified Ubuntu/LLVM build image and the installed PS5
