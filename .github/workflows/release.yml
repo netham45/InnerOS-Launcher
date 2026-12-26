@@ -30,14 +30,16 @@ jobs:
           path: output
       # The tag's message is the release-check result, or a test build's words with a result
       # that may have failed. checkout leaves the pushed tag without its message, so fetch
-      # the tag object again.
+      # the tag object again. Not with gh: it rewrites escape sequences in what it prints,
+      # which breaks the result's JSON.
       - name: Require a release-check pass for these sources
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq 'select(.object.type == "tag").object.sha' > tag-object
-          if [[ -s tag-object ]]; then
-            gh api "repos/$GITHUB_REPOSITORY/git/tags/$(<tag-object)" --jq .message > release-check.json
+          api() { curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/$1"; }
+          object=$(api "ref/tags/$GITHUB_REF_NAME" | jq -r 'select(.object.type == "tag").object.sha')
+          if [[ -n "$object" ]]; then
+            api "tags/$object" | jq -r .message > release-check.json
           fi
           python3 package/release_check.py release-check.json output/bundle-contents.json --test-build test-build
       - name: Publish the launcher release
