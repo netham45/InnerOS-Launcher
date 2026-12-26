@@ -287,11 +287,18 @@ static void *pc_collector_thread(void *context)
                 pthread_mutex_unlock(&m->lock);
                 continue;
             }
+            if (http_listener_dead()) {
+                close(listener); listener = -1; ready = false;
+                m->pc_listening = false;
+                pthread_mutex_unlock(&m->lock);
+                poll(NULL,0,500);
+                continue;
+            }
         }
         pthread_mutex_unlock(&m->lock);
         if (exiting) break;
         struct pollfd p = {listener,POLLIN,0};
-        ready = poll(&p,1,500) > 0 && (p.revents & POLLIN);
+        ready = poll(&p,1,500) > 0;
     }
     return NULL;
 }

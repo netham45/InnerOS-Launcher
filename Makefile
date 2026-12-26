@@ -67,8 +67,9 @@ $(BUILD)/host/install-test: manager/tests/install_host.c $(filter-out manager/sr
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) manager/web/assets.S $(HOST_LIBS) -o $@
 
-test-b7: all $(BUILD)/host/ws-test $(BUILD)/host/log-test $(BUILD)/host/session-test $(BUILD)/host/ps5log-stall-test
+test-b7: all $(BUILD)/host/ws-test $(BUILD)/host/log-test $(BUILD)/host/session-test $(BUILD)/host/ps5log-stall-test $(BUILD)/host/listener-test
 	timeout 60 $(BUILD)/host/ps5log-stall-test
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; timeout 30 $(BUILD)/host/listener-test "$$tmp"
 	python3 manager/tests/server.py $(BUILD)/host/inneros-manager $(BUILD)/host/session-test
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; timeout 4 $(BUILD)/host/ws-test "$$tmp"
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
@@ -82,6 +83,10 @@ $(BUILD)/host/ps5log.o: $(PS5_VENDOR)/ps5log.c $(PS5_VENDOR)/ps5log.h
 $(BUILD)/host/log-test: manager/tests/log_host.c manager/src/log.c manager/src/volume.c manager/src/hosterr.c manager/src/fd_census.c manager/src/common.c $(HEADERS) $(PS5_VENDOR)/ps5log.h $(BUILD)/host/ps5log.o
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -I$(PS5_VENDOR) -Wl,--wrap=write $(filter %.c %.o,$^) $(HOST_LIBS) -o $@
+
+$(BUILD)/host/listener-test: manager/tests/listener_host.c $(filter-out manager/src/main.c,$(COMMON)) $(HOST) $(HEADERS) $(ASSETS) $(PS5_VENDOR)/ps5log.h $(BUILD)/host/ps5log.o
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -I$(PS5_VENDOR) $(filter %.c %.o,$^) manager/web/assets.S $(HOST_LIBS) -o $@
 
 $(BUILD)/host/ps5log-stall-test: manager/tests/ps5log_stall.c $(PS5_VENDOR)/ps5log.c $(PS5_VENDOR)/ps5log.h
 	mkdir -p $(@D)

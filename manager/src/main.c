@@ -208,7 +208,6 @@ int main(int argc, char **argv)
     usb_serve(&m);
     startup_note("HTTP ready",NULL);
     int rc = http_serve(&m,fd);
-    close(fd);
     pthread_mutex_lock(&m.lock);
     m.exiting = true;
     pthread_cond_broadcast(&m.changed);

@@ -367,6 +367,13 @@ int http_listen(const char *bind_ip, unsigned port)
     return fd;
 }
 
+/* The PS5 ends listening sockets when its network goes away. Such a socket is always ready and never
+ * accepts: polling it takes a whole CPU. */
+bool http_listener_dead(void)
+{
+    return errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR;
+}
+
 /* A refused request is answered before its body is read. Closing with bytes
  * unread resets the connection, which can take the answer with it. */
 static void drain(Http *r)
@@ -402,19 +409,30 @@ static void *client(void *arg)
 
 int http_serve(Manager *m, int fd)
 {
+    pthread_mutex_lock(&m->lock);
+    const Settings started = m->cfg;
+    pthread_mutex_unlock(&m->lock);
+    uint64_t relisten = 0;
     while (true) {
         pthread_mutex_lock(&m->lock);
         bool stop = m->exiting;
         pthread_mutex_unlock(&m->lock);
-        if (stop) return 0;
+        if (stop) { if (fd >= 0) close(fd); return 0; }
+        if (fd < 0 && mono_ms() >= relisten) {
+            fd = http_listen(started.bind,started.port);
+            relisten = mono_ms()+1000;
+        }
         struct pollfd p = {fd,POLLIN,0};
         int result = poll(&p,1,100);
-        if (result < 0) { if (errno == EINTR) continue; return -1; }
+        if (result < 0) { if (errno == EINTR) continue; if (fd >= 0) close(fd); return -1; }
         if (!result) continue;
         struct sockaddr_in peer;
         socklen_t len = sizeof(peer);
         int conn = accept(fd,(struct sockaddr *)&peer,&len);
-        if (conn < 0) continue;
+        if (conn < 0) {
+            if (http_listener_dead()) { close(fd); fd = -1; relisten = mono_ms()+1000; }
+            continue;
+        }
         pthread_mutex_lock(&m->lock);
         if (m->clients >= CLIENTS || m->exiting) { if (!m->exiting) ++m->client_rejects; pthread_mutex_unlock(&m->lock); close(conn); continue; }
         ++m->clients;

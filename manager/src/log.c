@@ -679,13 +679,15 @@ static void *serve_log(void *context)
     uint64_t cursors[sizeof(sockets)/sizeof(*sockets)] = {0};
     const size_t count = sizeof(sockets)/sizeof(*sockets);
     bool configured = false, lan = false;
+    uint64_t relisten = 0;
     while (true) {
         pthread_mutex_lock(&m->lock);
         if (m->exiting) { pthread_mutex_unlock(&m->lock); break; }
-        if (!configured || lan != false) {
+        if (!configured || lan != false || (sockets[0].fd < 0 && mono_ms() >= relisten)) {
             if (sockets[0].fd >= 0) close(sockets[0].fd);
             for (size_t i = 1; i < count; ++i) if (sockets[i].fd >= 0 && remote[i]) relay_close(sockets,i);
             configured = true;
+            relisten = mono_ms()+1000;
             lan = false;
             int fd = http_listen(lan ? "0.0.0.0" : "127.0.0.1",9641);
             if (fd >= 0 && fcntl(fd,F_SETFL,O_NONBLOCK)) { close(fd); fd = -1; }
@@ -710,7 +712,7 @@ static void *serve_log(void *context)
             /* The collector never writes; POLLIN also detects an idle peer closing. */
             relay_close(sockets,i);
         }
-        if (sockets[0].revents & POLLIN) {
+        if (sockets[0].revents) {
             struct sockaddr_in peer;
             socklen_t len = sizeof(peer);
             int fd = accept(sockets[0].fd,(struct sockaddr *)&peer,&len);
@@ -720,7 +722,7 @@ static void *serve_log(void *context)
                 while (i < count && sockets[i].fd >= 0) ++i;
                 if (i == count || (pc && !lan) || fcntl(fd,F_SETFD,FD_CLOEXEC) || fcntl(fd,F_SETFL,O_NONBLOCK)) close(fd);
                 else { sockets[i].fd = fd; remote[i] = pc; cursors[i] = 0; relay_out[i].len = relay_out[i].off = 0; }
-            }
+            } else if (http_listener_dead()) { close(sockets[0].fd); sockets[0].fd = -1; relisten = mono_ms()+1000; }
         }
         bool connected = false;
         unsigned clients = 0;

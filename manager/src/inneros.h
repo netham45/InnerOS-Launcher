@@ -186,7 +186,8 @@ void log_serve(Manager *m);
 void pc_collector_serve(Manager *m);
 
 int http_listen(const char *bind_ip, unsigned port);
-int http_serve(Manager *m, int fd);
+bool http_listener_dead(void);   /* accept() has just failed: whether its socket has to be replaced */
+int http_serve(Manager *m, int fd);   /* takes fd over */
 /* session is the authenticated LAN session secret, or NULL for loopback. */
 void ws_serve(Manager *m, int fd, const char *session, const char *key, uint64_t seq);
 
