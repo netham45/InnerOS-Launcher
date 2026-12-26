@@ -13,6 +13,9 @@ THING = rb'(?:PS5|PlayStation|console)'
 DEMAND = re.compile(rb'\b' + VERB + rb'(?:ing)?\W+(?:the |your |this )?' + THING + rb'\b(?![\'\xe2]| (?:memory|log|output))|\b' + THING + rb' (?:must|has to|needs to|should) be ' +
                     rb'(?:rebooted|restarted|switched off|turned off)|\breboot (?:is )?(?:required|needed|advised)\b', re.I)
 SKIP = {'.git', 'build', '__pycache__', 'node_modules', 'vendor'}
+# Upstream Linux's own log lines, in the core: nothing shows them to the user. Only these, whole, with their log level.
+LINUX_LOG = (b'\x011Fixing recursive fault but reboot is needed!',
+             b'\x016IPv6: Loaded, but administratively disabled, reboot required to enable')
 
 
 def find(path):
@@ -21,6 +24,8 @@ def find(path):
     for match in DEMAND.finditer(data):
         start = max(data.rfind(b'\n', 0, match.start()), data.rfind(b'\0', 0, match.start()), match.start() - 120) + 1
         text = re.split(rb'[\n\0]', data[start:match.end() + 80])[0]
+        if text in LINUX_LOG:
+            continue
         yield f'{path}: {text.decode("utf-8", "replace")}'
 
 

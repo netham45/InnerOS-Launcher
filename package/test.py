@@ -147,6 +147,8 @@ def no_reboot_demands(root):
         try: no_reboot.check([text])
         except ValueError: pass
         else: raise AssertionError(demand)
+    text.write_bytes(b''.join(b'\0' + line + b'\n\0' for line in no_reboot.LINUX_LOG))
+    no_reboot.check([text])
     text.write_bytes(b'Run the jailbreak with its kernel unlock and rest mode step; rest and resume the console; let the console rest and resume; read after the reboot; restart the console log; Linux restarts; Turn off the console output')
     no_reboot.check([text])
 
