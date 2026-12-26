@@ -9,7 +9,9 @@
  * ever mistakes it for a Sony report.  KVA(off) = *(u64*)(*(u64*)(TEXT+0x3c63420)+0x30) + off  (TEXT = kernel text base).
  *
  * Commit protocol (writer):  state := WRITING;  sections;  sfence;  header fields + section table;  read back the last qword written (drains the UC write buffer);  state := COMPLETE.
+ * The header is written again, state staying COMPLETE, each time more sections are out: a dump that was cut off has PDF_F_TRUNCATED and the sections of its last header.
  * A reader accepts a dump only when magic matches, state == COMPLETE, hdr_crc matches and data_crc matches (pdf_check below); anything else is torn/foreign.
+ * The region has no magic before its first commit, so WRITING without one is a dump that was cut off before that.
  * The stage-2 block (0x80..0xff) is NOT covered by any checksum: the rescue kthread updates it AFTER the dump is COMPLETE, one aligned dword/qword store per change, and it tells the
  * next boot how far the graceful shutdown got.
  *
@@ -73,7 +75,7 @@
 /* flags */
 #define PDF_F_TRUNCATED     0x01u                       /* the 4 MiB budget ran out: later sections are shortened or missing */
 #define PDF_F_RUNNING       0x02u                       /* other CPUs were not stopped while the dump was written (GRACEFUL/#DF/PARK with P2): sections may be torn */
-#define PDF_F_RECURSIVE     0x04u                       /* a second panic or a fault entered the dump path while it ran (first dump kept) */
+#define PDF_F_RECURSIVE     0x04u                       /* a fault re-entered the dump path while stage 1 ran: the sections written so far were committed by the recursion entry */
 #define PDF_F_NOTRAP        0x08u                       /* no Sony trap record (record section holds the stale/zero record) */
 #define PDF_F_RESET         0x10u                       /* the writer intends to reset after this dump (IMMEDIATE/GRACEFUL) */
 
@@ -113,7 +115,8 @@ struct pdf_s2 {                                         /* 0x80 bytes at PDF_OFF
     uint32_t failed;                                    /* bit i: step i failed or hit its watchdog */
     uint32_t updates;                                   /* incremented once per update: a reader can tell a stage 2 that never started (0) */
     uint64_t tsc;                                       /* TSC of the last update */
-    uint32_t fallback;                                  /* 1: the panicking CPU's deadline passed and it went IMMEDIATE itself; 2: the rescue thread was never started */
+    uint32_t fallback;                                  /* why the panicking CPU reset itself: 0 none (IMMEDIATE/PARK or the rescue thread did it), 1 deadline passed, 2 rescue thread absent or never picked the request up,
+                                                         * 3 recursion (a fault re-entered the dump path), 4 a step exceeded its watchdog, 5 the rescue thread returned without resetting */
     uint32_t rsvd;
     uint32_t result[16];                                /* [step]: step detail (see ps5_panicdump.c); [8+i]: per-mount word = errno(16) | is_bfs<<16 | bfs_ec_nonzero<<17 | attempted<<31 */
     uint32_t pad[8];
@@ -126,6 +129,7 @@ struct pdf_regs {                                       /* 0x100 bytes */
     uint64_t rip, rflags, cs, ss;                       /* rip = return address of the hook (the call site in vpanic / the #DF handler) */
     uint64_t cr0, cr2, cr3, cr4;
     uint64_t gs_base, kgs_base, fs_base, efer;
+    uint64_t rsvd[4];
 };
 struct pdf_panictext {
     uint64_t panicstr;                                  /* value of panicstr (0: none) */
@@ -146,6 +150,7 @@ struct pdf_thread {
     uint32_t pid;
     uint32_t valid;                                     /* bit0 td readable, bit1 proc readable */
     char name[0x20];                                    /* td_name copy */
+    uint64_t rsvd;
 };
 struct pdf_bt {                                         /* followed by nframes qwords (return addresses, as stored on the stack) */
     uint64_t start_rbp;
@@ -247,7 +252,7 @@ _Static_assert(offsetof(struct pdf_s2, started) == 0 && offsetof(struct pdf_s2, 
                sizeof(struct pdf_s2) == 0x80, "pdf_s2 layout");
 _Static_assert(sizeof(struct pdf_section) == 16 && PDF_OFF_SECTAB + PDF_MAX_SECTIONS * 16u == PDF_HDR_BYTES, "section table fills the header");
 _Static_assert(PDF_OFF_S2 + sizeof(struct pdf_s2) == PDF_OFF_SECTAB, "stage-2 block fills 0x80..0xff");
-_Static_assert(sizeof(struct pdf_regs) == 0xe0 && sizeof(struct pdf_panictext) == 0x110 && sizeof(struct pdf_thread) == 0x38 &&
+_Static_assert(sizeof(struct pdf_regs) == 0x100 && sizeof(struct pdf_panictext) == 0x110 && sizeof(struct pdf_thread) == 0x40 &&
                sizeof(struct pdf_sonyrec) == PDF_SONY_SAVED_LEN + PDF_SONY_REC_LEN + 16 && sizeof(struct pdf_bt) == 24 && sizeof(struct pdf_stack_hdr) == 32 &&
                sizeof(struct pdf_pf_hdr) == 24 && sizeof(struct pdf_notes) == 40, "section body layouts");
 

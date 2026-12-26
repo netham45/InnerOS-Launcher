@@ -425,6 +425,28 @@ static const char *check_name(int c)
     return c >= 0 && c <= PDF_CHECK_CONSUMED ? names[c] : "?";
 }
 
+/* Offers the dump to one receiver from a thread of its own; frees it. */
+static void fcram_offer(const BootForensics *f, unsigned char *dump, size_t length, DumpId id)
+{
+    Sender *s = calloc(1,sizeof(*s));
+    if (!s) { free(dump); return; }
+    s->f = *f; s->dump = dump; s->length = length; s->id = id;
+    int rc = pthread_create(&fcram_thread,NULL,fcram_sender,s);
+    if (rc) { say_error(f,"fcram-dump thread","pthread_create",rc); free(dump); free(s); return; }
+    fcram_thread_started = true;
+}
+
+/* The console went off while the core wrote its dump, before the first header: the region's start is what there is, and it names the fault. */
+static void fcram_cut_off(const BootForensics *f, uint64_t bar)
+{
+    unsigned char *dump = f->fcram_serve ? malloc(FCRAM_FRAME) : NULL;
+    if (!dump) return;
+    if (fcram_read(f,bar,0,dump,FCRAM_FRAME)) { free(dump); return; }
+    DumpId id = {0,0,pdf_crc32_final(pdf_crc32_update(PDF_CRC_INIT,dump,FCRAM_FRAME))};
+    if (consumed_has(f->consumed_file,&id)) free(dump);
+    else fcram_offer(f,dump,FCRAM_FRAME,id);
+}
+
 static void fcram_phase(const BootForensics *f)
 {
     if (!f->read_kernel || !f->kernel_base) { say(f,false,"fcram-dump skipped: no kernel read"); return; }
@@ -435,12 +457,14 @@ static void fcram_phase(const BootForensics *f)
     if (!bar || !kernel_pointer(bar)) { say(f,false,"fcram-dump skipped: BAR mapping is 0x%" PRIx64,bar); return; }
     unsigned char header[PDF_HDR_BYTES];
     if (fcram_read(f,bar,0,header,sizeof(header))) { say(f,false,"fcram-dump header read failed"); return; }
-    if (pdf_ld64(header,PDF_OFF_MAGIC) != PDF_MAGIC) { say(f,false,"fcram-dump none (no LKDPDUMP magic)"); return; }
     uint32_t state = pdf_ld32(header,PDF_OFF_STATE), total = pdf_ld32(header,PDF_OFF_TOTAL_LEN);
+    bool magic = pdf_ld64(header,PDF_OFF_MAGIC) == PDF_MAGIC;
+    if (!magic && state != PDF_STATE_WRITING) { say(f,false,"fcram-dump none (no LKDPDUMP magic)"); return; }
     if ((state != PDF_STATE_COMPLETE && state != PDF_STATE_CONSUMED) || total < PDF_HDR_BYTES || total > PDF_REGION_LEN ||
         pdf_ld32(header,PDF_OFF_VERSION) != PDF_VERSION) {
         say(f,false,"fcram-dump present but not usable: state=0x%08x total_len=%u version=%u seq=%" PRIu64 " (torn or foreign)",state,total,
             pdf_ld32(header,PDF_OFF_VERSION),pdf_ld64(header,PDF_OFF_SEQ));
+        if (state == PDF_STATE_WRITING) fcram_cut_off(f,bar);
         return;
     }
     unsigned char *dump = malloc(total);
@@ -474,12 +498,7 @@ static void fcram_phase(const BootForensics *f)
         id.crc,pdf_ld32(s2,12),pdf_ld32(s2,0),pdf_ld32(s2,4),pdf_ld32(s2,8),pdf_ld32(s2,0x18),pdf_ld32(s2,0x20+4*PDF_S2_ICC),
         consumed ? " already-consumed" : "");
     if (consumed || !f->fcram_serve) { free(dump); return; }
-    Sender *s = calloc(1,sizeof(*s));
-    if (!s) { free(dump); return; }
-    s->f = *f; s->dump = dump; s->length = total; s->id = id;
-    int rc = pthread_create(&fcram_thread,NULL,fcram_sender,s);
-    if (rc) { say_error(f,"fcram-dump thread","pthread_create",rc); free(dump); free(s); return; }
-    fcram_thread_started = true;
+    fcram_offer(f,dump,total,id);
 }
 
 void boot_forensics_join(void)

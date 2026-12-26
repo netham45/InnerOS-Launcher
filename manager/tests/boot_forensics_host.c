@@ -413,8 +413,34 @@ static void test_fcram(const char *dir)
     memset(&out,0,sizeof(out));
     build_dump(k.region,9,PDF_STATE_WRITING);
     bf.boot_id = "f-4";
+    bf.fcram_wait_ms = 200;
     CHECK(boot_forensics_run(&bf));
     CHECK(find_line(&out,"present but not usable: state=0x54495257"));
+    boot_forensics_join();
+
+    /* the console went off before the first header: state WRITING, no magic yet.  The start of the region is handed over once. */
+    memset(&out,0,sizeof(out));
+    memset(k.region,0,PDF_OFF_STATE);
+    bf.boot_id = "f-4b";
+    bf.fcram_wait_ms = 10000;
+    CHECK(boot_forensics_run(&bf));
+    CHECK(find_line(&out,"present but not usable: state=0x54495257") && !find_line(&out,"fcram-dump none"));
+    serving = find_line(&out,"fcram-dump serving seq=0 len=65536");
+    p = serving ? strstr(serving,"tcp port ") : NULL;
+    CHECK(p != NULL);
+    if (p) {
+        Receiver r = {.port = atoi(p+9),.got = calloc(1,PDF_REGION_LEN)};
+        pthread_t t;
+        pthread_create(&t,NULL,receive_dump,&r);
+        pthread_join(t,NULL);
+        boot_forensics_join();
+        CHECK(r.ok && r.length == 0x10000 && !memcmp(r.got,k.region,0x10000));
+        free(r.got);
+    }
+    memset(&out,0,sizeof(out));
+    bf.boot_id = "f-4c";
+    CHECK(boot_forensics_run(&bf));
+    CHECK(find_line(&out,"present but not usable") && !find_line(&out,"serving"));
     memset(&out,0,sizeof(out));
     memset(k.region,0,0x400);
     bf.boot_id = "f-5";
