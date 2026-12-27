@@ -144,7 +144,7 @@ int main(int argc, char **argv)
     if (path_make(startup_path,root,"run") || mkdirs(startup_path,0700))
         return startup_failed("Startup directory",NULL);
     startup_note("Preparing directories",NULL);
-    const char *dirs[] = {"configs","state","disks","logs","core","bin","native/cache","native/pulse","native/log","installer"};
+    const char *dirs[] = {"configs","state","disks","logs","core","bin","native/cache","native/pulse","native/log","installer","tiles"};
     for (size_t i = 0; i < sizeof(dirs)/sizeof(*dirs); ++i) {
         char path[PATH_MAX];
         if (path_make(path,root,"%s",dirs[i]) || mkdirs(path,0700)) return startup_failed("InnerOS directory",NULL);

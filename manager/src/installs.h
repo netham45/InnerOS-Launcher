@@ -33,6 +33,8 @@ int commit_install(Manager *m, const char *id, const char *stage, json_object *c
 json_object *install_profiles(Manager *m);
 /* The display manager's settings file, or NULL when the bundled installer predates automatic login. */
 const char *autologin_config(json_object *profiles, json_object *install);
+/* The picture of a distribution; without a profile, of InnerOS itself. */
+void install_icon(Manager *m, const char *profile, char path[PATH_MAX]);
 bool install_api(Manager *m, Http *r);
 int export_install(Manager *m, Http *r, const char *id, bool check, char error[IO_ERROR]);
 int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR]);

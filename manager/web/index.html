@@ -220,6 +220,38 @@
                 </section>
             </div>
         </section>
+        <section id="apps-panel" class="panel" hidden>
+            <header class="panel-header">
+                <button class="back" type="button" data-back><svg aria-hidden="true"><use href="#back" xlink:href="#back"/></svg> Installations</button>
+                <h1>Pinned apps</h1>
+                <p class="lead">Apps of <span id="apps-name"></span> with a tile of their own on the PS5 dashboard. A tile starts Linux if it isn’t running, then the app.</p>
+            </header>
+            <div class="form-body">
+                <p id="pins-busy" class="lead" role="status" hidden>Tiles can be changed when nothing is running.</p>
+                <ul id="pins" class="usb-list"></ul>
+                <p id="no-pins" class="lead empty-state" hidden>No apps pinned yet. Choose one below.</p>
+                <form id="pin-form" class="usb-section pin-form" hidden>
+                    <h2 id="pin-title"></h2>
+                    <div class="pin-fields">
+                        <canvas id="pin-icon" width="512" height="512" aria-label="Tile picture"></canvas>
+                        <div>
+                            <label class="field">Name on the tile <input name="name" maxlength="96" required></label>
+                            <label class="field">When the app quits <select name="on_quit">
+                                <option value="stay">Stay in Linux</option>
+                                <option value="dashboard">Go back to the PS5 dashboard</option>
+                            </select><small>Linux keeps running in the background either way.</small></label>
+                        </div>
+                    </div>
+                    <div class="actions"><button class="primary" type="submit"></button><button id="pin-cancel" type="button">Cancel</button></div>
+                </form>
+                <section class="usb-section" aria-labelledby="apps-title">
+                    <h2 id="apps-title">Pin an app</h2>
+                    <label class="field">Search <input id="apps-search" type="search" autocomplete="off" spellcheck="false"></label>
+                    <p id="apps-status" class="lead" role="status"></p>
+                    <ul id="apps" class="usb-list"></ul>
+                </section>
+            </div>
+        </section>
         <section id="logs-panel" class="panel wide-panel" hidden>
             <header class="panel-header">
                 <button class="back" type="button" data-back><svg aria-hidden="true"><use href="#back" xlink:href="#back"/></svg> Installations</button>

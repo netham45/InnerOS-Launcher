@@ -157,6 +157,7 @@ int export_install(Manager *m, Http *r, const char *id, bool check, char error[I
     if (field(state,"os_release")) json_object_object_add(clean,"os_release",json_object_get(field(state,"os_release")));
     if (field(state,"autologin")) json_object_object_add(clean,"autologin",json_object_get(field(state,"autologin")));
     json_object_object_add(field(cfg,"dashboard"),"title_id",NULL);
+    json_object_object_del(cfg,"pins");
     snprintf(extra,sizeof(extra),"Content-Disposition: attachment; filename=\"inneros-%s.tar.gz\"\r\n",id);
     int out = dup(r->fd);
     gzFile g = out >= 0 ? gzdopen(out,"wb1") : NULL;
@@ -309,6 +310,7 @@ int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR])
             json_object_object_add(cfg,"id",json_object_new_string(id));
             json_object_object_add(st,"dir",json_object_new_string(path));
             json_object_object_add(dash,"title_id",NULL);
+            json_object_object_del(cfg,"pins");
             json_object_object_del(st,IO_ROOT_SETS);
             /* The PS5 owner turns this on; an archive cannot. */
             json_object_object_del(boot,"share_localhost");

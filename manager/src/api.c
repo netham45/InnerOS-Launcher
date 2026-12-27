@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "installs.h"
 #include "usb.h"
+#include "apps.h"
 #include <dirent.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -265,8 +266,10 @@ void api_dispatch(Manager *m, Http *r)
             json_object_object_add(o,"operation",op);
         }
         pthread_mutex_unlock(&m->lock);
+        json_object *pin = pin_status();
+        if (pin) json_object_object_add(o,"pin",pin);
         api_json(r,200,o); return;
     }
-    if (usb_api(m,r) || install_api(m,r)) return;
+    if (usb_api(m,r) || pins_api(m,r) || install_api(m,r)) return;
     api_error(r,404,"No such API endpoint");
 }

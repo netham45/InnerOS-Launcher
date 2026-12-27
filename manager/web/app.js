@@ -80,14 +80,15 @@ function launchPhase(phase) {
     if (active >= 0) $('run-status').textContent = steps[active].textContent;
     else if (phase === 'collector') $('run-status').textContent = 'Waiting for the PC log collector on port 9634…';
 }
-async function launch(id, name, opener, dashboard = false) {
+/* pin: the title of the pinned app to start in it. */
+async function launch(id, name, opener, dashboard = false, pin = null) {
     $('run-name').textContent = name;
     $('run-actions').hidden = true;
     launchPhase();
     $('run-status').textContent = 'Requesting launch…';
     showPanel('run-panel', opener);
     try {
-        await api('run/' + id, {dashboard});
+        await api(pin ? `pins/${pin}/start` : 'run/' + id, {dashboard});
         let phase, message = '';
         while (panel.id === 'run-panel') {
             const status = await api('status');
@@ -99,7 +100,15 @@ async function launch(id, name, opener, dashboard = false) {
                 launchPhase(phase);
                 if (message) $('run-status').textContent = message;   /* e.g. waiting for the previous session to finish stopping */
             }
-            if (phase === 'ready') {
+            if (phase === 'ready' && pin) {
+                if (status.pin?.title_id !== pin) throw new Error('Another app was started instead.');
+                $('run-status').textContent = status.pin.message;
+                if (status.pin.state === 'failed') throw new Error(status.pin.message);
+                if (status.pin.state !== 'waiting' && status.pin.state !== 'starting') {
+                    $('run-actions').hidden = false;
+                    return;
+                }
+            } else if (phase === 'ready') {
                 $('run-status').textContent = 'Frontend ready. You can close this page.';
                 $('run-actions').hidden = false;
                 return;
@@ -323,6 +332,7 @@ function card(item, status, openDetails) {
         actions.append(button('Export', () => exportInstall(item), status.busy));
     }
     actions.append(button('Edit', ev => edit(item, ev.currentTarget), status.busy));
+    if (complete) actions.append(button('Pinned apps', ev => appsOpen(item, ev.currentTarget)));
     // USB rules change also while the installation runs.
     actions.append(button('USB devices', ev => usbOpen(item, ev.currentTarget)));
     const more = document.createElement('details'), summary = document.createElement('summary');
@@ -384,6 +394,7 @@ async function refresh() {
     managerBusy = status.busy;
     stripeOK = status.stripe_ok;
     updateConvert();
+    if (panel.id === 'apps-panel') renderPins(ls);
     $('new-panel').disabled = $('empty-create').disabled = createSubmit.disabled = managerBusy;
     if (status.swap_gib !== savedSwap) swapInput.value = savedSwap = status.swap_gib;
     if (managerBusy && swapProgress.textContent !== text) swapProgress.textContent = text;
@@ -449,15 +460,18 @@ async function open() {
         $('manager').hidden = $('toolbar').hidden = false;
         if (!profiles) await loadProfiles();
         const installs = await refresh();
-        const deep = location.pathname.match(/^\/run\/([a-z0-9-]+)$/);
+        const deep = location.pathname.match(/^\/(run|app)\/([A-Za-z0-9-]+)$/);
         if (!polling) {
             polling = setInterval(() => refresh().catch(requestError), 3000);
             logs();
         }
         if (deep && !deepLinkHandled) {
             deepLinkHandled = true;
-            const id = deep[1];
-            launch(id, installs.find(item => item.id === id)?.name || id, null, true);
+            const id = deep[2];
+            if (deep[1] === 'app') {
+                const item = installs.find(i => i.pins?.some(p => p.title_id === id));
+                launch(item?.id, item?.pins.find(p => p.title_id === id).name || '', null, true, id);
+            } else launch(id, installs.find(item => item.id === id)?.name || id, null, true);
         }
     } catch(e) {
         // The remembered code has to wait out the wrong-code limit like a typed one.
@@ -565,6 +579,155 @@ $('rotate').onclick = async () => {
     if (!confirm('Generate a new access code? Other devices will have to connect again.')) return;
     try { $('token').textContent = (await api('settings/token', {})).token; notice(null, 'New access code generated.'); }
     catch(e) { requestError(e); }
+};
+/* One installation's pinned apps: its tiles, and the apps that can have one. */
+let appsItem, appsList, pinChoice, pinsRendered;
+const appIcon = (item, app) => `/api/${archivePath(item,'icon')}/${app.kind}/${encodeURIComponent(app.app)}`;
+const sameApp = (a, b) => a.kind === b.kind && a.app === b.app;
+function picture(src, fallback) {
+    const img = document.createElement('img');
+    img.alt = '';
+    img.loading = 'lazy';
+    img.onerror = () => { img.onerror = null; img.src = fallback; };
+    img.src = src;
+    return img;
+}
+const distroIcon = item => `/assets/${artworkProfiles.has(item.distro.profile) ? item.distro.profile : 'inneros'}.png`;
+async function appsOpen(item, opener) {
+    appsItem = item;
+    appsList = pinsRendered = undefined;
+    $('apps-name').textContent = item.name;
+    $('apps-search').value = '';
+    $('apps').replaceChildren();
+    $('apps-status').textContent = 'Reading the installation’s apps…';
+    closePin();
+    showPanel('apps-panel', opener);
+    renderPins([item]);
+    try {
+        const list = await api(archivePath(item,'apps'));
+        if (appsItem !== item) return;
+        appsList = list;
+        renderApps();
+    } catch(e) {
+        if (appsItem === item) $('apps-status').textContent = e.message;
+        if (e.status === 401) requestError(e);
+    }
+}
+function appRow(img, name, about, ...actions) {
+    const row = usbText('li', '', 'usb-item'), head = usbText('div', '', 'app-head'), text = usbText('div', '', 'usb-about'), buttons = usbText('div', '', 'actions');
+    text.append(usbText('h3', name), usbText('small', about));
+    buttons.append(...actions);
+    head.append(img, text, buttons);
+    row.append(head);
+    return row;
+}
+function renderPins(installs) {
+    const item = installs.find(i => i.id === appsItem.id);
+    if (!item || item.error) { showPanel('installations-panel'); return; }
+    const pins = item.pins || [], view = JSON.stringify([pins, managerBusy]);
+    $('pin-form').querySelector('[type="submit"]').disabled = managerBusy;
+    if (view === pinsRendered) return;
+    pinsRendered = view;
+    appsItem = item;
+    $('pins-busy').hidden = !managerBusy;
+    $('no-pins').hidden = pins.length > 0;
+    $('pins').replaceChildren(...pins.map(pin => {
+        const start = button('Start', ev => launch(item.id, pin.name, ev.currentTarget, false, pin.title_id));
+        start.className = 'primary';
+        return appRow(picture(`/api/pins/${pin.title_id}/icon`, distroIcon(item)), pin.name,
+            pin.on_quit === 'dashboard' ? 'Goes back to the PS5 dashboard when it quits' : 'Stays in Linux when it quits',
+            start, button('Edit', () => choosePin(pin), managerBusy), button('Remove', async () => {
+                if (!confirm(`Remove the tile of ${pin.name}? The app stays installed.`)) return;
+                closePin();
+                await action(`pins/${pin.title_id}/delete`, 'Tile removed.');
+            }, managerBusy));
+    }));
+    renderApps();
+}
+function renderApps() {
+    if (!appsList) return;
+    const wanted = $('apps-search').value.trim().toLowerCase();
+    const found = appsList.filter(app => app.name.toLowerCase().includes(wanted));
+    $('apps-status').textContent = !appsList.length ? 'No apps found.' : !found.length ? 'No app has this name.' :
+        `${found.length} app${found.length === 1 ? '' : 's'}. New ones appear here once Linux has saved them to its disk.`;
+    $('apps').replaceChildren(...found.map(app => {
+        const pinned = appsItem.pins?.some(pin => sameApp(pin, app));
+        return appRow(picture(app.icon ? appIcon(appsItem, app) : distroIcon(appsItem), distroIcon(appsItem)), app.name, app.source,
+            button(pinned ? 'Pinned' : 'Pin', () => choosePin(app), pinned || managerBusy));
+    }));
+}
+$('apps-search').oninput = renderApps;
+function loadPicture(src) {
+    return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = src;
+    });
+}
+/* The tile's picture: cover art fills it, an icon stands on a plain ground. */
+async function drawIcon(choice) {
+    const canvas = $('pin-icon'), ctx = canvas.getContext('2d'), side = canvas.width;
+    ctx.fillStyle = '#1b2438';
+    ctx.fillRect(0, 0, side, side);
+    choice.drawn = false;
+    let img;
+    try { img = await loadPicture(appIcon(appsItem, choice.app)); }
+    catch(e) {
+        try { img = await loadPicture(distroIcon(appsItem)); } catch(e2) { return; }
+    }
+    if (pinChoice !== choice) return;
+    // An SVG without a size of its own has none here, either.
+    const w = img.naturalWidth || side, h = img.naturalHeight || side, art = choice.app.kind !== 'desktop';
+    const scale = art ? Math.max(side / w, side / h) : side * .72 / Math.max(w, h);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, (side - w * scale) / 2, art ? 0 : (side - h * scale) / 2, w * scale, h * scale);
+    choice.drawn = true;
+}
+function closePin() {
+    pinChoice = undefined;
+    $('pin-form').hidden = true;
+}
+// app: one from the list, or a pin.
+function choosePin(app) {
+    const form = $('pin-form'), e = form.elements, title = app.title_id;
+    pinChoice = {app, title};
+    $('pin-title').textContent = title ? `Edit ${app.name}` : `Pin ${app.name}`;
+    form.querySelector('[type="submit"]').textContent = title ? 'Update tile' : 'Add to dashboard';
+    e.name.value = app.name;
+    e.on_quit.value = app.on_quit || 'stay';
+    form.hidden = false;
+    pinChoice.drawing = drawIcon(pinChoice);
+    form.scrollIntoView({block:'nearest'});
+    e.name.focus();
+}
+$('pin-cancel').onclick = closePin;
+$('pin-form').onsubmit = async ev => {
+    ev.preventDefault();
+    const choice = pinChoice, item = appsItem, e = ev.target.elements, submit = ev.target.querySelector('[type="submit"]');
+    if (!choice || submit.disabled) return;
+    submit.disabled = true;
+    const {title, app} = choice, pin = {name:e.name.value.trim(), on_quit:e.on_quit.value};
+    if (!title) Object.assign(pin, {kind:app.kind, app:app.app});
+    try {
+        await choice.drawing;
+        const body = [JSON.stringify(pin) + '\n'];
+        if (choice.drawn) {
+            // The PS5 takes pictures without transparency only; the manager makes the file from these pixels.
+            const {data} = $('pin-icon').getContext('2d').getImageData(0, 0, 512, 512), rgb = new Uint8Array(512 * 512 * 3);
+            for (let i = 0, o = 0; i < data.length; i += 4) { rgb[o++] = data[i]; rgb[o++] = data[i + 1]; rgb[o++] = data[i + 2]; }
+            body.push(rgb);
+        }
+        const r = await fetch('/api/' + (title ? `pins/${title}/edit` : archivePath(item,'pins')),
+            {method:'POST', headers:{'X-InnerOS':'1','Content-Type':'application/octet-stream'}, body:new Blob(body)})
+            .catch(() => { throw new Error('InnerOS isn’t answering.'); });
+        if (!r.ok) throw Object.assign(new Error((await r.json()).error), {status:r.status});
+        if (pinChoice === choice) closePin();
+        pinsRendered = undefined;
+        await refresh();
+        notice(null, title ? 'Tile updated.' : 'Added to the PS5 dashboard.');
+    } catch(err) { requestError(err); }
+    finally { submit.disabled = managerBusy; }
 };
 /* One installation's USB devices page: what is plugged in, and its rules. */
 let usbId, usbState, usbStatus, usbRules = [], usbInstalls = [], usbTimer, usbRendered, usbBusy = false;

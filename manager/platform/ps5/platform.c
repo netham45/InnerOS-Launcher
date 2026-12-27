@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "session.h"
+#include "installs.h"
 #include "digest.h"
 #include "fd_census.h"
 #include "console.h"
@@ -73,6 +73,7 @@ static int load_shell_modules(void)
     RESOLVE(system,sceSystemServiceLaunchApp);
     RESOLVE(system,sceSystemServiceLaunchWebBrowser);
     RESOLVE(system,sceSystemServiceGetAppIdOfRunningBigApp);
+    ps5_shell.sceLncUtilSetAppFocus = dlsym(system,"sceLncUtilSetAppFocus");
 
     void *user = open_shell_module("libSceUserService.sprx");
     if (!user) return -1;
@@ -104,46 +105,10 @@ static int32_t resolve_launch_user(void)
     return user;
 }
 
-static const char *title_icon(const char *id, const char *profile)
+int platform_title(Manager *m, const char *title, const char *link, const char *name, const char *icon)
 {
-    static const struct { const char *profile, *file; } logos[] = {
-        {"debian","debian.png"}, {"ubuntu","ubuntu.png"}, {"kubuntu","kubuntu.png"},
-        {"fedora","fedora.png"}, {"bazzite","bazzite.png"}
-    };
-    if (!id) return "inneros.png";
-    if (profile) {
-        for (size_t i = 0; i < sizeof(logos)/sizeof(*logos); ++i)
-            if (!strcmp(profile,logos[i].profile)) return logos[i].file;
-    }
-    return "icon0.png";
-}
-
-int platform_title(Manager *m, const char *title, const char *id, const char *name, const char *profile)
-{
-    char dir[PATH_MAX], path[PATH_MAX], icon_path[PATH_MAX], url[128];
-    snprintf(dir,sizeof(dir),"/user/app/%s/sce_sys",title);
-    if (mkdirs(dir,0755) || path_make(path,dir,"icon0.png") ||
-        path_make(icon_path,m->root,"assets/%s",title_icon(id,profile))) return -1;
-    size_t size;
-    char *icon = read_small(icon_path,1048576,&size);
-    int rc = icon ? atomic_write(path,icon,size,0644) : -1;
-    free(icon);
-    if (rc) return -1;
-    snprintf(url,sizeof(url),"http://127.0.0.1:%u/%s%s",m->cfg.port,id ? "run/" : "",id ? id : "");
-    json_object *param = json_object_new_object(), *loc = json_object_new_object(), *en = json_object_new_object();
-    json_object_object_add(param,"titleId",json_object_new_string(title));
-    json_object_object_add(param,"applicationCategoryType",json_object_new_int(65536));
-    json_object_object_add(param,"deeplinkUri",json_object_new_string(url));
-    json_object_object_add(en,"titleName",json_object_new_string(name));
-    json_object_object_add(loc,"defaultLanguage",json_object_new_string("en-US"));
-    json_object_object_add(loc,"en-US",en);
-    json_object_object_add(param,"localizedParameters",loc);
-    path_make(path,dir,"param.json");
-    const char *s = json_object_to_json_string_ext(param,JSON_C_TO_STRING_PLAIN|JSON_C_TO_STRING_NOSLASHESCAPE);
-    rc = atomic_write(path,s,strlen(s),0644);
-    json_object_put(param);
-    if (rc) return -1;
-    rc = ps5_shell.sceAppInstUtilInitialize();
+    if (title_files(m,"/user/app",title,link,name,icon)) return -1;
+    int rc = ps5_shell.sceAppInstUtilInitialize();
     if (!rc) {
         uint32_t handle;
         int (*install)(const char *,const char *,void *) = NULL;
@@ -157,17 +122,14 @@ int platform_title(Manager *m, const char *title, const char *id, const char *na
     return rc ? -1 : 0;
 }
 
-int platform_untitle(const char *title)
+int platform_untitle(Manager *m, const char *title)
 {
+    (void)m;
     int rc = ps5_shell.sceAppInstUtilInitialize();
     if (!rc) { rc = ps5_shell.sceAppInstUtilAppUnInstall(title); ps5_shell.sceAppInstUtilTerminate(); }
     ps5log("Unregister title %s rc=0x%x",title,rc);
     if (rc) { errno=EIO; return -1; }
-    char path[64];
-    snprintf(path,sizeof(path),"/user/app/%s/sce_sys/param.json",title); unlink(path);
-    snprintf(path,sizeof(path),"/user/app/%s/sce_sys/icon0.png",title); unlink(path);
-    snprintf(path,sizeof(path),"/user/app/%s/sce_sys",title); rmdir(path);
-    snprintf(path,sizeof(path),"/user/app/%s",title); rmdir(path);
+    title_files_remove("/user/app",title);
     return 0;
 }
 
@@ -225,7 +187,9 @@ int platform_init(Manager *m, bool first)
     int user_rc = ps5_shell.sceUserServiceInitialize(NULL);
     ps5log("sceUserServiceInitialize rc=0x%x",user_rc);
     if (ps5_autoload_refresh()<0) ps5log("Could not refresh Payload Manager autoload: %s",strerror(errno));
-    bool registered = !platform_title(m,MAIN_TITLE,NULL,"InnerOS Linux",NULL);
+    char icon[PATH_MAX];
+    install_icon(m,NULL,icon);
+    bool registered = !platform_title(m,MAIN_TITLE,"","InnerOS Linux",icon);
     if (!first) return 0;
     bool launched = false;
     if (registered && !user_rc) {
@@ -317,9 +281,11 @@ static int navigate_home(uint32_t user)
     return launch("pshomeui:navigateToHome?bootCondition=psButton",&param);
 }
 
-static int leave_dashboard_page(uint32_t user, char error[IO_ERROR])
+/* linux_id: the app that may be running, the session's own. */
+static int leave_dashboard_page(uint32_t user, uint32_t linux_id, char error[IO_ERROR])
 {
-    if (ps5_shell.sceSystemServiceGetAppIdOfRunningBigApp() > 0) {
+    int running = ps5_shell.sceSystemServiceGetAppIdOfRunningBigApp();
+    if (running > 0 && (uint32_t)running != linux_id) {
         snprintf(error,IO_ERROR,"Close the running foreground app before launching Linux");
         return -1;
     }
@@ -344,12 +310,12 @@ static int leave_dashboard_page(uint32_t user, char error[IO_ERROR])
         views = (Webviews){0};
         if (ps5_process_walk(webview_process,&views)) break;
         if (!views.count) {
-            ps5log("Dashboard web view closed before compositor launch (pid=%d)",browser);
+            ps5log("Dashboard web view closed (pid=%d)",browser);
             return 0;
         }
         usleep(100000);
     } while (mono_ms()<deadline);
-    snprintf(error,IO_ERROR,"ShellUI did not close the dashboard web view; Linux was not launched");
+    snprintf(error,IO_ERROR,"ShellUI did not close the dashboard web view; Linux was not opened");
     return -1;
 }
 
@@ -396,7 +362,7 @@ pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
     }
     if (dashboard) {
         char detail[IO_ERROR];
-        if (leave_dashboard_page((uint32_t)user,detail)) {
+        if (leave_dashboard_page((uint32_t)user,0,detail)) {
             log_line(logs,"manager","error",detail);
             snprintf(error,IO_ERROR,"%s",detail);
             return -1;
@@ -433,6 +399,31 @@ pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
     return hbldr_launch(IO_ROOT "/native",l->target,STDERR_FILENO,argv,env,(uint32_t)user);
 }
 int platform_alive(pid_t pid) { return pid>0 && (!kill(pid,0) || errno==EPERM); }
+int platform_show(Manager *m, pid_t pid, char error[IO_ERROR])
+{
+    (void)m;
+    struct AppInfo info = {0};
+    int32_t user = resolve_launch_user();
+    if (user < 0) { snprintf(error,IO_ERROR,"%s",select_profile); return -1; }
+    if (sceKernelGetAppInfo(pid,&info) || strncmp(info.title_id,CONTAINER_TITLE,sizeof(info.title_id))) {
+        snprintf(error,IO_ERROR,"Linux is not running"); return -1;
+    }
+    if (leave_dashboard_page((uint32_t)user,info.app_id,error)) return -1;
+    /* As the shell does it (SceShellCore 10.60, LncManager::setAppFocus): it resumes the app if it's suspended, then gives it the screen. */
+    int rc = ps5_shell.sceLncUtilSetAppFocus ? ps5_shell.sceLncUtilSetAppFocus(info.app_id,0,0) : -1;
+    ps5log("Show Linux app=0x%x rc=0x%x",info.app_id,(unsigned)rc);
+    if (rc >= 0) return 0;
+    snprintf(error,IO_ERROR,"Could not bring Linux to the front (0x%x)",(unsigned)rc);
+    return -1;
+}
+int platform_home(Manager *m)
+{
+    (void)m;
+    int32_t user = resolve_launch_user();
+    int rc = user < 0 ? user : navigate_home((uint32_t)user);
+    ps5log("Back to the dashboard rc=0x%x",(unsigned)rc);
+    return rc < 0 ? -1 : 0;
+}
 int platform_close(Manager *m, pid_t pid)
 {
     struct AppInfo info = {0};

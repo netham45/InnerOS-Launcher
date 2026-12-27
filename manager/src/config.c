@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "root.h"
 #include "usb.h"
+#include "apps.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <inttypes.h>
@@ -337,7 +338,7 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
     const char *k = "schema", *s;
     const char *letters = "abcdefghijklmnopqrstuvwxyz0123456789-";
 #define CHECK(key, cond) do { k = key; if (!(cond)) goto bad; } while (0)
-    if (!allowed(o, "schema id name distro hostname timezone user storage memory boot network dashboard venus_profile usb", error, "installation")) return -1;
+    if (!allowed(o, "schema id name distro hostname timezone user storage memory boot network dashboard venus_profile usb pins", error, "installation")) return -1;
     CHECK("schema", range(o, "schema", 1, 1));
     CHECK("id", valid_id(string_field(o, "id")) && !strcmp(string_field(o, "id"), id));
     CHECK("name", safe_text(string_field(o, "name"), 96, false));
@@ -410,6 +411,12 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
         if (!usb_rules_valid(usb,error)) return -1;
         /* An installation without rules stays readable by a manager without USB support. */
         if (!json_object_array_length(field(usb,"rules"))) json_object_object_del(o,"usb");
+    }
+    json_object *pins;
+    if (json_object_object_get_ex(o,"pins",&pins)) {
+        if (!pins_valid(pins,error)) return -1;
+        /* As for usb: without pins, a manager that doesn't know them can read the installation. */
+        if (!json_object_array_length(pins)) json_object_object_del(o,"pins");
     }
     json_object_object_del(o, "network");
     /* Earlier launchers split memory into video memory and system RAM (memory.vram_mib, memory.system_ram_gib).  System RAM and GPU memory are

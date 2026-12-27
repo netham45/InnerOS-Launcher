@@ -14,7 +14,7 @@ HOST_LIBS := -lyaml -ljson-c -lcrypto -larchive -lz -pthread
 COMMON := $(wildcard manager/src/*.c)
 HOST := manager/platform/host/platform.c
 HEADERS := $(wildcard manager/src/*.h)
-ASSETS := manager/web/assets.S manager/web/index.html manager/web/app.js manager/web/app.css
+ASSETS := manager/web/assets.S manager/web/index.html manager/web/app.js manager/web/app.css manager/src/pin-helper.sh
 PS5_PLATFORM := manager/platform/ps5
 PS5_VENDOR := $(PS5_PLATFORM)/vendor
 KERNEL ?= $(HOME)/lkl-kernel
@@ -40,6 +40,11 @@ test-usb: $(BUILD)/host/usb-manager
 ifneq ($(USBIPD),)
 	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/usb.py $(BUILD)/host/usb-manager $(USBIPD)
 endif
+
+# The disk images are made with mkfs.ext4 -d; the window sessions are stand-ins.
+.PHONY: test-pins
+test-pins: $(BUILD)/host/inneros-manager
+	PYTHONDONTWRITEBYTECODE=1 python3 manager/tests/pins.py $(BUILD)/host/inneros-manager
 
 .PHONY: test-diagnostics-kernel
 test-diagnostics-kernel: $(BUILD)/host/diag-kernel-test

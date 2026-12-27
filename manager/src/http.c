@@ -274,7 +274,8 @@ static void route(Manager *m, Http *r)
     char *qs = strchr(r->target,'?');
     if (qs) *qs++ = 0;
     const char *path = r->target;
-    if (get && (!strcmp(path,"/") || (!strncmp(path,"/run/",5) && valid_id(path+5)))) {
+    if (get && (!strcmp(path,"/") || (!strncmp(path,"/run/",5) && valid_id(path+5)) ||
+        (!strncmp(path,"/app/INOS2",10) && strspn(path+10,"0123456789") == 4 && !path[14]))) {
         http_send(r,200,"text/html; charset=utf-8",ui_html,(size_t)(ui_html_end-ui_html),NULL); return;
     }
     if (get && !strcmp(path,"/app.js")) {

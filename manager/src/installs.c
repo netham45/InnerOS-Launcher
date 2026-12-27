@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "root.h"
+#include "apps.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -828,38 +829,27 @@ static int convert(Manager *m, json_object *cfg, const char *yaml, char error[IO
     return -1;
 }
 
+void install_icon(Manager *m, const char *profile, char path[PATH_MAX])
+{
+    static const char *const pictures[] = {"debian","ubuntu","kubuntu","fedora","bazzite"};
+    const char *file = profile ? "icon0" : "inneros";
+    for (size_t i = 0; profile && i < sizeof(pictures)/sizeof(*pictures); ++i) if (!strcmp(profile,pictures[i])) file = pictures[i];
+    path_make(path,m->root,"assets/%s.png",file);
+}
+
 static int dashboard(Manager *m, const char *id, json_object *c, const char *yaml, char error[IO_ERROR])
 {
     json_object *dash = field(c,"dashboard");
     const char *existing = string_field(dash,"title_id");
-    char title[10], dir[PATH_MAX];
+    char title[10], link[80], icon[PATH_MAX];
     if (existing) strcpy(title,existing);
-    else {
-        bool inuse[10000] = {0};
-        path_make(dir,m->root,"configs");
-        DIR *d = opendir(dir);
-        if (!d) goto fail;
-        for (struct dirent *ent; (ent=readdir(d));) {
-            size_t n = strlen(ent->d_name);
-            if (n < 6 || strcmp(ent->d_name+n-5,".yaml")) continue;
-            char path[PATH_MAX], problem[IO_ERROR];
-            if (path_make(path,dir,"%s",ent->d_name)) continue;
-            json_object *item = yaml_parse(path,problem);
-            const char *t = string_field(field(item,"dashboard"),"title_id");
-            if (t && strlen(t) == 9 && !strncmp(t,"INOS1",5) && strspn(t+5,"0123456789") == 4) inuse[atoi(t+5)] = true;
-            json_object_put(item);
-        }
-        closedir(d);
-        unsigned i = 0;
-        while (i < 10000 && inuse[i]) ++i;
-        if (i == 10000) { errno = ENOSPC; goto fail; }
-        snprintf(title,sizeof(title),"INOS1%04u",i);
-    }
-    const char *profile = string_field(field(c,"distro"),"profile");
-    if (platform_title(m,title,id,string_field(c,"name"),profile)) goto fail;
+    else if (title_allocate(m,"INOS1",title)) goto fail;
+    snprintf(link,sizeof(link),"run/%s",id);
+    install_icon(m,string_field(field(c,"distro"),"profile"),icon);
+    if (platform_title(m,title,link,string_field(c,"name"),icon)) goto fail;
     json_object_object_add(dash,"title_id",json_object_new_string(title));
     if (!install_save(yaml,c)) return 0;
-    if (!existing) platform_untitle(title);
+    if (!existing) platform_untitle(m,title);
 fail:
     snprintf(error,IO_ERROR,"Could not register the dashboard title: %s",strerror(errno));
     return -1;
@@ -950,7 +940,7 @@ bool install_api(Manager *m, Http *r)
             const char *title = string_field(field(c,"dashboard"),"title_id");
             const char *dir = string_field(field(c,"storage"),"dir");
             path_make(path,m->root,"state/%s.json",id);
-            if ((title && platform_untitle(title)) || remove_images(dir) || (unlink(path) && errno != ENOENT) || install_unlink(yaml))
+            if ((title && platform_untitle(m,title)) || pins_remove_tiles(m,c) || remove_images(dir) || (unlink(path) && errno != ENOENT) || install_unlink(yaml))
                 snprintf(error,IO_ERROR,"Could not delete installation: %s",strerror(errno));
             else rc = 0;
         }

@@ -658,7 +658,7 @@ static int reserve(Manager *m, const char *id, const char *operation, char error
     if (!problem) {
         m->busy = true; snprintf(m->active,sizeof(m->active),"%s",id);
         m->operation = operation;
-        if (run) { m->message[0] = 0; m->phase = RUN_LINUX; }
+        if (run) { m->message[0] = 0; m->phase = RUN_LINUX; ++m->runs; }
     }
     pthread_mutex_unlock(&m->lock);
     if (problem) snprintf(error,IO_ERROR,"%s",problem);
@@ -871,7 +871,7 @@ int session_run_reserved(Manager *m, const char *id, bool install, bool dashboar
     path_make(path,m->root,"configs/%s.yaml",id);
     r->config = install_yaml(path,m->root,id,error);
     if (!r->config) goto fail;
-    r->dashboard = dashboard && string_field(field(r->config,"dashboard"),"title_id");
+    r->dashboard = dashboard && (string_field(field(r->config,"dashboard"),"title_id") || field(r->config,"pins"));
     path_make(path,m->root,"state/%s.json",id);
     r->state = json_file(path);
     if (!r->state) {

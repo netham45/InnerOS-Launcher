@@ -33,6 +33,7 @@ extern struct Ps5Shell {
     int (*sceSystemServiceLaunchWebBrowser)(const char *);
     int (*sceSystemServiceLaunchApp)(const char *, char **, Ps5LaunchContext *);
     int (*sceSystemServiceGetAppIdOfRunningBigApp)(void);
+    int (*sceLncUtilSetAppFocus)(uint32_t app, uint64_t check_flag, uint64_t context);
 } ps5_shell;
 
 int sceUserServiceInitialize(void *param);

@@ -74,6 +74,46 @@ unchanged. The page shows the switch, and the API accepts `true`, when the profi
 to that launch's kernel command line. It takes up to about 460 characters there, so a long additional command line
 is refused at launch until it is shortened.
 
+## Pinned apps
+
+**Pinned apps** on an installation's entry gives its programs tiles of their own on the PS5 dashboard: everything in
+the Linux menu (Flatpaks and Snaps included) and installed Steam games. The list is read from the installation's
+disk, so Linux doesn't have to run for it. The name can be changed, and the program's icon becomes the tile's picture.
+
+Pressing a tile:
+
+- **Linux is stopped:** it starts, and the app follows as soon as a desktop is on the screen. Without automatic login that is
+  after you have logged in, however long that takes.
+- **This installation is running:** the app starts in the desktop that is open, for whoever is logged in. A locked
+  screen stays locked.
+- **Another installation is running, or InnerOS is busy:** the page says so, and nothing else happens.
+
+**When the app quits** is a choice of each pin: stay in Linux, or go back to the PS5 dashboard. Linux keeps running in
+the background then. Only the tile pressed last is waited for and followed. Closing the desktop together with the app never leaves Linux.
+
+A Snap's icon is inside the Snap, so its tile shows the distribution's picture.
+
+Nothing is written into Linux. The app starts as a unit of the logged-in user's own systemd (without systemd, like a
+program of the open desktop). A game starts through Steam, which may want a login or an update first.
+
+Tiles are added, changed and removed while nothing is running. Deleting an installation removes its tiles. An export
+has no pins. The pins (at most 32) are in `configs/<id>.yaml`, which a manager without this feature can't read:
+remove them before a downgrade.
+
+```yaml
+pins:
+  - {title_id: "INOS20000", kind: "desktop", app: "org.kde.kate.desktop", name: "Kate", on_quit: "stay"}
+  - {title_id: "INOS20001", kind: "steam", app: "750920", name: "Shadow of the Tomb Raider", on_quit: "dashboard"}
+```
+
+`kind` is `desktop` (`app` is the `.desktop` file's path below its `applications` folder), `steam`, or `steam-flatpak` for the
+Flatpak Steam's games. The tile's picture is in `tiles/<title_id>.png`.
+
+API: `GET /api/installs/<id>/apps`, `GET /api/installs/<id>/icon/<kind>/<app>` (the app URL-encoded),
+`POST /api/installs/<id>/pins`, and `POST /api/pins/<title_id>/start`, `/edit` and `/delete`. Adding and editing take one line of
+JSON (`kind`, `app`, `name`, `on_quit`; for an edit only the last two), then optionally the picture as 512 × 512 RGB
+pixels. `GET /api/status` has the pin started last under `pin`. Test: `make test-pins`.
+
 ## Per-install Venus profiling
 
 **Edit installation → Venus profiling (diagnostic)** is off by default.

@@ -201,3 +201,13 @@ input, select { color: var(--text); font: inherit; }
     .setting-row > span { flex-basis: 70%; }
     .setting-row input[type="text"] { flex-basis: 100%; width: 100%; margin: .4rem 0 0; }
 }
+
+.app-head { display: flex; align-items: center; }
+.app-head > img { width: 2.6rem; height: 2.6rem; margin-right: .8rem; object-fit: contain; flex: none; }
+.app-head > .usb-about { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+.app-head > .actions { margin: 0 -.25rem 0 .5rem; justify-content: flex-end; }
+.pin-form { margin-top: 1.4rem; }
+.pin-fields { display: flex; flex-wrap: wrap; margin-top: .7rem; }
+.pin-fields > div { flex: 1 1 14rem; min-width: 0; }
+.pin-fields .field + .field { margin-top: .7rem; }
+#pin-icon { width: 9rem; height: 9rem; margin: 0 1.1rem .7rem 0; border-radius: .6rem; border: 1px solid var(--edge); }

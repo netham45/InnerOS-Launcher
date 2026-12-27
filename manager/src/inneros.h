@@ -96,6 +96,7 @@ typedef struct Manager {
     bool pc_listening;     /* the manager's own 9634 listener for the PC is open */
     bool exiting, upgrade_pending, busy;
     RunPhase phase;
+    unsigned runs;             /* sessions started so far: tells one from the next */
     char active[64], message[IO_ERROR];
     const char *operation, *storage_step;
     uint64_t storage_done, storage_total;

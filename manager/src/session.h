@@ -43,8 +43,15 @@ int platform_load(const char *path, bool confirm_spawn);
 pid_t platform_compositor(const Launch *launch, bool dashboard, char error[IO_ERROR]);
 int platform_alive(pid_t pid);
 int platform_close(Manager *m, pid_t pid);
-int platform_title(Manager *m, const char *title, const char *id, const char *name, const char *profile);
-int platform_untitle(const char *title);
+/* A dashboard tile that opens link, a path of the manager's page; icon is the file with its picture. */
+int platform_title(Manager *m, const char *title, const char *link, const char *name, const char *icon);
+int platform_untitle(Manager *m, const char *title);
+/* Its files in the apps folder of either platform. */
+int title_files(Manager *m, const char *apps, const char *title, const char *link, const char *name, const char *icon);
+void title_files_remove(const char *apps, const char *title);
+/* Brings the running session (its compositor) to the front, or the dashboard; the session goes on either way. */
+int platform_show(Manager *m, pid_t pid, char error[IO_ERROR]);
+int platform_home(Manager *m);
 int platform_autoload(int request); /* -1=query, 0=disable, 1=enable; returns enabled or -1 */
 
 int loader_request(const char *blob, const char *config);

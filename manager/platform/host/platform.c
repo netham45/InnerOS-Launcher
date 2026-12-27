@@ -105,10 +105,29 @@ pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
 int platform_alive(pid_t pid) { return pid > 0 && (!kill(pid,0) || errno == EPERM); }
 int platform_close(Manager *m, pid_t pid) { (void)m; return kill(pid,SIGKILL); }
 
-int platform_title(Manager *m, const char *title, const char *id, const char *name, const char *profile)
+/* A folder and a list stand in for the PS5's apps and its dashboard. */
+int platform_title(Manager *m, const char *title, const char *link, const char *name, const char *icon)
 {
-    (void)m; (void)title; (void)id; (void)name; (void)profile;
-    errno = ENOTSUP; return -1;
+    char apps[PATH_MAX];
+    return path_make(apps,m->root,"app") || title_files(m,apps,title,link,name,icon) ? -1 : 0;
 }
-int platform_untitle(const char *title) { (void)title; errno = ENOTSUP; return -1; }
+int platform_untitle(Manager *m, const char *title)
+{
+    char apps[PATH_MAX];
+    if (path_make(apps,m->root,"app")) return -1;
+    title_files_remove(apps,title);
+    return 0;
+}
+static int shell(Manager *m, const char *what)
+{
+    char path[PATH_MAX];
+    if (path_make(path,m->root,"run/shell")) return -1;
+    int fd = open(path,O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC,0600);
+    if (fd < 0) return -1;
+    int rc = fd_write(fd,what,strlen(what));
+    close(fd);
+    return rc;
+}
+int platform_show(Manager *m, pid_t pid, char error[IO_ERROR]) { (void)pid; (void)error; return shell(m,"linux\n"); }
+int platform_home(Manager *m) { return shell(m,"dashboard\n"); }
 int platform_autoload(int request) { (void)request; errno = ENOTSUP; return -1; }
