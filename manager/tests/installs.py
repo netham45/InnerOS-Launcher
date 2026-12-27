@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import base64
+import configparser
 from contextlib import contextmanager
 import errno
 import hashlib
@@ -7,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import signal
 import socket
 import struct
@@ -279,9 +282,10 @@ def check_archive(root, port):
     assert not list(root.glob('swap.img*')) and json.loads((root/'manager.yaml').read_text())['swap_gib'] == 0
 
 
-def check_create(root, port, images, ident, profile, minimum, size=None, part=8, count=None):
+def check_create(root, port, images, ident, profile, minimum, size=None, part=8, count=None, autologin=None):
     form = dict(id=ident,name='New',hostname=ident,username='inneros',password='SecretPassword',profile=profile,
                 location='internal',disk_gib=minimum,packages=['htop','curl'])
+    if autologin is not None: form['autologin'] = autologin
     code, _, body = request(LOCAL,port,'/api/installs','POST',dict(form,disk_gib=minimum-1),**HEAD)
     assert code == 409 and f'{profile} requires at least {minimum} GiB' in json.loads(body)['error']
     assert request(LOCAL,port,'/api/installs','POST',dict(form,disk_gib=size or minimum),**HEAD)[0] == 202
@@ -302,8 +306,76 @@ def check_create(root, port, images, ident, profile, minimum, size=None, part=8,
     assert not (disk/'swap.img').exists()
     data = verify_config(disk/'config.raw',images)
     assert json.loads(data)['profile']==profile and b'SecretPassword' not in (root/f'configs/{ident}.yaml').read_bytes()
+    # an installer that knows the option always gets an explicit choice; an older one must not see the field
+    supported = 'autologin_config' in json.loads((root/'installer/profiles.json').read_text())['profiles'][profile]
+    assert json.loads(data)['user'].get('autologin') is (bool(autologin) if supported else None)
+    assert json.loads((root/f'configs/{ident}.yaml').read_text())['user'].get('autologin', False) is bool(autologin)
+    assert json.loads(state.read_text())['autologin'] is bool(autologin)
     assert (disk/'result.raw').stat().st_size==1049088
     return data
+
+
+def autologin_dropin(recipe):
+    """The display manager drop-in on the recipe's kernel command line, or None."""
+    line = next(l for l in recipe.splitlines() if l.startswith('cmdline.extra='))
+    key = 'systemd.set_credential_binary=systemd.unit-dropin.display-manager.service:'
+    return base64.b64decode(line.split(key)[1],validate=True).decode() if key in line else None
+
+
+def apply_dropin(dropin, file, directory):
+    """Runs the drop-in's command on a copy of the display manager's file, as systemd would."""
+    command, = re.fullmatch(r"\[Service\]\nExecStartPre=-\+sh -c '([^'%\\]*)'\n",dropin).groups()
+    local = directory/file.lstrip('/')
+    command = command.replace('$$','$').replace(str(Path(file).parent),str(local.parent)).replace('ExecStartPre=','')
+    assert str(local) in command
+    subprocess.run(['sh','-c',command],check=True)
+    return local.read_text()
+
+
+def check_autologin(root, port, session_helper):
+    post = lambda ident, body: request(LOCAL,port,f'/api/installs/{ident}/edit','POST',dict(name='New',extra_cmdline='')|body,**HEAD)
+    def recipe(ident, applied):
+        return subprocess.check_output([session_helper,'recipe',str(root),str(root/f'configs/{ident}.yaml'),'true','0','run'],
+                                       text=True,env={**os.environ,**({'RECIPE_AUTOLOGIN':'1'} if applied else {})})
+    form = dict(id='refused',name='New',hostname='refused',username='inneros',password='SecretPassword',profile='arch',
+                location='internal',disk_gib=40,packages=[])
+    for profile, value in (('arch',True),('debian',1),('debian',None)):
+        assert request(LOCAL,port,'/api/installs','POST',dict(form,profile=profile,autologin=value),**HEAD)[0] == 409
+        assert not (root/'configs/refused.yaml').exists()
+    assert post('new-arch',dict(autologin=True))[0] == 409 and post('new-arch',dict(autologin=False))[0] == 204
+    assert post('new',dict(autologin='true'))[0] == 409
+
+    stock = '# GDM configuration storage\n\n[daemon]\n#  AutomaticLoginEnable = true\nWaylandEnable=true\n\n[security]\n'
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        guest = Path(tmp)
+        gdm = guest/'etc/gdm3/daemon.conf'; gdm.parent.mkdir(parents=True); gdm.write_text(stock)
+        assert autologin_dropin(recipe('new',False)) is None          # nothing changed: nothing is sent
+        assert post('new',dict(autologin=True))[0] == 204
+        assert post('new',{})[0] == 204                                # omitted: unchanged
+        assert autologin_dropin(recipe('new',True)) is None
+        on = autologin_dropin(recipe('new',False))
+        for _ in range(2):                                             # sent again after an unclean end: the same result
+            text = apply_dropin(on,'/etc/gdm3/daemon.conf',guest)
+            parsed = configparser.ConfigParser(); parsed.optionxform = str; parsed.read_string(text)
+            assert dict(parsed['daemon']) == dict(AutomaticLoginEnable='True',AutomaticLogin='inneros',WaylandEnable='true'), text
+            assert '#  AutomaticLoginEnable = true\n' in text and '[security]\n' in text
+        assert post('new',dict(autologin=True,extra_cmdline='x'*300))[0] == 204
+        assert 'leaves no room to change automatic login' in recipe('new',False)
+        assert 'cmdline.extra='+'x'*300+'\n' in recipe('new',True)
+        assert post('new',dict(autologin=False,extra_cmdline='quiet'))[0] == 204
+        assert 'autologin' not in json.loads((root/'configs/new.yaml').read_text())['user']
+        assert 'cmdline.extra=quiet systemd.set_credential_binary=' in recipe('new',True)
+        text = apply_dropin(autologin_dropin(recipe('new',True)),'/etc/gdm3/daemon.conf',guest)
+        assert text == stock.replace('[daemon]\n','[daemon]\nAutomaticLoginEnable=False\n')
+
+        kde = '/etc/sddm.conf.d/kde_settings.conf'                     # the file does not exist until something sets it
+        assert autologin_dropin(recipe('new-kodi',True)) is None
+        text = apply_dropin(autologin_dropin(recipe('new-kodi',False)),kde,guest)
+        assert sorted(text.split()) == ['Session=plasma.desktop','User=inneros','[Autologin]'] and text.startswith('[Autologin]\n')
+        (guest/kde.lstrip('/')).write_text(text+'Relogin=false\n\n[Theme]\nCurrent=breeze\n')
+        assert post('new-kodi',dict(autologin=False))[0] == 204
+        text = apply_dropin(autologin_dropin(recipe('new-kodi',True)),kde,guest)
+        assert sorted(text.split()) == ['Current=breeze','Relogin=false','Session=','User=','[Autologin]','[Theme]'], text
 
 
 def part_sizes(gib, stripe, part=8, count=None):
@@ -616,14 +688,16 @@ def main(exe, helper, images, session_helper):
             (root/'core/lkl-core-ps5.blob').write_bytes(struct.pack('<8sHHI80x32s',b'PS5BLB1',1,1,128,bytes(range(32))))
             (root/'installer/provisioner.squashfs').write_bytes(b'fixture')
             profiles = {name:{'minimum_disk_gib':40} for name in ('arch','kodi','retroarch')}
-            profiles['debian'] = {'minimum_disk_gib':24}
+            profiles['debian'] = {'minimum_disk_gib':24,'autologin_config':'/etc/gdm3/daemon.conf'}
+            profiles['kodi']['autologin_config'] = '/etc/sddm.conf.d/kde_settings.conf'
             (root/'installer/profiles.json').write_text(json.dumps({'profiles':profiles}))
             code, _, body = request(LOCAL,port,'/api/profiles')
             assert code == 200 and json.loads(body) == profiles
             check_create(root,port,images,'new-arch','arch',40)
-            check_create(root,port,images,'new-kodi','kodi',40)
-            check_create(root,port,images,'new-retroarch','retroarch',40)
+            check_create(root,port,images,'new-kodi','kodi',40,autologin=True)
+            check_create(root,port,images,'new-retroarch','retroarch',40,autologin=False)
             data = check_create(root,port,images,'new','debian',24)
+            check_autologin(root,port,session_helper)
             d = root/'disks/new'
             c=json.loads((root/'configs/new.yaml').read_text()); c['distro']['profile']='bazzite'
             test=root/'bz.json'; test.write_text(json.dumps(c))

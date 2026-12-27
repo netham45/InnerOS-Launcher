@@ -125,11 +125,12 @@ const fields = (f, names) => Object.fromEntries(names.map(name => {
     const e = f.elements[name];
     return [name, e.type === 'checkbox' ? e.checked : ['number','range'].includes(e.type) ? e.valueAsNumber : e.value];
 }));
-const editNames = ['name','extra_cmdline','venus_profile','share_localhost'];
+const editNames = ['name','extra_cmdline','venus_profile','autologin','share_localhost'];
 function editValues(item) {
     return {
         name:item.name,
         extra_cmdline:item.boot.extra_cmdline, venus_profile:item.venus_profile ?? '',
+        autologin:item.user.autologin === true,
         share_localhost:item.boot.share_localhost === true
     };
 }
@@ -137,6 +138,8 @@ function edit(item, opener) {
     editing = item;
     const form = $('edit'), e = form.elements, values = editValues(item);
     for (const k of editNames) e[k][e[k].type === 'checkbox' ? 'checked' : 'value'] = values[k];
+    // An installer without the option cannot say which file to change; switching it off stays possible.
+    e.autologin.closest('label').hidden = !profiles?.[item.distro.profile]?.autologin_config && !values.autologin;
     $('disk-size').value = `${item.storage.disk_gib} GiB`;
     updateConvert();
     $('edit-name').textContent = item.name;
@@ -227,6 +230,7 @@ function profileChoice() {
     f.disk_gib.min = minimum;
     if (f.disk_gib.valueAsNumber < minimum) f.disk_gib.value = minimum;
     f.packages.disabled = bazzite;
+    f.autologin.disabled = f.autologin.closest('label').hidden = !profiles[f.profile.value].autologin_config;
 }
 async function loadProfiles() {
     try {
@@ -240,6 +244,7 @@ $('create').onsubmit = async ev => {
     ev.preventDefault();
     if (createSubmit.disabled) return;
     const f = ev.target, data = fields(f,['id','name','hostname','username','password','profile','location','disk_gib']);
+    data.autologin = f.elements.autologin.checked && !f.elements.autologin.disabled;
     data.packages = f.elements.packages.disabled ? [] : [...new Set(f.elements.packages.value.trim().split(/\s+/).filter(Boolean))];
     try {
         await api('installs',data);

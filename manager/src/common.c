@@ -254,6 +254,19 @@ int loop_bind_probe(unsigned port)
     return rc;
 }
 
+const char base64_digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+void base64(const void *data, size_t n, char *out)
+{
+    const unsigned char *s = data;
+    for (size_t i = 0; i < n; i += 3) {
+        unsigned a = s[i], b = i+1 < n ? s[i+1] : 0, c = i+2 < n ? s[i+2] : 0;
+        *out++ = base64_digits[a>>2]; *out++ = base64_digits[(a&3)*16+(b>>4)];
+        *out++ = i+1 < n ? base64_digits[(b&15)*4+(c>>6)] : '='; *out++ = i+2 < n ? base64_digits[c&63] : '=';
+    }
+    *out = 0;
+}
+
 int random_bytes(void *data, size_t size)
 {
 #ifdef INNEROS_PS5

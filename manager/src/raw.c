@@ -61,7 +61,7 @@ end:
     return o;
 }
 
-int provision_config(json_object *install, const char *password, const char *dir)
+int provision_config(json_object *install, const char *password, bool autologin_field, const char *dir)
 {
     char hash[128], path[PATH_MAX];
     if (password_hash(password,hash)) return -1;
@@ -79,7 +79,10 @@ int provision_config(json_object *install, const char *password, const char *dir
     ADD(c,"schema_version",json_object_new_int(1));
     ADD(t,"allow_format",json_object_new_boolean(true)); ADD(t,"device",json_object_new_string("/dev/vdc"));
     ADD(c,"target",t); ADD(c,"timezone",json_object_get(field(install,"timezone")));
-    ADD(u,"admin",json_object_get(field(user,"admin"))); ADD(u,"name",json_object_get(field(user,"name")));
+    ADD(u,"admin",json_object_get(field(user,"admin")));
+    /* Installers without the field reject it. */
+    if (autologin_field) ADD(u,"autologin",json_object_new_boolean(json_object_get_boolean(field(user,"autologin"))));
+    ADD(u,"name",json_object_get(field(user,"name")));
     ADD(u,"password_hash",json_object_new_string(hash));
     ADD(u,"ssh_authorized_keys",json_object_get(field(user,"ssh_authorized_keys")));
     ADD(c,"user",u);
@@ -165,6 +168,7 @@ int provision_result(json_object *install, json_object *state, char error[IO_ERR
     if (ok) {
         json_object_object_add(state,"boot",json_object_get(boot));
         json_object_object_add(state,"os_release",json_object_get(field(r,"os_release")));
+        json_object_object_add(state,"autologin",json_object_new_boolean(json_object_get_boolean(field(field(install,"user"),"autologin"))));
         json_object_object_del(state,"error");
     } else {
         snprintf(error,IO_ERROR,"%s",ver && status && !strcmp(status,"failed") && reported ? reported : "Provisioner did not return a matching complete result");

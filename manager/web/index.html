@@ -90,6 +90,7 @@
                         <label class="field">Linux password <input type="password" name="password" required autocomplete="new-password" maxlength="256"></label>
                         <label class="field full">Additional packages <input name="packages"><small>Separate package names with spaces. Not available for Bazzite.</small></label>
                     </div>
+                    <label class="setting-row"><span>Log in automatically<small>Off by default. On: Linux goes straight to the desktop without asking for the password. You can change this later under Edit.</small></span><input name="autologin" type="checkbox" class="switch"></label>
                 </fieldset>
                 <fieldset>
                     <legend>Storage</legend>
@@ -125,6 +126,7 @@
                     <label class="field full">Additional kernel command line <input name="extra_cmdline" maxlength="674"><small>Append these arguments when Linux boots.</small></label>
                     <label class="field full">Venus profiling (diagnostic) <input name="venus_profile"><small>Leave blank for off. 0 1 0 = PC samples only; 64 1 0 = also time every 64th batch; 0 0 0 1 = pool census.</small></label>
                 </div>
+                <label class="setting-row"><span>Log in automatically<small>Linux goes straight to the desktop without asking for the password. A change applies on the next launch.</small></span><input name="autologin" type="checkbox" class="switch"></label>
                 <label class="setting-row"><span>Share the PS5’s localhost<small>Off by default. On: Linux reaches the PS5’s own services (elfldr, Payload Manager, InnerOS manager) at 127.0.0.1. Security risk: any program in Linux can then run code as root on the PS5. Applies on the next launch.</small></span><input name="share_localhost" type="checkbox" class="switch"></label>
                 <div class="actions"><button class="primary" type="submit">Save changes</button><button type="button" data-back>Cancel</button></div>
                 <p id="edit-save-status" class="lead" role="status" hidden></p>

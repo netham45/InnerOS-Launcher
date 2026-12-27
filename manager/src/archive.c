@@ -155,6 +155,7 @@ int export_install(Manager *m, Http *r, const char *id, bool check, char error[I
     json_object_object_add(clean,"state",json_object_new_string("complete"));
     if (field(state,"boot")) json_object_object_add(clean,"boot",json_object_get(field(state,"boot")));
     if (field(state,"os_release")) json_object_object_add(clean,"os_release",json_object_get(field(state,"os_release")));
+    if (field(state,"autologin")) json_object_object_add(clean,"autologin",json_object_get(field(state,"autologin")));
     json_object_object_add(field(cfg,"dashboard"),"title_id",NULL);
     snprintf(extra,sizeof(extra),"Content-Disposition: attachment; filename=\"inneros-%s.tar.gz\"\r\n",id);
     int out = dup(r->fd);
@@ -330,6 +331,7 @@ int import_install(Manager *m, Http *r, char id[64], char error[IO_ERROR])
             json_object_object_add(filtered,"state",json_object_new_string("complete"));
             if (field(state,"boot")) json_object_object_add(filtered,"boot",json_object_get(field(state,"boot")));
             if (field(state,"os_release")) json_object_object_add(filtered,"os_release",json_object_get(field(state,"os_release")));
+            json_object_object_add(filtered,"autologin",json_object_new_boolean(json_object_get_boolean(field(state,"autologin"))));
             json_object_put(state); state=filtered;
         } else if (state && !disk && !strcmp(name,IO_ROOT_IMAGE) && (uint64_t)size==disk_size) {
             if (read_image(a,stage,sets,disk_size)) { why = "Could not write the imported root image (disk may be full)"; goto end; }

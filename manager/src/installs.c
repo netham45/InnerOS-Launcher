@@ -619,6 +619,28 @@ json_object *install_profiles(Manager *m)
     return p;
 }
 
+const char *autologin_config(json_object *profiles, json_object *install)
+{
+    return string_field(field(profiles,string_field(field(install,"distro"),"profile")),"autologin_config");
+}
+
+/* An omitted choice leaves the saved one; turning it on needs an installer that knows how. cfg is already validated. */
+static int set_autologin(json_object *cfg, json_object *form, json_object *profiles, char error[IO_ERROR])
+{
+    json_object *choice;
+    if (!json_object_object_get_ex(form,"autologin",&choice)) return 0;
+    if (!json_object_is_type(choice,json_type_boolean)) {
+        snprintf(error,IO_ERROR,"autologin must be true or false"); return -1;
+    }
+    json_object *user = field(cfg,"user");
+    if (!json_object_get_boolean(choice)) { json_object_object_del(user,"autologin"); return 0; }
+    if (!field(user,"autologin") && !autologin_config(profiles,cfg)) {
+        snprintf(error,IO_ERROR,"The bundled installer does not support automatic login for this profile"); return -1;
+    }
+    json_object_object_add(user,"autologin",json_object_get(choice));
+    return 0;
+}
+
 static void add(json_object *out, const char *k, json_object *src, const char *name)
 {
     json_object_object_add(out,k,json_object_get(field(src,name)));
@@ -655,10 +677,9 @@ static int create(Manager *m, json_object *form, char id[64], char error[IO_ERRO
     strcpy(id,name);
     if (session_reserve(m,id,error)) return -1;
     int rc = -1;
-    json_object *cfg = new_config(m,id,form), *state = json_object_new_object(), *profiles = NULL;
-    if (install_validate(cfg,m->root,id,error)) goto end;
+    json_object *cfg = new_config(m,id,form), *state = json_object_new_object(), *profiles = install_profiles(m);
+    if (install_validate(cfg,m->root,id,error) || set_autologin(cfg,form,profiles,error)) goto end;
     const char *profile = string_field(field(cfg,"distro"),"profile");
-    profiles = install_profiles(m);
     json_object *min = field(field(profiles,profile),"minimum_disk_gib");
     int64_t size = json_object_get_int64(field(form,"disk_gib"));
     if (!json_object_is_type(min,json_type_int) || json_object_get_int64(min) < 1) {
@@ -685,7 +706,7 @@ static int create(Manager *m, json_object *form, char id[64], char error[IO_ERRO
     if (mkdir(stage,0700)) { snprintf(error,IO_ERROR,"Could not stage the installation: %s",strerror(errno)); goto end; }
     json_object_object_add(state,"state",json_object_new_string("pending"));
     if (root_create(stage,(uint64_t)size,sets) ||
-        provision_config(cfg,password,stage) || commit_install(m,id,stage,cfg,state)) {
+        provision_config(cfg,password,autologin_config(profiles,cfg) != NULL,stage) || commit_install(m,id,stage,cfg,state)) {
         snprintf(error,IO_ERROR,"Could not create images: %s",strerror(errno)); remove_images(stage); goto end;
     }
     if (!session_run_reserved(m,id,true,false,error)) { rc = 0; goto end; }
@@ -743,7 +764,10 @@ static int edit(Manager *m, const char *id, json_object *cfg, json_object *form,
     json_object *venus;
     if (json_object_object_get_ex(form,"venus_profile",&venus))
         json_object_object_add(cfg,"venus_profile",json_object_get(venus));
-    if (install_validate(cfg,m->root,id,error)) return -1;
+    json_object *profiles = install_profiles(m);
+    int rc = set_autologin(cfg,form,profiles,error);
+    json_object_put(profiles);
+    if (rc || install_validate(cfg,m->root,id,error)) return -1;
     if (!install_save(yaml,cfg)) return 0;
     snprintf(error,IO_ERROR,"Could not save installation configuration: %s",strerror(errno));
     return -1;

@@ -231,6 +231,10 @@ def end_to_end(exe, root):
         assert post(edit_path,dict(edit,venus_profile=' 0\t0 00 01 ')) == 204
         demo_config = root/'configs/demo.yaml'
         assert json.loads(demo_config.read_text())['venus_profile'] == '0 0 0 1'
+        (root/'installer').mkdir(exist_ok=True)
+        (root/'installer/profiles.json').write_text(json.dumps({'profiles':{
+            json.loads(demo_config.read_text())['distro']['profile']:{'autologin_config':'/etc/gdm3/custom.conf'}}}))
+        assert post(edit_path,dict(edit,autologin=True)) == 204
         assert post(edit_path,edit) == 204
         profile = root/'venus-profile'
         profile.write_text('0 1 0\n')
@@ -259,6 +263,8 @@ def end_to_end(exe, root):
             assert (root/'run/session-cpus').read_text() == ('all' if i == 2 else 'game')
             recipe = (root/'run/session.conf').read_text()
             assert f'disk.0={root}/disks/{ident}/root.img:grow\n' in recipe
+            # 1 sends the change and shuts down cleanly; 3 finds it applied
+            assert ('systemd.unit-dropin.display-manager.service:' in recipe) is (i == 1)
             assert (f'disk.1={root}/swap.img:swap\n' in recipe) == (i < 3)
             ready.touch()
             while status()['phase'] != 'ready' and time.monotonic()<stop: time.sleep(.02)
@@ -284,7 +290,8 @@ def end_to_end(exe, root):
             while status()['busy'] and time.monotonic()<stop: time.sleep(.04)
             assert not status()['busy'], status()
             assert status()['message'] == message and status()['phase'] == 'idle'
-            assert json.loads((root/f'state/{ident}.json').read_text())['last_session']['reason'] == reason
+            saved = json.loads((root/f'state/{ident}.json').read_text())
+            assert saved['last_session']['reason'] == reason and saved.get('autologin', False) is (ident == 'demo')
             record = json.loads((root/'run/boot.json').read_text())
             assert record['step'] == i and not record['incomplete']
             log = ring_log(port)

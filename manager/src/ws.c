@@ -9,8 +9,6 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
-static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 static int frame(int fd, unsigned op, const char *s, size_t n)
 {
     unsigned char h[4] = {0x80 | op, 0, 0, 0};
@@ -98,8 +96,8 @@ static int read_control(int fd, unsigned char b[131], size_t *n, uint64_t *last)
 void ws_serve(Manager *m, int fd, const char *session, const char *key, uint64_t seq)
 {
     Http r = {.fd = fd};
-    if (!key || strlen(key) != 24 || strspn(key,b64) != 22 || strcmp(key+22,"==") ||
-        ((strchr(b64,key[21])-b64) & 15)) { api_error(&r,400,"Invalid WebSocket key"); return; }
+    if (!key || strlen(key) != 24 || strspn(key,base64_digits) != 22 || strcmp(key+22,"==") ||
+        ((strchr(base64_digits,key[21])-base64_digits) & 15)) { api_error(&r,400,"Invalid WebSocket key"); return; }
     pthread_mutex_lock(&m->lock);
     if (m->viewers >= IO_VIEWERS || m->exiting) {
         pthread_mutex_unlock(&m->lock); api_error(&r,503,"Log viewer limit reached"); return;
@@ -111,12 +109,7 @@ void ws_serve(Manager *m, int fd, const char *session, const char *key, uint64_t
     memcpy(material+24,"258EAFA5-E914-47DA-95CA-C5AB0DC85B11",37);
     unsigned char digest[20];
     hash1(material,60,digest);
-    for (size_t i = 0,j = 0; i < sizeof(digest); i += 3) {
-        unsigned a = digest[i], b = digest[i+1], c = i+2 < sizeof(digest) ? digest[i+2] : 0;
-        accept[j++] = b64[a>>2]; accept[j++] = b64[(a&3)*16+(b>>4)];
-        accept[j++] = b64[(b&15)*4+(c>>6)]; accept[j++] = i+2 < sizeof(digest) ? b64[c&63] : '=';
-    }
-    accept[28] = 0;
+    base64(digest,sizeof(digest),accept);
     char reply[200];
     int len = snprintf(reply,sizeof(reply),"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n",accept);
     if (fd_write(fd,reply,(size_t)len)) goto end;

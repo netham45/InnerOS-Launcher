@@ -53,6 +53,26 @@ Off by default. **Edit installation → Share the PS5’s localhost** lets progr
 
 The setting is stored in the installation's YAML as `boot.share_localhost: true` (absent means off) and applies on the next launch. Set it with the boolean `share_localhost` in `POST /api/installs/<id>/edit`; omitting it leaves it unchanged. The manager writes `net.merge_loopback=1` into the session recipe, never into the installer's. Importing an archive turns it off.
 
+## Automatic login
+
+Off by default. **Create installation → Log in automatically** makes the installed Linux go straight to the
+desktop without asking for the password, for every profile the bundled installer offers. The installer sets the
+display manager's own option (GDM, SDDM or Plasma Login), so the desktop's settings show and change the same choice.
+The password is still needed for the lock screen, `sudo` and the desktop's keyring.
+
+**Edit installation → Log in automatically** changes it later: the next launch applies the change to the installed
+system, once. A choice made inside Linux afterwards is left alone, and the switch keeps showing the last choice made
+here. A launch that does not end in a clean shutdown applies the change again the next time. This needs systemd 256
+or later in the installation, which every current profile has.
+
+The setting is `user.autologin: true` in the installation's YAML (absent means off). Set it with the boolean
+`autologin` in `POST /api/installs` (default off) and `POST /api/installs/<id>/edit`; omitting it there leaves it
+unchanged. The page shows the switch, and the API accepts `true`, when the profile in the bundled installer's
+`profiles.json` has `autologin_config`, the display manager settings file. The value last applied is `autologin` in
+`state/<id>.json`; when the two differ, the manager adds a `systemd.unit-dropin.display-manager.service` credential
+to that launch's kernel command line. It takes up to about 460 characters there, so a long additional command line
+is refused at launch until it is shortened.
+
 ## Per-install Venus profiling
 
 **Edit installation → Venus profiling (diagnostic)** is off by default.

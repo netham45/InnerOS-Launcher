@@ -137,6 +137,8 @@ bool valid_id(const char *s);
 int loop_connect(unsigned port, int timeout_ms);
 /* Return 0 only when this process can bind the loopback port without reuse. */
 int loop_bind_probe(unsigned port);
+extern const char base64_digits[];
+void base64(const void *data, size_t n, char *out);   /* padded and NUL-terminated: 4 characters for every 3 bytes, rounded up, and one */
 int random_bytes(void *data, size_t size);
 void clear_bytes(void *data, size_t size);
 int token_load(Manager *m);

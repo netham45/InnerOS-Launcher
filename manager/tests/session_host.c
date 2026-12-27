@@ -205,6 +205,7 @@ static void print_recipe(const char *root, const char *config, const char *capab
     json_object *c = json_file(config), *state = json_object_new_object();
     assert(c && state);
     json_object_object_add(state,"state",json_object_new_string(install ? "pending" : "complete"));
+    json_object_object_add(state,"autologin",json_object_new_boolean(getenv("RECIPE_AUTOLOGIN") != NULL));
     int rc = session_recipe(&m,c,state,install,&launch,error);
     json_object_put(c);
     json_object_put(state);

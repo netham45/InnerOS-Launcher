@@ -39,6 +39,29 @@ static bool sets_need_small_parts(json_object *sets)
     return false;
 }
 
+#define CMDLINE_EXTRA_MAX 674
+
+/* A changed automatic login choice reaches the installed system as a systemd credential on this boot's command line: a drop-in
+ * (systemd 256 or later) that edits the display manager's settings file before it starts, as the installer does. Nothing else stays
+ * behind. The unit text has no '%', and "$$" is systemd's escape for "$". */
+static int autologin_arg(const char *path, const char *user, bool on, char *out, size_t size)
+{
+    char keys[256], unit[768];
+    bool gdm = !strncmp(path,"/etc/gdm",8);
+    const char *section = gdm ? "daemon" : "Autologin";
+    if (gdm && on) snprintf(keys,sizeof(keys),"/^AutomaticLogin/d -e /^.daemon]/aAutomaticLoginEnable=True -e /^.daemon]/aAutomaticLogin=%s",user);
+    else if (gdm) strcpy(keys,"/^AutomaticLogin/d -e /^.daemon]/aAutomaticLoginEnable=False");
+    else snprintf(keys,sizeof(keys),"\"/^User *=/d;/^Session *=/d\" -e /^.Autologin]/aUser=%s -e /^.Autologin]/aSession=%s",
+        on ? user : "",on ? "plasma.desktop" : "");
+    int n = snprintf(unit,sizeof(unit),"[Service]\nExecStartPre=-+sh -c 'f=%s;mkdir -p %.*s;grep -qs ^.%s] $$f||echo \"[%s]\">>$$f;sed -i -e %s $$f'\n",
+        path,(int)(strrchr(path,'/')-path),path,section,section,keys);
+    if (n < 0 || (size_t)n >= sizeof(unit)) return -1;
+    int k = snprintf(out,size,"systemd.set_credential_binary=systemd.unit-dropin.display-manager.service:");
+    if (k < 0 || (size_t)k+((size_t)n+2)/3*4 >= size) return -1;
+    base64(unit,(size_t)n,out+k);
+    return 0;
+}
+
 int session_recipe(Manager *m, json_object *c, json_object *state, bool install, Launch *launch, char error[IO_ERROR])
 {
     json_object *storage = field(c,"storage"), *sets = field(storage,IO_ROOT_SETS);
@@ -117,7 +140,9 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
     else if (ROOM) {
         bool bz = ostree_boot(field(state,"boot"));
         const char *extra = string_field(b,"extra_cmdline");
-        char ostree[256] = "";
+        char ostree[256] = "", login[CMDLINE_EXTRA_MAX+1] = "";
+        json_object *user = field(c,"user");
+        bool autologin = json_object_get_boolean(field(user,"autologin"));
         n += snprintf(text+n,capacity-(size_t)n,"root.part=%d\nroot.fstype=ext4\nroot.opts=%s\n",
             bz ? 0 : json_object_get_int(field(b,"root_part")),bz ? "" : string_field(b,"root_opts"));
         if (ROOM && striped) {
@@ -136,12 +161,25 @@ int session_recipe(Manager *m, json_object *c, json_object *state, bool install,
         if (ROOM && (striped || has_swap) && m->cfg.zswap) n += snprintf(text+n,capacity-(size_t)n,"swap.zswap=1\n");
         if (ROOM && bz) {
             int k = ostree_recipe(field(state,"boot"),text+n,capacity-(size_t)n,ostree);
-            if (k < 0 || strstr(extra,"ostree=") || strlen(ostree)+strlen(extra)+1 > 674) {
+            if (k < 0 || strstr(extra,"ostree=") || strlen(ostree)+strlen(extra)+1 > CMDLINE_EXTRA_MAX) {
                 snprintf(error,IO_ERROR,"Bazzite deployment metadata or command line is invalid"); return -1;
             }
             n += k;
         }
-        if (ROOM) n += snprintf(text+n,capacity-(size_t)n,"cmdline.extra=%s%s%s\n",ostree,*ostree && *extra ? " " : "",extra);
+        if (autologin != json_object_get_boolean(field(state,"autologin"))) {
+            json_object *profiles = install_profiles(m);
+            const char *path = autologin_config(profiles,c);
+            /* The core adds its zswap, pf and pf_targets arguments to the same line. */
+            size_t used = strlen(ostree)+strlen(extra)+strlen(m->cfg.pf_targets)+
+                sizeof("   zswap.enabled=0 pf=core_rec,core_prof,core_coord,core_hostwait,gasp pf_targets=");
+            int len = path && used < sizeof(login) ? autologin_arg(path,string_field(user,"name"),autologin,login,sizeof(login)-used) : -1;
+            const char *why = path ? "The additional kernel command line leaves no room to change automatic login. Shorten it, or undo the change." :
+                "The bundled installer does not support automatic login for this profile";
+            json_object_put(profiles);
+            if (len < 0) { snprintf(error,IO_ERROR,"%s",why); return -1; }
+        }
+        if (ROOM) n += snprintf(text+n,capacity-(size_t)n,"cmdline.extra=%s%s%s%s%s\n",ostree,*ostree && *extra ? " " : "",extra,
+            *login && (*ostree || *extra) ? " " : "",login);
         /* Off unless the installation asks: Linux programs then reach the PS5's localhost services (elfldr runs code as PS5 root). */
         if (ROOM && json_object_get_boolean(field(b,"share_localhost")))
             n += snprintf(text+n,capacity-(size_t)n,"net.merge_loopback=1\n");
@@ -783,6 +821,12 @@ static void *run(void *arg)
         }
     }
     json_object_object_add(r->state,"last_session",json_object_get(last));
+    /* A guest that booted and shut down cleanly has saved the automatic login change; after any other end it is sent again. */
+    pthread_mutex_lock(&m->lock);
+    bool booted = m->phase == RUN_READY;
+    pthread_mutex_unlock(&m->lock);
+    if (!r->install && booted && reason && (!strcmp(reason,"shutdown") || !strcmp(reason,"guest_poweroff")))
+        json_object_object_add(r->state,"autologin",json_object_new_boolean(json_object_get_boolean(field(field(r->config,"user"),"autologin"))));
     if (!r->install && save_json(path,r->state)) log_line(m->ring,"manager","error","Could not save the session result");
     if (r->install) provision_result(r->config,r->state,error);
     if (r->install) {

@@ -347,7 +347,7 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
     CHECK("timezone", pattern(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+/-", 128) && *s != '/');
     json_object *d = field(o, "distro"), *u = field(o, "user"), *st = field(o, "storage"),
                 *b = field(o, "boot"), *net = field(o, "network"), *dash = field(o, "dashboard");
-    if (!allowed(d, "profile release packages", error, "distro") || !allowed(u, "name admin ssh_authorized_keys", error, "user") ||
+    if (!allowed(d, "profile release packages", error, "distro") || !allowed(u, "name admin autologin ssh_authorized_keys", error, "user") ||
         !allowed(st, "location dir disk_gib " IO_ROOT_SETS, error, "storage") ||
         !allowed(b, "extra_cmdline root_part root_opts share_localhost", error, "boot") ||
         !allowed(dash, "title_id", error, "dashboard")) return -1;
@@ -364,6 +364,12 @@ int install_validate(json_object *o, const char *root, const char *id, char erro
     static const char *reserved[] = {"root","daemon","bin","sys","sync","nobody","systemd-network","sshd"};
     for (size_t i = 0; i < sizeof(reserved)/sizeof(*reserved); ++i) CHECK("user.name", strcmp(s,reserved[i]));
     CHECK("user.admin", json_object_is_type(field(u,"admin"),json_type_boolean));
+    json_object *autologin;
+    if (json_object_object_get_ex(u,"autologin",&autologin)) {
+        CHECK("user.autologin", json_object_is_type(autologin,json_type_boolean));
+        /* Absent is off, as for boot.share_localhost. */
+        if (!json_object_get_boolean(autologin)) json_object_object_del(u,"autologin");
+    }
     CHECK("user.ssh_authorized_keys", seq(u,"ssh_authorized_keys",64,false));
     s = string_field(st,"location");
     CHECK("storage.location", s && !strcmp(s,"internal"));
