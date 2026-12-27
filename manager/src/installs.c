@@ -894,15 +894,18 @@ bool install_api(Manager *m, Http *r)
         !strcmp(p,"dashboard") ? "Updating dashboard tile for" : "Deleting";
     if (operation_reserve(m,id,operation,error)) { api_error(r,409,error); return true; }
     if (importing) {
-        if (!r->remaining) api_error(r,411,"Missing archive body");
-        else if (import_install(m,r,id,error)) api_error(r,400,error);
+        bool body = r->remaining;
+        int rc = body ? import_install(m,r,id,error) : -1;
+        /* Released before the answer, here and below: the request that follows it must not find the manager busy. */
+        session_release(m);
+        if (!body) api_error(r,411,"Missing archive body");
+        else if (rc) api_error(r,400,error);
         else { json_object *o = json_object_new_object(); json_object_object_add(o,"id",json_object_new_string(id)); api_json(r,201,o); }
     } else if (exporting) {
         /* The page asks with POST first: a download cannot show why it was refused. */
         int rc = export_install(m,r,id,post,error);
+        session_release(m);
         if (post) {
-            /* Released before the answer: the download that follows it must not find the manager busy. */
-            session_release(m);
             if (rc) api_error(r,409,error);
             else http_send(r,204,"application/json",NULL,0,NULL);
             return true;
@@ -928,6 +931,7 @@ bool install_api(Manager *m, Http *r)
             else rc = 0;
         }
         json_object_put(c);
+        session_release(m);
         if (rc) {
             if (change) {
                 char message[IO_ERROR];
@@ -937,6 +941,5 @@ bool install_api(Manager *m, Http *r)
             api_error(r,409,error);
         } else http_send(r,204,"application/json",NULL,0,NULL);
     }
-    session_release(m);
     return true;
 }
