@@ -44,6 +44,13 @@ def main():
         for source in COMMITS:
             refused(dict(passing, **{source: 'e' * 40}), f'{source}: checked')
         refused(dict(passing, launcher=None), 'launcher: checked None')
+        # Every bundle of the release is judged.
+        other = Path(tmp, 'release-bundle-contents.json')
+        other.write_text(contents.read_text().replace(COMMITS['kernel'], 'e' * 40))
+        run = gate(json.dumps(passing), other)
+        assert run.returncode == 1 and f'is from {"e" * 40}' in run.stderr, run
+        other.write_text(contents.read_text())
+        assert gate(json.dumps(passing), other).returncode == 0
 
         # A test build publishes a refused result, says what is refused, and only where the publish step asks for it.
         failed = dict(passing, result='fail', checks=dict(passing['checks'], games_gpu='fail'), launcher='e' * 40,

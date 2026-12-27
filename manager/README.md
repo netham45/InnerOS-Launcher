@@ -10,7 +10,8 @@ installer includes the `kodi` and `retroarch` profiles.
 ## Profiling subsystems
 
 **Settings → Profiling** controls capture on the next launch. All eight
-subsystems default to on in profiling-enabled builds; switch off individual
+subsystems default to on in profiling-enabled builds (`inneros-launcher.elf`;
+`inneros-launcher-release.elf` has none and ignores them); switch off individual
 subsystems to isolate a crash without disabling the rest of the capture.
 The global booleans in `manager.yaml` are `profiling.core_rec` (core PF recorder
 and banks), `profiling.core_prof` (core profiler/task sampler),

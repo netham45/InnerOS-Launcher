@@ -16,7 +16,7 @@ import urllib.request
 from unittest.mock import patch
 
 import no_reboot
-from build import ASSETS, ROOT, ReleaseRedirect, download, emit_table, file_sha256, private_release, tile_resources
+from build import ASSETS, PROFILED, ROOT, ReleaseRedirect, download, emit_table, file_sha256, private_release, tile_resources
 
 
 def configure(root):
@@ -53,13 +53,41 @@ def run_fixtures(root):
     assert json.loads(feature_data) == {'core':['disk_stripe_v1'], 'frontend':[]}
     expected.append(dict(name='component-features.json',path='component-features.json',size=len(feature_data),
                          sha256=hashlib.sha256(feature_data).hexdigest()))
-    assert json.loads((out/'bundle-contents.json').read_text())=={'resources':expected}
-    src=(out/'resources.c').read_text()
-    assert src.count('.incbin')==len(expected)+1 and 'SHA256SUMS' not in src
+    assert json.loads((out/'bundle-contents.json').read_text())=={'profile':'profiled','resources':expected}
+    src_table=(out/'resources.c').read_text()
+    assert src_table.count('.incbin')==len(expected)+1 and 'SHA256SUMS' not in src_table
     assert any(line.lstrip().startswith('{"bin/discover.elf",') and '0755,' in line
-               for line in src.splitlines())
-    assert src.count('.pushsection .rodata.inneros_assets,')==len(expected)+1
+               for line in src_table.splitlines())
+    assert src_table.count('.pushsection .rodata.inneros_assets,')==len(expected)+1
     assert not (out/'inneros-launcher.elf').exists()
+    # The release profile takes the core's and the frontend's "release-" files, installs them under the same names, and shares the rest.
+    release = [*cmd[:-1], str(root/'release'), '--profile', 'release']
+    p = subprocess.run(release, cwd=ROOT, capture_output=True, text=True, timeout=3)
+    assert p.returncode == 1 and 'release-core.manifest.json' in p.stderr    # a pinned core without a release build
+    for key in PROFILED:
+        manifest, assets = ASSETS[key]
+        src = releases/f'example/{key}/v0.0.1'
+        contents = json.loads((src/manifest).read_text())
+        for entry in contents['files']:
+            if entry['name'] in assets:
+                data = b'release ' + entry['name'].encode()
+                (src/f'release-{entry["name"]}').write_bytes(data)
+                entry['size'] = len(data)
+        (src/f'release-{manifest}').write_text(json.dumps(contents))
+    p = subprocess.run(release, cwd=ROOT, capture_output=True, text=True, timeout=3)
+    assert p.returncode == 1 and 'in a release launcher' in p.stderr         # profiled files under the release names
+    for key in PROFILED:
+        path = releases/f'example/{key}/v0.0.1/release-{ASSETS[key][0]}'
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), profile='release')))
+    subprocess.run(release, cwd=ROOT, check=True, timeout=3)
+    staged = json.loads((root/'release/bundle-contents.json').read_text())
+    assert staged['profile'] == 'release' and [r['path'] for r in staged['resources']] == [r['path'] for r in expected]
+    for now, before in zip(staged['resources'], expected):
+        group = now.get('repo', '').removeprefix('example/')
+        assert (now['sha256'] != before['sha256']) == (group in PROFILED), now
+        if group in PROFILED:
+            assert now['sha256'] == hashlib.sha256(b'release ' + now['name'].encode()).hexdigest()
+    assert '"profile=release ' in (root/'release/resources.c').read_text() and '"profile=profiled ' in src_table
     # Without a usbipd release the pin is null (or missing) and the bundle omits it.
     pinned = json.loads(pins.read_text())
     for name, records in [('null', dict(pinned, usbipd=None)),

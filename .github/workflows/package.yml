@@ -39,7 +39,9 @@ jobs:
         run: |
           options=()
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then options+=(--tag "$GITHUB_REF_NAME"); fi
+          # Two launchers of the same pins: with profiling, and the release profile without any.
           bash package/build.sh "${options[@]}"
+          bash package/build.sh --profile release --out build/package-release "${options[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: inneros-launcher
@@ -47,6 +49,13 @@ jobs:
           path: |
             build/package/inneros-launcher.elf
             build/package/bundle-contents.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: inneros-launcher-release
+          if-no-files-found: error
+          path: |
+            build/package-release/inneros-launcher-release.elf
+            build/package-release/bundle-contents.json
       - uses: ./.github/actions/ci-dependencies
         with:
           mode: save

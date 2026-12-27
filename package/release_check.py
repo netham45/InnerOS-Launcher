@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Refuse to publish a bundle without a release-check pass for exactly its sources.
+"""Refuse to publish bundles without a release-check pass for exactly their sources.
+
+A release has one bundle per build profile, both of the same commits.
 
 The result is release-check.json, written by the release check (InnerOS-Kernel testbed/desktop/check.py).
 The commits are compared with bundle-contents.json, which names what was actually packaged.
@@ -22,12 +24,13 @@ SOURCES = {
 }
 # A bundle built without its pin has no usbipd, and then nothing of it to check.
 OPTIONAL = {'bin/usbipd.elf'}
+PROFILES = '`inneros-launcher.elf` records profiling data. `inneros-launcher-release.elf` is the same build without any profiling.'
 TEST_BUILD = 'Test build'
 ATTACHED = '\nRelease check result:\n'
 
 
-def refusals(result, contents):
-    """Why this result does not allow publishing this bundle; empty if it does."""
+def refusals(result, *bundles):
+    """Why this result does not allow publishing these bundles; empty if it does."""
     if not isinstance(result, dict) or result.get('format') != 1:
         return ['not a release-check result of format 1']
     why = []
@@ -39,20 +42,21 @@ def refusals(result, contents):
         why.append('the result names no checks')
     else:
         why += [f'check {name}: {said}' for name, said in checks.items() if said != 'pass']
-    commits = {entry['path']: entry['commit'] for entry in contents['resources'] if 'commit' in entry}
-    for path, source in SOURCES.items():
-        if path in OPTIONAL and path not in commits:
-            continue
-        if result.get(source) != commits[path]:
-            why.append(f'{source}: checked {result.get(source)}, but {path} is from {commits[path]}')
-    return why
+    for contents in bundles:
+        commits = {entry['path']: entry['commit'] for entry in contents['resources'] if 'commit' in entry}
+        for path, source in SOURCES.items():
+            if path in OPTIONAL and path not in commits:
+                continue
+            if result.get(source) != commits[path]:
+                why.append(f'{source}: checked {result.get(source)}, but {path} is from {commits[path]}')
+    return list(dict.fromkeys(why))
 
 
-def test_notes(said, result, contents):
+def test_notes(said, result, *bundles):
     """The release notes of a test build: the publisher's words and everything the lock refuses."""
-    why = refusals(result, contents)
+    why = refusals(result, *bundles)
     checks, seen = result['checks'], result.get('seen', {})
-    notes = [said, '', f'Release check of {result.get("date")}, attached as release-check.json.']
+    notes = [said, '', PROFILES, '', f'Release check of {result.get("date")} on the {result.get("profile", "profiled")} build, attached as release-check.json.']
     if why:
         notes += ['The release lock refuses this build:', *(f'- {line}' for line in why)]
     for name, verdict in checks.items():
@@ -65,7 +69,7 @@ def test_notes(said, result, contents):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('result', type=Path, help="release-check.json, or a test build's message")
-    p.add_argument('contents', type=Path, help='bundle-contents.json of the build to publish')
+    p.add_argument('contents', type=Path, nargs='+', help='bundle-contents.json of each build to publish')
     p.add_argument('--test-build', type=Path, metavar='DIR',
                    help="for a test build's message, write notes.md and release-check.json here and allow it")
     args = p.parse_args()
@@ -77,18 +81,18 @@ def main():
         result = json.loads(attached if test else message)
     except (OSError, ValueError) as error:
         sys.exit(f'Not publishing: no release-check result: {error}')
-    contents = json.loads(args.contents.read_bytes())
+    bundles = [json.loads(path.read_bytes()) for path in args.contents]
     if test:
         if not (isinstance(result, dict) and result.get('format') == 1
                 and isinstance(result.get('checks'), dict) and result['checks']):
             sys.exit('Not publishing: a test build needs a release-check result of format 1 that names its checks')
         args.test_build.mkdir()
         (args.test_build / 'release-check.json').write_text(attached)
-        notes = test_notes(said.strip(), result, contents)
+        notes = test_notes(said.strip(), result, *bundles)
         (args.test_build / 'notes.md').write_text(notes)
         print(f'Publishing as a test build:\n{notes}')
         return
-    if why := refusals(result, contents):
+    if why := refusals(result, *bundles):
         sys.exit('\n'.join(['Not publishing:', *why]))
     print(f'Release check of {result.get("date")} passed for these sources.')
 

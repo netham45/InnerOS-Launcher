@@ -58,9 +58,18 @@ The launcher, embedded manager and close helper, and their PS5 C dependencies ar
 bash package/build.sh --tag v0.1.0
 ```
 
+Every release has two launchers of the same pins:
+
+| File | |
+|---|---|
+| `inneros-launcher.elf` | records profiling data |
+| `inneros-launcher-release.elf` | the same without any profiling, nothing measured and nothing slowed down by it |
+
+`bash package/build.sh --profile release --out build/package-release` makes the second one. It takes the `release-` files of the pinned kernel and frontend releases; the loader, `usbipd` and the installer are the same in both. [What a profile leaves out](https://github.com/netham45/InnerOS-Kernel/blob/master/docs/BUILD_PROFILES.md).
+
 Output is written under `build/package/`, including `inneros-launcher.elf` and `bundle-contents.json`. On a version tag, [GitHub Actions](.github/workflows/release.yml) runs the same packaging process and publishes the release.
 
-The release is published only if the tag's message is a passing release-check result for exactly the kernel, frontend and launcher commits that were packaged ([`package/release_check.py`](package/release_check.py)). Commit the pins, run the check for that commit, then tag it with the result:
+The release is published only if the tag's message is a passing release-check result for exactly the kernel, frontend and launcher commits that were packaged in both launchers ([`package/release_check.py`](package/release_check.py)). Commit the pins, run the check for that commit, then tag it with the result:
 
 ```sh
 # in the InnerOS-Kernel checkout
