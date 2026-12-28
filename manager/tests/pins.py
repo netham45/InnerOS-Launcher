@@ -301,6 +301,12 @@ def check(root, port):
     until('the app starts', lambda: status()['pin']['state'] == 'running')
     assert started() == [['steam', '750920', 'Raider']] and not shell()
 
+    # ---- the frontend's Ctrl+Alt+Backspace menu opens the manager's page, and Linux goes on
+    assert post('open') == (202, {}) and shell() == ['manager']
+    assert request(LOCAL, port, '/api/open', 'POST')[0] == 403 and shell() == ['manager']
+    assert status()['busy'] and status()['phase'] == 'ready'
+    (root/'run/shell').unlink()
+
     # ---- pressed while it runs: Linux comes to the front, and the app that quits leads back to the dashboard
     (root/'run/quit').touch()
     time.sleep(.5)

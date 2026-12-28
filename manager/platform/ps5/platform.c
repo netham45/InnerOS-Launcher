@@ -171,6 +171,17 @@ static void run_boot_forensics(void)
     boot_forensics_run(&f);
 }
 
+static int open_browser(Manager *m)
+{
+    char url[48]; snprintf(url,sizeof(url),"http://127.0.0.1:%u/",m->cfg.port);
+    int rc = ps5_shell.sceSystemServiceLaunchWebBrowser(url);
+    if (rc) ps5_notify("Open InnerOS Linux under Media");
+    return rc;
+}
+
+/* The tile's address in the PS5's web view. The tile itself can't be started from here: sceSystemServiceLaunchApp refuses a title without a program (0x80940033). */
+int platform_open(Manager *m) { return open_browser(m) ? -1 : 0; }
+
 int platform_init(Manager *m, bool first)
 {
     logs = m->ring;
@@ -206,13 +217,7 @@ int platform_init(Manager *m, bool first)
             log_line(logs,"manager","error",select_profile);
         }
     }
-    if (!launched) {
-        char url[48]; snprintf(url,sizeof(url),"http://127.0.0.1:%u/",m->cfg.port);
-        int browser_rc = ps5_shell.sceSystemServiceLaunchWebBrowser(url);
-        ps5log("First run: launch browser rc=0x%x",browser_rc);
-        launched = browser_rc == 0;
-    }
-    if (!launched) ps5_notify("Open InnerOS Linux under Media");
+    if (!launched) ps5log("First run: launch browser rc=0x%x",open_browser(m));
     return 0;
 }
 

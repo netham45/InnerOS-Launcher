@@ -52,6 +52,8 @@ void title_files_remove(const char *apps, const char *title);
 /* Brings the running session (its compositor) to the front, or the dashboard; the session goes on either way. */
 int platform_show(Manager *m, pid_t pid, char error[IO_ERROR]);
 int platform_home(Manager *m);
+/* Puts the manager's page, the one its dashboard tile opens, on the screen; the session goes on. */
+int platform_open(Manager *m);
 int platform_autoload(int request); /* -1=query, 0=disable, 1=enable; returns enabled or -1 */
 
 int loader_request(const char *blob, const char *config);

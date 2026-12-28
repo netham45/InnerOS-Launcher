@@ -2,6 +2,8 @@
 
 The manager’s web UI creates, boots, and manages Linux installations. On PS5 it listens on port 9640; open **InnerOS Linux** from the Media dashboard. Enable LAN access in Settings to connect from another device with the access code shown on the PS5. The browser remembers the code in a cookie and stays signed in until the code is changed.
 
+While Linux is running, Ctrl+Alt+Backspace (or Options+Create on the controller) and then M or Triangle opens the same page. Linux keeps running in the background; go back to it from the PS5's home screen. The menu does this with `POST /api/open`.
+
 The Create wizard lists profiles from the bundled installer. Arch Linux (GNOME)
 appears when the installer includes the `arch` profile.
 Kubuntu + Kodi (HTPC) and Kubuntu + RetroArch likewise appear when the

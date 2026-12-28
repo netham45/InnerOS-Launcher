@@ -245,6 +245,11 @@ void api_dispatch(Manager *m, Http *r)
         else http_send(r,202,"application/json","{}",2,NULL);
         return;
     }
+    if (post && !strcmp(p,"/api/open")) {
+        if (platform_open(m)) api_error(r,409,"Could not open the manager's page");
+        else http_send(r,202,"application/json","{}",2,NULL);
+        return;
+    }
     if (get && !strcmp(p,"/api/status")) {
         pthread_mutex_lock(&m->lock);
         json_object *o = json_object_new_object();

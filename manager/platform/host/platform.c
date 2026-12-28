@@ -169,4 +169,5 @@ static int shell(Manager *m, const char *what)
 }
 int platform_show(Manager *m, pid_t pid, char error[IO_ERROR]) { (void)pid; (void)error; return shell(m,"linux\n"); }
 int platform_home(Manager *m) { return shell(m,"dashboard\n"); }
+int platform_open(Manager *m) { return shell(m,"manager\n"); }
 int platform_autoload(int request) { (void)request; errno = ENOTSUP; return -1; }
