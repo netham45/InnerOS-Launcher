@@ -61,8 +61,9 @@ static bool result_line(const char *s, AckResult *out)
     return true;
 }
 
-/* "Wait for the PC log collector": the loader accepts exactly one client on
- * TCP 9634 and then closes its listener. Once it has accepted the manager, the
+/* "Wait for the PC log collector": the loader accepts exactly one client, from
+ * this PS5 only, on TCP 9634 and then closes its listener: a connection is the
+ * order to launch. Once it has accepted the manager, the
  * manager listens on 9634 itself for the PC's existing loader collector
  * (ps5/loader_ack_collector.py, which keeps retrying 9634) and relays every
  * loader line to it, acknowledging the loader only after the PC's K. If the PC

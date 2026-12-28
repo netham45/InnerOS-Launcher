@@ -348,10 +348,11 @@ void pc_collector_serve(Manager *m)
 }
 
 /* Loader statuses the manager acts on (see the kernel loader README): 71 = no verified firmware table for the live kernel (run discover.elf once),
- * 75 = the kernel is still protected, 76 = the check for that failed: nothing was touched and only the jailbreak helps. Any other failure is tried again with a new loader.
+ * 75 = the kernel is still protected, 76 = the check for that failed: nothing was touched and only the jailbreak helps.
+ * 77 = Linux still runs in the core that is there, and nothing was touched. Any other failure is tried again with a new loader.
  * The user ordered the stop at 75 and 76; never remove it. 2026-12-25: "telling the user to bypervise is not telling them to reboot and is not covered by that rule and you just
  * removed something I directly ordered be in place" */
-enum { LOADER_FW_TABLE_MISSING = 71, LOADER_KERNEL_PROTECTED = 75, LOADER_KERNEL_UNCHECKED = 76 };
+enum { LOADER_FW_TABLE_MISSING = 71, LOADER_KERNEL_PROTECTED = 75, LOADER_KERNEL_UNCHECKED = 76, LOADER_APP_RUNS = 77 };
 
 enum { LOADER_ID_SIZE = 160 };
 
@@ -509,6 +510,8 @@ void loader_status_text(int status, char out[IO_ERROR])
         text = "The PS5's kernel is still protected. Run the jailbreak with its kernel unlock and rest mode step, then start Linux."; break;
     case LOADER_KERNEL_UNCHECKED:
         text = "InnerOS couldn't check whether the PS5's kernel is still protected. Run the jailbreak with its kernel unlock and rest mode step, then start Linux."; break;
+    case LOADER_APP_RUNS:
+        text = "Linux is still running, so it was left alone. Close it on the PS5's home screen. Try again."; break;
     default:
         text = "Linux couldn't be started. Try again."; break;
     }
@@ -591,7 +594,7 @@ static int loader_step_owned(Manager *m, const char *runtime, bool want_pc, int 
             json_object *run = last_run_json(m);
             log_last_run(m,run);
             json_object_put(run);
-        } else if ((!answered || (ack.status != LOADER_KERNEL_PROTECTED && ack.status != LOADER_KERNEL_UNCHECKED)) && !failures++) {
+        } else if ((!answered || (ack.status != LOADER_KERNEL_PROTECTED && ack.status != LOADER_KERNEL_UNCHECKED && ack.status != LOADER_APP_RUNS)) && !failures++) {
             log_line(m->ring,"manager","info","Trying again with a new loader");
             continue;
         }
@@ -601,15 +604,18 @@ static int loader_step_owned(Manager *m, const char *runtime, bool want_pc, int 
 }
 
 /* "Wait for the PC log collector": while no loader step runs, the manager
- * keeps TCP 9634 open for the PC's existing loader collector. A step first
- * waits for the PC if that listener is open (a fresh boot: no loader holds
- * 9634), then takes 9634 back from the listener before the process probe and
- * the loader need the port. With a resident loader holding 9634, the PC is
- * taken after the loader has accepted the manager (loader_collect). */
+ * keeps TCP 9634 open for the PC's existing loader collector, beside the
+ * resident loader, which takes connections on 127.0.0.1 only. The first step
+ * after a boot (no loader yet) waits for the PC. Every step takes 9634 back
+ * from the listener before the process probe and the loader need the port, and
+ * takes a PC that is missing then after the loader has accepted the manager
+ * (loader_collect). */
 static int loader_step(Manager *m, const char *runtime, bool want_pc, char error[IO_ERROR])
 {
+    Processes p;
+    const bool resident = want_pc && !platform_processes(m,&p) && p.loaders;
     pthread_mutex_lock(&m->lock);
-    if (want_pc && m->pc_collector < 0 && m->pc_listening) {
+    if (want_pc && !resident && m->pc_collector < 0 && m->pc_listening) {
         m->phase = RUN_WAIT_PC;
         uint64_t until = mono_ms()+600000;
         while (m->pc_collector < 0 && m->pc_listening && !m->exiting && mono_ms() < until) {
