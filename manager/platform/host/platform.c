@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "session.h"
+#include "debug_marks.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -66,6 +67,44 @@ int platform_processes(Manager *m, Processes *p)
     }
     closedir(proc);
     return 0;
+}
+
+/* A file stands in for the PS5's kernel: "process PID PARENT TRACER APP STOPPED TITLE NAME" (APP -1: unreadable, TITLE -: none) and "app ID MARKS ERROR". */
+static FILE *debug_marks_file(Manager *m)
+{
+    char path[PATH_MAX];
+    return path_make(path,m->root,"run/debug-marks") ? NULL : fopen(path,"r");
+}
+int platform_debug_processes(Manager *m, DebugProcesses *p)
+{
+    FILE *f = debug_marks_file(m);
+    if (!f) return -1;
+    char line[256];
+    int rc = 0;
+    while (!rc && fgets(line,sizeof(line),f)) {
+        DebugProcess one = {0};
+        long long app;
+        int stopped;
+        if (sscanf(line,"process %d %d %d %lld %d %15s %31[^\n]",&one.pid,&one.parent,&one.tracer,&app,&stopped,one.title,one.name) != 7) continue;
+        if ((one.app_known = app >= 0)) one.app = (uint32_t)app;
+        one.stopped = stopped;
+        if (!strcmp(one.title,"-")) *one.title = 0;
+        rc = debug_process_add(p,&one);
+    }
+    fclose(f);
+    return rc;
+}
+uint32_t platform_debug_marks(Manager *m, uint32_t app, uint64_t *marks)
+{
+    FILE *f = debug_marks_file(m);
+    if (!f) return 1;
+    char line[256];
+    unsigned id, bits, error = 0;
+    while (fgets(line,sizeof(line),f))
+        if (sscanf(line,"app %u %x %x",&id,&bits,&error) == 3 && id == app) { *marks = bits; break; }
+        else error = 0;
+    fclose(f);
+    return error;
 }
 
 int platform_load(const char *path, bool confirm_spawn)

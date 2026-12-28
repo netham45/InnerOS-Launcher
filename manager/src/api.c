@@ -2,6 +2,7 @@
 #include "installs.h"
 #include "usb.h"
 #include "apps.h"
+#include "debug_marks.h"
 #include <dirent.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -228,6 +229,7 @@ void api_dispatch(Manager *m, Http *r)
     if (post && !strcmp(p,"/api/settings/autoload")) { settings(m,r,"autoload"); return; }
     if (post && !strcmp(p,"/api/settings/swap")) { settings(m,r,"swap"); return; }
     if (post && !strcmp(p,"/api/settings/diagnostics")) { export_diagnostics(m,r); return; }
+    if (get && !strcmp(p,"/api/debug-marks")) { debug_marks_api(m,r); return; }
     char error[IO_ERROR];
     if (post && !strncmp(p,"/api/run/",9)) {
         json_object *args = r->local && r->remaining ? http_json(r) : NULL;

@@ -184,6 +184,18 @@
                 </div>
                 <button id="diagnostics-download" type="button" aria-describedby="diagnostics-warning">Download diagnostics</button>
             </section>
+            <section class="code-row" aria-labelledby="marks-title">
+                <div>
+                    <h2 id="marks-title">Rest mode check</h2>
+                    <p>The PS5 can refuse rest mode as if a debugger had stopped an app. This lists the PS5’s processes and the system’s marks for that. It only reads and changes nothing.</p>
+                </div>
+                <button id="marks-check" type="button">Check processes</button>
+            </section>
+            <div id="marks" class="form-body usb-section" hidden>
+                <p id="marks-summary" class="lead" role="status"></p>
+                <ul id="marks-found" class="usb-list"></ul>
+                <details class="more"><summary class="control">Other processes</summary><ul id="marks-rest" class="usb-list"></ul></details>
+            </div>
             <section class="code-row" aria-labelledby="access-code">
                 <div><h2 id="access-code">Access code</h2><p>Use this code to connect from another device on your network.</p></div>
                 <code id="token"></code>

@@ -209,6 +209,23 @@ if __name__ == '__main__':
             assert json.loads(get(local,'/api/settings')[2])['profiling'] == expected_pf
             assert json.loads(get(local,'/api/status')[2])['phase'] == 'idle'
             assert not (root/'run/manager-startup.log').exists()
+            assert get(local,'/api/debug-marks')[0] == 500      # nothing to read: said, not shown as "no marks"
+            # 50 is held by a debugger, 60 was marked and left, 70 shares its app with a clean one, 90's app can't be read, 80's marks can't.
+            (root/'run/debug-marks').write_text(
+                'process 1 0 0 0 0 - SceSysCore.elf\nprocess 70 1 0 12 0 INOS00002 ps5wl compositor\nprocess 50 1 40 7 1 NPXS40000 traced\n'
+                'process 40 1 0 0 0 - debugger\nprocess 60 1 0 9 0 PPSA00001 eboot.bin\nprocess 71 70 0 12 0 INOS00002 helper\n'
+                'process 80 1 0 13 0 PPSA00002 gone\nprocess 90 1 0 -1 0 - unknown\n'
+                'app 0 0 0\napp 7 1 0\napp 9 6 0\napp 12 0 0\napp 13 0 80020001\n')
+            status, _, body = get(local,'/api/debug-marks')
+            apps = json.loads(body)['apps']
+            assert status == 200
+            assert [(a['app_id'], a['title_id'], a['marks'], a.get('error'), [p['pid'] for p in a['processes']]) for a in apps] == [
+                (0, '', [], None, [1, 40]), (7, 'NPXS40000', ['suspended'], None, [50]), (9, 'PPSA00001', ['gpu', 'coredump'], None, [60]),
+                (12, 'INOS00002', [], None, [70, 71]), (13, 'PPSA00002', None, '0x80020001', [80]), (None, '', None, None, [90])]
+            assert apps[1]['processes'] == [dict(pid=50, parent=1, name='traced', stopped=True, tracer=dict(pid=40, name='debugger'))]
+            assert apps[3]['processes'][0] == dict(pid=70, parent=1, name='ps5wl compositor', stopped=False, tracer=None)
+            assert get(lan,'/api/debug-marks')[0] == 401
+            assert post(local,'/api/debug-marks',{},**csrf)[0] == 404
             assert get(local,'/api/settings',Host='evil.example')[0] == 403
             assert get(lan,'/api/settings')[0] == 401
             status, _, html = get(lan,'/')
@@ -229,6 +246,7 @@ if __name__ == '__main__':
             assert html.count(b'name="pf_targets" type="text"') == 1 and b'value="kwin_wayland,Xwayland,Borderlands4.exe"' in html
             status, _, js = get(lan,'/app.js')
             assert status == 200 and b"f.cpus.checked = cfg.cpus === 'all'" in js
+            assert b'id="marks-check"' in html and b"await api('debug-marks')" in js
             assert b"cpus:f.cpus.checked ? 'all' : 'game'" in js
             assert b'for (const name of profilingNames) f[name].checked = cfg.profiling[name]' in js
             assert b'for (const name of profilingNames) profiling[name] = f[name].checked' in js

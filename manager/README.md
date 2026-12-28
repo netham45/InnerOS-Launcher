@@ -290,6 +290,24 @@ The setting is stored as `mesa_cache` in `manager.yaml` and returned by
 `GET /api/settings`. Include it with `bind` and `wait_for_pc_collector` in
 `POST /api/settings` to change it; omitting it leaves the setting unchanged.
 
+## Rest mode check
+
+The PS5's menu can refuse rest mode with "debug suspending", as if a debugger had stopped an app.
+**Settings → Rest mode check → Check processes** lists every process on the PS5 with the kernel's marks for that
+(probably the ones the menu asks for), the marked ones first. It only reads, asks for no rest, and can be used while Linux runs. Nothing is read until you press the button.
+
+`GET /api/debug-marks` returns `apps`, each with `app_id` (0: processes that belong to no app; null: unreadable), `title_id`, `marks`
+and `processes` (`pid`, `parent`, `name`, `stopped`, `tracer`). The kernel answers per app, so a mark is on at least one of the
+app's processes. `marks` is null, with the PS5's error code in `error`, when the kernel didn't answer.
+
+| Mark | Set by |
+|---|---|
+| `suspended` | a debugger that stopped the app, or a crash |
+| `gpu` | a graphics error, or a graphics debug dump |
+| `coredump` | a request for a crash dump when the app closes |
+
+`tracer` is the debugger attached at that moment. The kernel doesn't record who set a mark that was left behind.
+
 ## Developer diagnostics
 
 **Settings → Developer diagnostics → Download diagnostics** downloads a

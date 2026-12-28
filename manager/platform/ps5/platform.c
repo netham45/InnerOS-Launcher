@@ -3,6 +3,7 @@
 #include "digest.h"
 #include "fd_census.h"
 #include "console.h"
+#include "debug_marks.h"
 #include "hbldr.h"
 #include "ps5log.h"
 #include "boot_forensics.h"
@@ -176,7 +177,8 @@ int platform_init(Manager *m, bool first)
     int rc = kernel_set_ucred_authid(-1,UINT64_C(0x4801000000000013));
     if (rc) return -1;
     /* The kern.proc.filedesc handler (raw 0x74b940 in kernel_1060.bin) first calls 0x627cb0, which returns bit 62 of
-     * ucred+0x60 (sceCaps[0]) and fails with ENOENT when it is clear; set just that bit so the fd census can run. */
+     * ucred+0x60 (sceCaps[0]) and fails with ENOENT when it is clear; set just that bit so the fd census can run.
+     * sceKernelGetAppInfo and sceKernelDebugGetAppStatus (platform_debug_marks) ask for the same bit. */
     uint8_t caps[16];
     if (kernel_get_ucred_caps(getpid(),caps) || (caps[7] |= 0x40, kernel_set_ucred_caps(getpid(),caps))) {
         ps5log("Could not grant the fd census capability; the census is off");
@@ -247,6 +249,42 @@ int platform_processes(Manager *m, Processes *p)
     (void)m;
     *p = (Processes){0};
     return ps5_process_walk(classify,p) ? -1 : 0;
+}
+
+/* ShellUI can cancel rest mode with "debug suspending". What the kernel says about that is sceKernelDebugGetAppStatus: mdbg_service (601)
+ * operation 0x18, raw 0xc9d4d0 in kernel_1060.bin. It walks the processes under the kernel's own locks, ORs bits 1, 22 and 28 of the debug word (proc+0x558) of
+ * those with this app id, and copies the result out. Nothing here uses kernel_copyout: the SDK's kernel access writes to the kernel for every read, and shares one
+ * pipe between all threads, so it could disturb a launch that is running. Weak: a firmware without the function still starts the manager. */
+extern int sceKernelDebugGetAppStatus(int app, uint64_t *status) __attribute__((weak));
+/* fill_kinfo_proc (raw 0x563810): p_flag, the real parent, and, while P_TRACED is set, the tracer's pid. */
+_Static_assert(offsetof(struct kinfo_proc,ki_ppid) == 0x4c && offsetof(struct kinfo_proc,ki_flag) == 0x170 &&
+    offsetof(struct kinfo_proc,ki_tracer) == 0x240,"the SDK's kinfo_proc differs from the layout verified in Sony's kernel");
+#define PROC_TRACED 0x800
+
+static int debug_process(const struct kinfo_proc *p, void *data)
+{
+    if (p->ki_pid < 0 || p->ki_stat == 5 /* SZOMB */) return 0;
+    DebugProcess one = {.pid=p->ki_pid,.parent=p->ki_ppid,.tracer=p->ki_flag & PROC_TRACED ? p->ki_tracer : 0,.stopped=p->ki_stat == 4 /* SSTOP */};
+    snprintf(one.name,sizeof(one.name),"%.*s",(int)sizeof(p->ki_comm),p->ki_comm);
+    struct AppInfo info = {0};
+    if (!sceKernelGetAppInfo(p->ki_pid,&info)) {
+        one.app_known = true;
+        one.app = info.app_id;
+        snprintf(one.title,sizeof(one.title),"%.*s",(int)sizeof(info.title_id),info.title_id);
+    }
+    return debug_process_add(data,&one);
+}
+
+int platform_debug_processes(Manager *m, DebugProcesses *p)
+{
+    (void)m;
+    return ps5_process_walk(debug_process,p) ? -1 : 0;
+}
+
+uint32_t platform_debug_marks(Manager *m, uint32_t app, uint64_t *marks)
+{
+    (void)m;
+    return sceKernelDebugGetAppStatus ? (uint32_t)sceKernelDebugGetAppStatus((int)app,marks) : 0x8002004e; /* ENOSYS */
 }
 
 typedef struct { pid_t pid; unsigned count; } Webviews;

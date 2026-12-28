@@ -539,6 +539,37 @@ $('autoload').onchange = ev => {
     else autoload(checked, !checked);
 };
 let diagnosticsUrl;
+const markNames = {suspended:'Stopped by a debugger or a crash', gpu:'Graphics error', coredump:'Crash dump requested'};
+function markedApp(app) {
+    const row = usbText('li', '', 'usb-item'), n = app.processes.length;
+    const name = app.app_id === null ? 'App unknown' : app.title_id || (app.app_id ? `App ${app.app_id}` : 'Not part of an app');
+    const chip = usbText('span', !app.marks ? 'Not read' : app.marks.length ? 'Marked' : 'No marks', 'state');
+    if (app.marks?.length) chip.dataset.state = 'failed';
+    row.append(usbText('h3', name), chip);
+    if (app.marks?.length) row.append(usbText('p', app.marks.map(mark => markNames[mark]).join(' · ') +
+        (n > 1 ? `. The PS5 says this of the app, so of at least one of its ${n} processes.` : ''), 'usb-reason'));
+    if (app.error) row.append(usbText('p', `The PS5 didn’t answer (${app.error}).`, 'usb-reason'));
+    row.append(usbText('small', app.processes.map(p => `${p.name} (${p.pid})` + (p.stopped ? ', stopped' : '') +
+        (p.tracer ? `, debugged by ${p.tracer.name || 'process'} (${p.tracer.pid})` : '')).join(' · ')));
+    return row;
+}
+$('marks-check').onclick = async ev => {
+    const check = ev.currentTarget;
+    check.disabled = true;
+    notice();
+    try {
+        const {apps} = await api('debug-marks');
+        const marked = apps.filter(a => a.marks?.length), unread = apps.filter(a => !a.marks);
+        const found = apps.filter(a => !a.marks || a.marks.length || a.processes.some(p => p.tracer));
+        const total = apps.reduce((sum, a) => sum + a.processes.length, 0);
+        $('marks-summary').textContent = `${total} processes. ` + (marked.length ? `Marked: ${marked.length}.` : 'No marks found.') +
+            (unread.length ? ` Not read: ${unread.reduce((sum, a) => sum + a.processes.length, 0)} processes.` : '');
+        $('marks-found').replaceChildren(...found.map(markedApp));
+        $('marks-rest').replaceChildren(...apps.filter(a => !found.includes(a)).map(markedApp));
+        $('marks').hidden = false;
+    } catch(e) { requestError(e); }
+    finally { check.disabled = false; }
+};
 $('diagnostics-download').onclick = async ev => {
     const warning = $('diagnostics-warning').textContent;
     if (!confirm(warning + '\n\nDownload developer diagnostics?')) return;
