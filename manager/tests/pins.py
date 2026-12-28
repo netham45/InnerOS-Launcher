@@ -76,6 +76,41 @@ def link(tree, path, target):
     at.symlink_to(target)
 
 
+def deployments(tree, started, other, rolled_back):
+    """What OSTree leaves on a disk after an update: the deployment that starts and the one before it."""
+    write(tree, f'{other}/usr/share/applications/other.desktop', entry('Another deployment'))
+    link(tree, '/boot/loader', 'loader.1')
+    link(tree, '/ostree/boot.1', 'boot.1.1')
+    order = [other, started] if not rolled_back else [started, other]
+    for n, (version, root) in enumerate(zip((9, 10), order), 1):
+        write(tree, f'/boot/loader.1/entries/ostree-{n}.conf',
+              f'title Bazzite\nversion {version}\noptions root=UUID=0 rw ostree=/ostree/boot.1/os/{n}f/0 quiet\nlinux /boot/ostree/os/vmlinuz\n')
+        link(tree, f'/ostree/boot.1.1/os/{n}f/0', '../../..' + root.removeprefix('/ostree'))
+    if rolled_back:
+        write(tree, '/boot/loader/loader.conf', 'timeout 1\ndefault ostree-1*\n')
+
+
+def stripe(image, layout):
+    """root.img as the part files the manager makes on the PS5."""
+    size, unit = layout['bytes'], layout['stripe']
+    count = max(8, -(-size // layout['part']))
+    folder = image.parent / 'root/set-0'
+    folder.mkdir(parents=True)
+    parts = [(folder / f'part-{n}.img').open('wb') for n in range(count)]
+    for n, part in enumerate(parts): part.truncate((size//unit//count + (n < size//unit % count))*unit)
+    with image.open('rb') as f:
+        at = 0
+        while True:
+            try: at = os.lseek(f.fileno(), at, os.SEEK_DATA) // unit
+            except OSError: break
+            f.seek(at*unit)
+            parts[at % count].seek(at//count*unit)
+            parts[at % count].write(f.read(unit))
+            at = (at+1)*unit
+    for part in parts: part.close()
+    image.unlink()
+
+
 def make_disk(image, tree, prefix=''):
     """The programs of a small system. prefix: where its root is on the disk."""
     var = tree / 'ostree/deploy/os/var' if prefix else tree / 'var'
@@ -148,12 +183,21 @@ def main(exe):
         for name in ('debian', 'bazzite'): (root/f'assets/{name}.png').write_bytes(b'picture of ' + name.encode())
         script(root/'bin/loader.elf', LOADER)
         script(root/'native/bin/ps5wl-compositor.elf', COMPOSITOR)
-        for ident in ('demo', 'other', 'deploy'): install_fixture(root, ident)
+        for ident in ('demo', 'other', 'updated', 'rolled-back'): install_fixture(root, ident)
         make_disk(root/'disks/demo/root.img', root/'tree')
-        deployment = '/ostree/deploy/os/deploy/ab.0'
-        make_disk(root/'disks/deploy/root.img', root/'tree2', deployment)
-        (root/'state/deploy.json').write_text(json.dumps(dict(state='complete', boot=dict(method='ostree', root=deployment, var='/ostree/deploy/os/var',
-                                                              options='ostree=/ostree/boot.1/os/ab/0'))))
+        # As on a PS5 where Bazzite has been updated twice: the deployment it was installed in (ab.0) is in the state file and no longer on the disk.
+        for ident in ('updated', 'rolled-back'):
+            tree = root/ident
+            deployments(tree, '/ostree/deploy/os/deploy/cd.1', '/ostree/deploy/os/deploy/ab.1', ident == 'rolled-back')
+            make_disk(root/f'disks/{ident}/root.img', tree, '/ostree/deploy/os/deploy/cd.1')
+            (root/f'state/{ident}.json').write_text(json.dumps(dict(state='complete', boot=dict(
+                method='ostree', root='/ostree/deploy/os/deploy/ab.0', var='/ostree/deploy/os/var', options='rw ostree=/ostree/boot.1/os/ab/0'))))
+        layout = dict(bytes=24 << 30, stripe=1 << 20, part=2 << 30)
+        stripe(root/'disks/updated/root.img', layout)
+        path = root/'configs/updated.yaml'
+        settings = json.loads(path.read_text())
+        settings['storage']['root_sets'] = [layout]
+        path.write_text(json.dumps(settings))
         proc = subprocess.Popen([exe, '--root', tmp], stderr=subprocess.PIPE)
         try:
             wait_port(port, proc)
@@ -199,7 +243,7 @@ def check(root, port):
     expected = [('Calculator', 'desktop', 'org.x.Calc.desktop', 'Flatpak'), ('Counter', 'steam', '10', 'Steam'), ('Kate', 'desktop', 'org.kde.kate.desktop', 'Linux'),
                 ('Notepad Plus é', 'desktop', 'wine/Programs/A $b.desktop', 'Linux'), ('Tomb', 'steam', '750920', 'Steam')]
     icon = lambda ident, kind, app: get(f'/api/installs/{ident}/icon/{kind}/{urllib.parse.quote(app, safe="")}')
-    for ident in ('demo', 'deploy'):
+    for ident in ('demo', 'updated', 'rolled-back'):
         code, _, body = get(f'/api/installs/{ident}/apps')
         assert code == 200, body
         assert [(a['name'], a['kind'], a['app'], a['source']) for a in json.loads(body)] == expected, body

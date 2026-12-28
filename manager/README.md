@@ -91,6 +91,8 @@ Pressing a tile:
 **When the app quits** is a choice of each pin: stay in Linux, or go back to the PS5 dashboard. Linux keeps running in
 the background then. Only the tile pressed last is waited for and followed. Closing the desktop together with the app never leaves Linux.
 
+On an OSTree system such as Bazzite, the list is that of the deployment that starts next, also after updates and rollbacks.
+
 A Snap's icon is inside the Snap, so its tile shows the distribution's picture.
 
 Nothing is written into Linux. The app starts as a unit of the logged-in user's own systemd (without systemd, like a

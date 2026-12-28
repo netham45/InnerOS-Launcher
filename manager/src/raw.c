@@ -104,9 +104,9 @@ static bool ostree_path(const char *path, bool root)
     return root ? strstr(path+15,"/deploy/") != NULL : len>4 && !strcmp(path+len-4,"/var");
 }
 
-static bool ostree_arg(json_object *boot, char argv[256])
+bool ostree_arg(const char *options, char argv[256])
 {
-    const char *s = string_field(boot,"options");
+    const char *s = options;
     if (!s) return false;
     bool found = false;
     while (*s) {
@@ -128,12 +128,12 @@ bool ostree_boot(json_object *boot)
 {
     const char *method = string_field(boot,"method"); char argv[256];
     return method && !strcmp(method,"ostree") && ostree_path(string_field(boot,"root"),true) &&
-        ostree_path(string_field(boot,"var"),false) && ostree_arg(boot,argv);
+        ostree_path(string_field(boot,"var"),false) && ostree_arg(string_field(boot,"options"),argv);
 }
 
 int ostree_recipe(json_object *boot, char *text, size_t size, char cmdline[256])
 {
-    if (!ostree_boot(boot) || !ostree_arg(boot,cmdline)) return -1;
+    if (!ostree_boot(boot) || !ostree_arg(string_field(boot,"options"),cmdline)) return -1;
     const char *root = string_field(boot,"root"), *var = string_field(boot,"var");
     int n = snprintf(text,size,"newroot=/newroot\n"
         "xmount.0=0x401|0|/root%s/.ostree.cfs|erofs|/cfsroot-lower|ro\n"

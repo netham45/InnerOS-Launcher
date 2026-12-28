@@ -10,6 +10,8 @@ int password_hash(const char *password, char out[128]);
 int provision_config(json_object *install, const char *password, bool autologin_field, const char *dir);
 int provision_result(json_object *install, json_object *state, char error[IO_ERROR]);
 bool ostree_boot(json_object *boot);
+/* The one valid ostree=/ostree/boot.… argument of a kernel command line. */
+bool ostree_arg(const char *options, char argv[256]);
 int ostree_recipe(json_object *boot, char *text, size_t size, char cmdline[256]);
 int image_allocate(const char *path, uint64_t len, Manager *reserve);
 int swap_migrate(Manager *m, const char *settings);

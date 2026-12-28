@@ -38,6 +38,93 @@ static void system_close(System *s)
     pthread_mutex_unlock(&reading);
 }
 
+/* ---- OSTree ----
+ * An update or a rollback puts the system in another folder, and the second update deletes the one it was installed in. The kernel starts what
+ * the bootloader's entries say (bls_select in its core/entry/rootfs.c); this finds the same one. */
+typedef struct { Ext4 *fs; char preferred[128], name[256], version[128], link[256]; bool is_preferred; } Entries;
+
+/* The rest of the line that starts with key. */
+static bool boot_field(const char *text, const char *key, char *out, size_t size)
+{
+    size_t k = strlen(key);
+    for (const char *s = text; *s; s += strcspn(s,"\n"), s += *s == '\n') {
+        s += strspn(s," \t");
+        if (strncmp(s,key,k) || (s[k] != ' ' && s[k] != '\t')) continue;
+        s += k; s += strspn(s," \t");
+        size_t n = strcspn(s,"\n");
+        while (n && strchr(" \t\r",s[n-1])) --n;
+        if (!n || n >= size) return false;
+        memcpy(out,s,n); out[n] = 0;
+        return true;
+    }
+    return false;
+}
+
+/* Numbers count as numbers: 10 is newer than 9. */
+static int version_cmp(const char *a, const char *b)
+{
+    static const char digits[] = "0123456789";
+    while (*a && *b) {
+        size_t n = strspn(a,digits), k = strspn(b,digits);
+        if (!n || !k) {
+            if (*a != *b) break;
+            ++a; ++b;
+            continue;
+        }
+        size_t za = strspn(a,"0"), zb = strspn(b,"0");
+        a += za; n -= za; b += zb; k -= zb;
+        int order = n != k ? (n > k) - (n < k) : strncmp(a,b,n);
+        if (order) return order;
+        a += n; b += k;
+    }
+    return (unsigned char)*a - (unsigned char)*b;
+}
+
+static bool entry_matches(const char *name, const char *pattern)
+{
+    size_t n = strlen(name), head = strcspn(pattern,"*");
+    if (strncmp(name,pattern,head)) return false;
+    if (!pattern[head]) return n == head;
+    const char *tail = pattern+head+1;
+    size_t t = strlen(tail);
+    return n >= head+t && !strcmp(name+n-t,tail);
+}
+
+static int visit_entry(void *ctx, const char *name)
+{
+    Entries *e = ctx;
+    char path[PATH_SIZE], options[1024], version[128], arg[256];
+    size_t n = strlen(name);
+    if (strncmp(name,"ostree-",7) || n < 12 || strcmp(name+n-5,".conf")) return 0;
+    snprintf(path,sizeof(path),"/boot/loader/entries/%s",name);
+    char *text = ext4_file(e->fs,path,DESKTOP_LIMIT,NULL);
+    bool ok = text && boot_field(text,"options",options,sizeof(options)) && boot_field(text,"version",version,sizeof(version)) && ostree_arg(options,arg);
+    free(text);
+    if (!ok) return 0;
+    bool preferred = *e->preferred && entry_matches(name,e->preferred);
+    int newer = preferred-e->is_preferred;
+    if (!newer) newer = version_cmp(version,e->version);
+    if (!newer) newer = version_cmp(e->name,name);
+    if (*e->link && newer <= 0) return 0;
+    e->is_preferred = preferred;
+    strcpy(e->name,name); strcpy(e->version,version); strcpy(e->link,arg+7);
+    return 0;
+}
+
+static int ostree_root(Ext4 *fs)
+{
+    Entries e = {.fs = fs};
+    char var[300];
+    char *conf = ext4_file(fs,"/boot/loader/loader.conf",DESKTOP_LIMIT,NULL);
+    if (conf) boot_field(conf,"default",e.preferred,sizeof(e.preferred));
+    free(conf);
+    if (ext4_list(fs,"/boot/loader/entries",visit_entry,&e) < 0) return -1;
+    if (!*e.link) { errno = ENOENT; return -1; }
+    /* The link leads to .../deploy/OS/deploy/COMMIT.N; all of an OS's deployments share .../deploy/OS/var. */
+    snprintf(var,sizeof(var),"%s/../../var",e.link);
+    return ext4_root(fs,e.link,var);
+}
+
 static int system_open(System *s, Manager *m, const char *id, char error[IO_ERROR])
 {
     char path[PATH_MAX];
@@ -46,7 +133,7 @@ static int system_open(System *s, Manager *m, const char *id, char error[IO_ERRO
     path_make(path,m->root,"configs/%s.yaml",id);
     json_object *cfg = install_yaml(path,m->root,id,error);
     path_make(path,m->root,"state/%s.json",id);
-    json_object *state = json_file(path), *storage = field(cfg,"storage"), *boot = field(state,"boot");
+    json_object *state = json_file(path), *storage = field(cfg,"storage");
     const char *status = string_field(state,"state");
     int rc = -1;
     if (!cfg) goto end;
@@ -55,7 +142,7 @@ static int system_open(System *s, Manager *m, const char *id, char error[IO_ERRO
     if (json_object_get_int(field(field(cfg,"boot"),"root_part"))) errno = ENOTSUP;
     else if ((s->disk = root_open(string_field(storage,"dir"),field(storage,IO_ROOT_SETS),size,false)) &&
              (s->fs = ext4_open(disk_read,s->disk,size)) &&
-             (!ostree_boot(boot) || !ext4_root(s->fs,string_field(boot,"root"),string_field(boot,"var")))) rc = 0;
+             (!ostree_boot(field(state,"boot")) || !ostree_root(s->fs))) rc = 0;
     if (rc) snprintf(error,IO_ERROR,"Could not read the installation's disk: %s",strerror(errno));
     else {
         strcpy(s->homes[s->users++],"/root");
