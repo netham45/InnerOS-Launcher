@@ -25,6 +25,8 @@ int http_listen(const char *ip, unsigned port)
     return fd;
 }
 
+bool http_listener_dead(void) { return errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR; }
+
 /* One 9641 client that takes nothing: its writes are refused, as a full socket would. */
 static _Atomic unsigned stuck_port;
 ssize_t __real_write(int fd, const void *data, size_t size);
