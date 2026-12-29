@@ -253,6 +253,7 @@ void api_dispatch(Manager *m, Http *r)
     if (get && !strcmp(p,"/api/status")) {
         pthread_mutex_lock(&m->lock);
         json_object *o = json_object_new_object();
+        json_object_object_add(o,"version",json_object_new_string(INNEROS_LAUNCHER_VERSION));
         json_object_object_add(o,"busy",json_object_new_boolean(m->busy));
         json_object_object_add(o,"swap_gib",json_object_new_int64(m->cfg.swap_gib));
         json_object_object_add(o,"stripe_ok",json_object_new_boolean(m->stripe_ok));

@@ -389,6 +389,7 @@ async function refresh() {
     if (banner.textContent !== text) banner.textContent = text;
     progress.hidden = !status.operation || editing?.id !== status.active || panel.id !== 'edit-panel';
     if (!progress.hidden && progress.textContent !== text) progress.textContent = text;
+    $('version').textContent = status.version;
     managerBusy = status.busy;
     stripeOK = status.stripe_ok;
     updateConvert();

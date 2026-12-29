@@ -33,6 +33,7 @@ svg { display: block; width: 1.13rem; height: 1.13rem; flex: none; fill: none; s
 .topbar-inner { justify-content: space-between; flex-wrap: wrap; padding-top: .65rem; padding-bottom: .65rem; }
 .brand { margin: .3rem 1rem .3rem 0; line-height: 1.2; }
 .brand strong { font-size: 1.27rem; letter-spacing: .01em; }
+.brand small { margin-left: .6rem; color: var(--muted); }
 .tile-mark, .disk-mark { display: grid; place-items: center; flex: none; background: #233e47; color: var(--accent); border: 1px solid #426462; border-radius: .68rem; overflow: hidden; }
 .tile-mark { width: 2.75rem; height: 2.75rem; margin-right: .7rem; }
 .toolbar { flex-wrap: wrap; margin: -.15rem -.25rem; }

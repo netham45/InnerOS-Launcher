@@ -208,6 +208,7 @@ if __name__ == '__main__':
             assert json.loads(cfg.read_text())['mesa_cache'] == 'Cold.01_test-cache'
             assert json.loads(get(local,'/api/settings')[2])['profiling'] == expected_pf
             assert json.loads(get(local,'/api/status')[2])['phase'] == 'idle'
+            assert json.loads(get(local,'/api/status')[2])['version'] == 'unknown'       # the release's tag, 'unknown' in a local build; the page shows it beside its name
             assert not (root/'run/manager-startup.log').exists()
             assert get(local,'/api/debug-marks')[0] == 500      # nothing to read: said, not shown as "no marks"
             # 50 is held by a debugger, 60 was marked and left, 70 shares its app with a clean one, 90's app can't be read, 80's marks can't.

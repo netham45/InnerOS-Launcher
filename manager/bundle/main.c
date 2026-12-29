@@ -99,6 +99,7 @@ int main(void)
     if (lock<0) goto done;
     int owner = -1;
     if (flock(lock,LOCK_EX|LOCK_NB)) { ps5_notify("Another InnerOS bundle is already active"); goto end; }
+    ps5_notify("InnerOS " INNEROS_LAUNCHER_VERSION " is starting");
     int existing=loop_connect(IO_PORT,150);
     int probe_error = existing<0 ? errno : 0;
     startup_step("manager connection probe",NULL,existing<0 ? -1 : 0,probe_error);
