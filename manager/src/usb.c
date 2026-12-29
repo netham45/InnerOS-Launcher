@@ -446,7 +446,7 @@ static void rules_get(Manager *m, Http *r, const char *id)
 {
     char path[PATH_MAX], error[IO_ERROR];
     path_make(path,m->root,"configs/%s.yaml",id);
-    if (access(path,F_OK) && errno == ENOENT) { api_error(r,404,"No such installation"); return; }
+    if (!file_present(path)) { api_error(r,404,"No such installation"); return; }
     json_object *cfg = install_yaml(path,m->root,id,error);
     if (!cfg) { api_error(r,409,error); return; }
     json_object *rules = json_object_get(field(field(cfg,"usb"),"rules")), *o = json_object_new_object();

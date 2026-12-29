@@ -131,6 +131,7 @@ uint64_t epoch_ms(void);
 char *read_small(const char *path, size_t limit, size_t *n);
 json_object *strict_json(const char *s, size_t n);
 json_object *json_file(const char *path);
+int file_present(const char *path);   /* 1 = there, 0 = not, -1 = the question failed. access() is no such question: on the PS5 it fails with EACCES for every path */
 json_object *field(json_object *o, const char *key);
 const char *string_field(json_object *o, const char *key);
 int save_json(const char *path, json_object *o);

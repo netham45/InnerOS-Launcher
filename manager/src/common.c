@@ -181,6 +181,12 @@ json_object *strict_json(const char *s, size_t n)
     return o;
 }
 
+int file_present(const char *path)
+{
+    struct stat st;
+    return !lstat(path,&st) ? 1 : errno == ENOENT ? 0 : -1;
+}
+
 json_object *json_file(const char *path)
 {
     size_t n;

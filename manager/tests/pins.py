@@ -198,7 +198,11 @@ def main(exe):
         settings = json.loads(path.read_text())
         settings['storage']['root_sets'] = [layout]
         path.write_text(json.dumps(settings))
-        proc = subprocess.Popen([exe, '--root', tmp], stderr=subprocess.PIPE)
+        # As on a PS5, where access() refuses every path with EACCES, whether or not the file is there.
+        shim = root/'access.so'
+        subprocess.run(['cc', '-shared', '-fPIC', '-x', 'c', '-', '-o', shim], check=True, text=True,
+                       input='#include <errno.h>\nint access(const char *p, int m) { (void)p; (void)m; errno = EACCES; return -1; }\n')
+        proc = subprocess.Popen([exe, '--root', tmp], stderr=subprocess.PIPE, env=dict(os.environ, LD_PRELOAD=str(shim)))
         try:
             wait_port(port, proc)
             check(root, port)

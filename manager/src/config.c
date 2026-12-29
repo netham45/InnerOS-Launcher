@@ -454,7 +454,7 @@ unsigned install_save_rules(const char *path, const char *root, const char *id, 
     unsigned status = 204;
     json_object *cfg = NULL;
     pthread_mutex_lock(&install_lock);
-    if (access(path,F_OK) && errno == ENOENT) {
+    if (!file_present(path)) {
         status = 404;
         snprintf(error,IO_ERROR,"No such installation");
     } else if (!(cfg = install_yaml(path,root,id,error))) status = 409;

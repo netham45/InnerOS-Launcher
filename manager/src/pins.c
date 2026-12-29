@@ -215,10 +215,9 @@ static int pin_tile(Manager *m, json_object *cfg, const char *title, const char 
 {
     char icon[PATH_MAX], link[32];
     pin_icon(m,title,icon);
-    if (access(icon,F_OK)) {
-        if (errno != ENOENT) return -1;
-        install_icon(m,string_field(field(cfg,"distro"),"profile"),icon);
-    }
+    int drawn = file_present(icon);
+    if (drawn < 0) return -1;
+    if (!drawn) install_icon(m,string_field(field(cfg,"distro"),"profile"),icon);
     snprintf(link,sizeof(link),"app/%s",title);
     return platform_title(m,title,link,name,icon);
 }

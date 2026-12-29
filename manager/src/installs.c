@@ -128,12 +128,6 @@ int image_allocate(const char *path, uint64_t len, Manager *reserve)
     return allocate_image(path,len,reserve,0,len);
 }
 
-static int present(const char *path)
-{
-    struct stat st;
-    return !lstat(path,&st) ? 1 : errno == ENOENT ? 0 : -1;
-}
-
 /* A layout's part size is the largest a part file may be, in bytes: IO_STRIPE_PART_MAX (8 GiB, what every layout before disk_stripe_v2 used, so a layout without a "part" field means it) or
  * any size from IO_STRIPE_PART_SMALL (2 GiB: two of the 1 GiB map windows Sony's BFS keeps per file, docs/PS5_SWAP_LATENCY.md in the core) up to it.  The part count is ceil(bytes / part), at
  * least eight.  The count is what the core checks: it accepts every count from that of 8 GiB parts to that of 2 GiB parts. */
@@ -319,9 +313,9 @@ static int swap_paths(SwapPaths *p, const char *root, const char *name)
 
 static int back_up_swap(const SwapPaths *p)
 {
-    int active = present(p->target);
+    int active = file_present(p->target);
     if (active <= 0) return active;
-    int backed = present(p->backup);
+    int backed = file_present(p->backup);
     if (backed) { if (backed > 0) errno = EEXIST; return -1; }
     return rename(p->target,p->backup);
 }
@@ -334,7 +328,7 @@ static int publish_swap(Manager *m, const char *settings, const char *pending,
     SwapPaths stripes, legacy;
     if (swap_paths(&stripes,m->root,IO_SWAP_DIR) || swap_paths(&legacy,m->root,IO_SWAP_IMAGE)) return -1;
     const SwapPaths *desired = striped ? &stripes : &legacy;
-    int staged = gib ? present(desired->stage) : 0;
+    int staged = gib ? file_present(desired->stage) : 0;
     if (staged < 0) return -1;
     if (!gib || staged) {
         *step = "back up swap image";
@@ -371,7 +365,7 @@ static int publish_swap(Manager *m, const char *settings, const char *pending,
 
 static int resume_swap(Manager *m, const char *settings, const char *pending, const char **step)
 {
-    int exists = present(pending);
+    int exists = file_present(pending);
     if (exists <= 0) return exists;
     *step = "read swap resize intent";
     json_object *o = json_file(pending), *value = field(o,"gib"), *mode = field(o,"striped");
@@ -393,7 +387,7 @@ static int recover_swap(Manager *m, const char *settings)
         bool striped = i == 0;
         SwapPaths p;
         if (swap_paths(&p,m->root,striped ? IO_SWAP_DIR : IO_SWAP_IMAGE) || remove_swap(p.stage,striped)) return -1;
-        int active = present(p.target), backed = present(p.backup);
+        int active = file_present(p.target), backed = file_present(p.backup);
         if (active < 0 || backed < 0) return -1;
         if (!backed) continue;
         if (!active && m->cfg.swap_gib) {
@@ -436,9 +430,9 @@ static int migrate_swap_images(Manager *m, const char *settings)
 {
     char path[PATH_MAX], target[PATH_MAX];
     if (path_make(target,m->root,IO_SWAP_DIR)) return -1;
-    int striped = present(target);
+    int striped = file_present(target);
     if (striped < 0 || path_make(target,m->root,IO_SWAP_IMAGE)) return -1;
-    int shared = present(target);
+    int shared = file_present(target);
     if (shared < 0) return -1;
     path_make(path,m->root,"disks");
     DIR *disks = opendir(path);
@@ -514,7 +508,7 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
     if (swap_paths(&p,m->root,striped ? IO_SWAP_DIR : IO_SWAP_IMAGE)) goto fail;
     char other[PATH_MAX];
     if (path_make(other,m->root,striped ? IO_SWAP_IMAGE : IO_SWAP_DIR)) goto fail;
-    int active = present(p.target), alternate = present(other);
+    int active = file_present(p.target), alternate = file_present(other);
     if (striped) {
         step = "fit striped swap in the session recipe";
         uint64_t sp;
@@ -557,7 +551,7 @@ int swap_resize(Manager *m, const char *settings, uint64_t gib, char error[IO_ER
     /* A failed directory fsync may still have published the intent. */
     if (recorded) {
         int saved = errno;
-        if (present(pending) != 0) staged = false;
+        if (file_present(pending) != 0) staged = false;
         errno = saved;
         goto fail;
     }

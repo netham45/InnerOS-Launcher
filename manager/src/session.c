@@ -223,7 +223,8 @@ static int boot_read(const char *path, Boot *b)
 {
     memset(b,0,sizeof(*b));
     if (platform_boot_id(b->id)) return -1;
-    if (access(path,F_OK)) return errno == ENOENT ? 0 : -1;
+    int there = file_present(path);
+    if (there <= 0) return there;
     json_object *o = json_file(path);
     const char *id = string_field(o,"boot_id");
     int rc = -1;
@@ -881,7 +882,7 @@ int session_run_reserved(Manager *m, const char *id, bool install, bool dashboar
     path_make(path,m->root,"state/%s.json",id);
     r->state = json_file(path);
     if (!r->state) {
-        if (!access(path,F_OK)) { snprintf(error,IO_ERROR,"Invalid installation state"); goto fail; }
+        if (file_present(path)) { snprintf(error,IO_ERROR,"Invalid installation state"); goto fail; }
         r->state = json_object_new_object();
     }
     pthread_mutex_lock(&m->lock);
