@@ -4,6 +4,7 @@
 # It writes no file, and unlocks nothing: a program behind a locked screen is there after the user has unlocked it.
 #   wait   0: a user's desktop is on the screen and ready   10: not yet (after 15 s at the latest)
 #   start  0: started   3: this user doesn't have the program   4: the desktop is gone again   5: it couldn't be started
+#          6: Steam was asked to start it and hasn't yet (it may want a login first)   10: Steam isn't ready for that yet (after 15 s; SEEN is 1 from then on)
 #   watch  10: the program runs (SEEN is 0)   11: it has quit (SEEN is 1)   12: nothing new (after 20 s)   13: the desktop was closed, too
 exec </dev/null >/dev/null 2>&1
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
@@ -89,6 +90,24 @@ ready() {
     as_user systemctl --user -q is-active graphical-session.target || settled
 }
 
+# ---- the program ----
+desktop_file() {
+    for dir in "$home/.local/share" "$home/.local/share/flatpak/exports/share" /var/lib/flatpak/exports/share /usr/local/share /usr/share /var/lib/snapd/desktop; do
+        [ -f "$dir/applications/$app" ] && file=$dir/applications/$app && return
+    done
+    return 1
+}
+command_of() { sed -n '/^\[Desktop Entry\]/,/^\[[^D]/s/^Exec[[:space:]]*=[[:space:]]*//p' "$file" | sed 1q; }
+# A game that Steam put on the desktop or into the menu is started like any other of its games: its file only hands Steam the address.
+shortcut() {
+    [ "$kind" = desktop ] && desktop_file || return
+    command=$(command_of)
+    game=$(printf %s "$command" | sed -n 's|.*steam://rungameid/\([0-9][0-9]*\).*|\1|p')
+    [ -n "$game" ] || return
+    case $command in *com.valvesoftware.Steam*) kind=steam-flatpak ;; *) kind=steam ;; esac
+    app=$game
+}
+
 # ---- start ----
 steam_has() {                                                   # is the game in one of the libraries of this Steam folder?
     [ -f "$1/steamapps/appmanifest_$app.acf" ] && return
@@ -109,35 +128,10 @@ overview() {
         sleep 0.5
     done
 }
-start() {
-    case $kind in
-    desktop)
-        file=
-        for dir in "$home/.local/share" "$home/.local/share/flatpak/exports/share" /var/lib/flatpak/exports/share /usr/local/share /usr/share /var/lib/snapd/desktop; do
-            [ -f "$dir/applications/$app" ] && file=$dir/applications/$app && break
-        done
-        [ -n "$file" ] || exit 3
-        if gio help launch; then set -- gio launch "$(literal "$file")"
-        elif command -v kioclient; then set -- kioclient exec "$(literal "$file")"
-        elif command -v gtk-launch; then set -- gtk-launch "$(literal "$id")"
-        else
-            case $file in */flatpak/exports/*) set -- flatpak run "$(literal "${id##*/}")" ;; *)
-                command=$(sed -n '/^\[Desktop Entry\]/,/^\[[^D]/s/^Exec[[:space:]]*=[[:space:]]*//p' "$file" | sed 's/%[a-zA-Z]//g;q')
-                [ -n "$command" ] || exit 5
-                set -- sh -c "$(literal "exec $command")" ;;
-            esac
-        fi ;;
-    steam)
-        PATH=$PATH:/usr/games:/usr/local/games command -v steam || exit 3
-        steam_has "$home/.local/share/Steam" || steam_has "$home/.steam/debian-installation" || steam_has "$home/.steam/steam" ||
-            steam_has "$home/snap/steam/common/.local/share/Steam" || exit 3
-        set -- steam "steam://rungameid/$app" ;;
-    steam-flatpak)
-        steam_has "$home/.var/app/com.valvesoftware.Steam/.local/share/Steam" || steam_has "$home/.var/app/com.valvesoftware.Steam/data/Steam" || exit 3
-        set -- flatpak run com.valvesoftware.Steam "steam://rungameid/$app" ;;
-    *) exit 5 ;;
-    esac
-    cd "$home" || cd /
+# launch INSTANCE COMMAND...
+launch() {
+    instance=$1
+    shift
     IFS=$nl
     set -f
     if systemd; then
@@ -147,9 +141,8 @@ start() {
         [ "${version:-0}" -ge 250 ] || last=KillMode=process
         set -- -- "$@"
         for variable in $borrowed; do set -- "--setenv=$variable" "$@"; done
-        as_user systemd-run --user --quiet --collect --slice=app.slice "--unit=app-$unit@$tag.service" "--description=$name" --service-type=exec \
+        as_user systemd-run --user --quiet --collect --slice=app.slice "--unit=app-$unit@$instance.service" "--description=$name" --service-type=exec \
             -p "$last" "--working-directory=$home" "$@" || exit 5
-        overview
     else
         # Into the desktop's own group, so that logging out ends the program, too.
         group=$(sed -n 's/^0:://p' "/proc/$program/cgroup")
@@ -157,13 +150,89 @@ start() {
         for variable in $borrowed; do set -- "$variable" "$@"; done
         as_user env "INNEROS_PIN=$tag" "$@" &
     fi
+    set +f
+    unset IFS
+}
+# The Steam that carries out addresses: $steam $log.  Its updater comes first, has the same name, listens on the same pipe and forgets what it hears when it makes
+# way for the real one, which is the one that writes console_log.txt.  $starting: something of Steam runs.
+steam_up() {
+    starting=
+    for steam in $(grep -lsx -e steam -e steam.sh /proc/[0-9]*/comm); do
+        steam=${steam%/comm}
+        [ "$(stat -c %u "$steam")" = "$uid" ] || continue
+        starting=1
+        log=$(find "$steam/fd" -lname '*/logs/console_log.txt' | sed 1q)
+        [ -n "$log" ] && [ -n "$(find "$steam/fd" -lname '*/.steam/steam.pipe')" ] && return
+    done
+    return 1
+}
+# Has it written the address since it started ($size is empty), or since the log had $size bytes?
+asked() {
+    if [ -n "$size" ]; then tail -c "+$((size + 1))" "$log"; else awk '/Console Log Start/ { text = "" } /rungameid/ { text = text $0 "\n" } END { printf "%s", text }' "$log"; fi |
+        grep -qE "steam://rungameid/$app([^0-9]|\$)"
+}
+# Steam started with the desktop, or by somebody else, may be anywhere between its first script and its window, and starts itself again after an update: the
+# address goes to the one that stays.  The game isn't started before Steam runs it or writes that it was asked to.
+start_steam() {
+    end=0 nothing=0
+    while [ "$end" -lt 15 ]; do
+        if steam_up; then
+            if tr '\0' '\n' < "$steam/cmdline" | grep -qxF "steam://rungameid/$app"; then size=; else size=$(stat -L -c %s "$log"); launch "${tag}s" "$@"; fi
+            left=30
+            while [ -d "$steam" ]; do
+                if alive || asked; then overview; exit 0; fi
+                [ "$left" -gt 0 ] || exit 6
+                sleep 1
+                left=$((left - 1))
+            done
+        elif [ -n "$starting" ]; then nothing=0
+        elif [ "$seen" = 1 ]; then nothing=$((nothing + 1))
+        else
+            launch "$tag" "$@"
+            seen=1
+        fi
+        sleep 1
+        end=$((end + 1))
+    done
+    [ "$nothing" -lt 10 ] || exit 5
+    exit 10
+}
+start() {
+    case $kind in
+    desktop)
+        desktop_file || exit 3
+        if gio help launch; then set -- gio launch "$(literal "$file")"
+        elif command -v kioclient; then set -- kioclient exec "$(literal "$file")"
+        elif command -v gtk-launch; then set -- gtk-launch "$(literal "$id")"
+        else
+            case $file in */flatpak/exports/*) set -- flatpak run "$(literal "${id##*/}")" ;; *)
+                command=$(command_of | sed 's/%[a-zA-Z]//g')
+                [ -n "$command" ] || exit 5
+                set -- sh -c "$(literal "exec $command")" ;;
+            esac
+        fi ;;
+    steam)
+        PATH=$PATH:/usr/games:/usr/local/games command -v steam || exit 3
+        [ -n "$game" ] || steam_has "$home/.local/share/Steam" || steam_has "$home/.steam/debian-installation" || steam_has "$home/.steam/steam" ||
+            steam_has "$home/snap/steam/common/.local/share/Steam" || exit 3
+        set -- steam "steam://rungameid/$app" ;;
+    steam-flatpak)
+        [ -n "$game" ] || steam_has "$home/.var/app/com.valvesoftware.Steam/.local/share/Steam" || steam_has "$home/.var/app/com.valvesoftware.Steam/data/Steam" || exit 3
+        set -- flatpak run com.valvesoftware.Steam "steam://rungameid/$app" ;;
+    *) exit 5 ;;
+    esac
+    cd "$home" || cd /
+    case $kind in steam*) start_steam "$@" ;; esac
+    launch "$tag" "$@"
+    systemd && overview
     exit 0
 }
 
 # ---- does it still run ----
 # Desktops, Flatpak, Snap and D-Bus all start programs in a group named after them, whoever asked for it.
 alive() {
-    case $kind in steam*) grep -lsxz "AppId=$app" /proc/[0-9]*/cmdline; return ;; esac      # Steam's "reaper SteamLaunch AppId=N -- the game"
+    # Steam's "reaper SteamLaunch AppId=N -- the game".  A program that the user added to Steam has a longer number in its address, with this one in its upper half.
+    case $kind in steam*) grep -lsxz "AppId=$(echo "$app" | awk '{ printf "%.0f", $1 > 4294967295 ? int($1 / 4294967296) : $1 }')" /proc/[0-9]*/cmdline; return ;; esac
     if ! systemd; then grep -lsxz "INNEROS_PIN=$tag" /proc/[0-9]*/environ; return; fi
     snap=$(printf %s "$id" | tr _ .)
     groups=$(find /sys/fs/cgroup/user.slice -type d \( -name '*.service' -o -name '*.scope' \))
@@ -175,6 +244,11 @@ alive() {
     done
     return 1
 }
+game=
+case $mode in
+start) ready || exit 4; shortcut ;;
+watch) find_session && shortcut ;;
+esac
 if systemd; then unit=$(systemd-escape -- "$(printf %s "$id" | tr / -)"); fi
 case $kind in steam*) unit=steam_app_$app ;; esac
 
@@ -188,7 +262,6 @@ wait)
     done
     exit 10 ;;
 start)
-    ready || exit 4
     start ;;
 watch)
     end=0 gone=0

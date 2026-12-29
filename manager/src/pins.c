@@ -410,16 +410,25 @@ fail:
     return rc;
 }
 
-static void pin_watch(const Start *s, const char *tag)
+/* `asked`: Steam has the request, but the game doesn't run yet. */
+static void pin_watch(const Start *s, const char *tag, bool asked)
 {
     bool seen = false;
+    char message[IO_ERROR];
     unsigned failures = 0;
     while (session_up(s) > 0 && failures < 5) {
         int rc = in_guest(s,"watch",tag,seen ? "1" : "0");
-        if (rc == 10) seen = true;
+        if (rc == 10) {
+            seen = true;
+            if (asked) {
+                snprintf(message,sizeof(message),"%s started",s->pin.name);
+                pin_say(s,PIN_RUNNING,message);
+                asked = false;
+            }
+            if (!s->pin.home) return;
+        }
         if (rc == 13) return;
         if (rc == 11) {
-            char message[IO_ERROR];
             snprintf(message,sizeof(message),"%s has quit",s->pin.name);
             if (session_up(s) <= 0) return;
             pin_say(s,PIN_QUIT,message);
@@ -438,6 +447,7 @@ static void *pin_start_thread(void *arg)
     char message[IO_ERROR], tag[17];
     unsigned char random[8];
     unsigned failures = 0;
+    bool begun = false;                                     /* Steam is on its way up */
     if (s->show) {
         char error[IO_ERROR] = "";
         pthread_mutex_lock(&s->m->lock);
@@ -452,13 +462,30 @@ static void *pin_start_thread(void *arg)
         int rc = in_guest(s,"wait",tag,"0");
         if (rc == 10) { failures = 0; continue; }
         if (!rc) {
-            snprintf(message,sizeof(message),"Starting %s",name);
-            pin_say(s,PIN_STARTING,message);
-            rc = in_guest(s,"start",tag,"0");
+            if (!begun) {
+                snprintf(message,sizeof(message),"Starting %s",name);
+                pin_say(s,PIN_STARTING,message);
+            }
+            rc = in_guest(s,"start",tag,begun ? "1" : "0");
+            if (rc == 10) {
+                if (!begun) {
+                    snprintf(message,sizeof(message),"%s starts as soon as Steam is ready",name);
+                    pin_say(s,PIN_STARTING,message);
+                }
+                begun = true;
+                failures = 0;
+                continue;
+            }
             if (!rc) {
                 snprintf(message,sizeof(message),"%s started",name);
                 pin_say(s,PIN_RUNNING,message);
-                if (s->pin.home) pin_watch(s,tag);
+                if (s->pin.home) pin_watch(s,tag,false);
+                goto end;
+            }
+            if (rc == 6) {
+                snprintf(message,sizeof(message),"Steam has been asked to start %s. If Steam wants you to log in, do that first.",name);
+                pin_say(s,PIN_STARTING,message);
+                pin_watch(s,tag,true);
                 goto end;
             }
             if (rc == 3) {

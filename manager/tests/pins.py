@@ -44,8 +44,9 @@ def guest():
                 time.sleep(.05)
                 if mode == 'wait': code = 0 if (run/'desktop').exists() else 10
                 elif mode == 'start':
-                    with (run/'started').open('a') as log: log.write(json.dumps([kind,app,name])+'\\n')
+                    with (run/'started').open('a') as log: log.write(json.dumps([kind,app,name] + ([seen] if seen != '0' else []))+'\\n')
                     code = said('start-code',0)
+                elif (run/'steam-waits').exists(): code = 12
                 else: code = 10 if seen == '0' else 11 if (run/'quit').exists() else 12
                 try: conn.sendall(struct.pack('=ii',0,code << 8))
                 except OSError: pass
@@ -343,6 +344,20 @@ def check(root, port):
     assert post('pins/INOS20000/start')[0] == 202
     until('it is gone', lambda: status()['pin']['state'] == 'failed')
     assert 'not installed' in status()['pin']['message']
+
+    # ---- Steam is still starting, or updating itself: the game's start is tried again until Steam can take it, and it is started once the game runs
+    count = len(started())
+    (root/'run/start-code').write_text('10'); (root/'run/steam-waits').touch()
+    assert post('pins/INOS20002/start')[0] == 202
+    until('it is tried again', lambda: len(started()) > count+2)
+    assert started()[count] == ['steam', '750920', 'Raider'] and started()[count+1] == ['steam', '750920', 'Raider', '1']
+    assert status()['pin']['state'] == 'starting' and 'as soon as Steam is ready' in status()['pin']['message']
+    (root/'run/start-code').write_text('6')
+    until('Steam has it', lambda: 'Steam has been asked' in status()['pin']['message'])
+    time.sleep(.5)
+    assert status()['pin']['state'] == 'starting'
+    (root/'run/steam-waits').unlink()
+    until('the game runs', lambda: status()['pin']['state'] == 'running')
 
     # ---- a shutdown ends the waiting: the next session doesn't start an app nobody asked it for
     (root/'run/desktop').unlink(); (root/'run/start-code').unlink()
