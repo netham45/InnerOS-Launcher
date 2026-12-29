@@ -447,6 +447,16 @@ static void fcram_cut_off(const BootForensics *f, uint64_t bar)
     else fcram_offer(f,dump,FCRAM_FRAME,id);
 }
 
+/* The core leaves a mark at each start. That it is still there says that this memory outlives the way the console went off before this boot. */
+static void mark_phase(const BootForensics *f, uint64_t bar)
+{
+    struct pdf_mark mark;
+    if (fcram_read(f,bar,PDF_MARK_OFF,&mark,sizeof(mark))) { say(f,false,"fcram-mark read failed"); return; }
+    if (mark.magic != PDF_MARK_MAGIC || mark.crc != pdf_crc32_final(pdf_crc32_update(PDF_CRC_INIT,&mark,offsetof(struct pdf_mark,crc))))
+        say(f,false,"fcram-mark none");
+    else say(f,false,"fcram-mark of the Linux start at t=%" PRIu64 " (tsc %" PRIu64 ") is still there",mark.wall,mark.tsc);
+}
+
 static void fcram_phase(const BootForensics *f)
 {
     if (!f->read_kernel || !f->kernel_base) { say(f,false,"fcram-dump skipped: no kernel read"); return; }
@@ -455,6 +465,7 @@ static void fcram_phase(const BootForensics *f)
     if (!softc || !kernel_pointer(softc)) { say(f,false,"fcram-dump skipped: fcram softc is 0x%" PRIx64,softc); return; }
     if (kernel_u64(f,softc+PDF_SOFTC_BAR_OFF,&bar)) { say(f,false,"fcram-dump skipped: BAR pointer read failed"); return; }
     if (!bar || !kernel_pointer(bar)) { say(f,false,"fcram-dump skipped: BAR mapping is 0x%" PRIx64,bar); return; }
+    mark_phase(f,bar);
     unsigned char header[PDF_HDR_BYTES];
     if (fcram_read(f,bar,0,header,sizeof(header))) { say(f,false,"fcram-dump header read failed"); return; }
     uint32_t state = pdf_ld32(header,PDF_OFF_STATE), total = pdf_ld32(header,PDF_OFF_TOTAL_LEN);

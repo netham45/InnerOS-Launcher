@@ -396,6 +396,32 @@ static int log_launch_asset(const char *path)
     ps5log("BigApp asset path=%s sha256=%s",path,hex);
     return 0;
 }
+
+/* Rest mode is refused while the PS5 takes the app for one that a debugger stopped. The start of the app leaves that mark, or something after it: the log says when it is there.
+ * Asked every second for a minute, then every ten, until the mark is seen or the app is gone. */
+static void *debug_marks_watch(void *argument)
+{
+    pid_t pid = (pid_t)(intptr_t)argument;
+    for (unsigned seconds = 0;; ) {
+        struct AppInfo info = {0};
+        uint64_t marks = 0;
+        if (sceKernelGetAppInfo(pid,&info) || strncmp(info.title_id,CONTAINER_TITLE,sizeof(info.title_id))) return NULL;
+        uint32_t error = platform_debug_marks(NULL,info.app_id,&marks);
+        if (!seconds || error || marks)
+            ps5log("Debug marks of Linux's app %u s after its start: 0x%llx rc=0x%x",seconds,(unsigned long long)marks,error);
+        if (error || marks) return NULL;
+        unsigned pause = seconds < 60 ? 1 : 10;
+        sleep(pause);
+        seconds += pause;
+    }
+}
+
+static void watch_debug_marks(pid_t pid)
+{
+    pthread_t thread;
+    if (pthread_create(&thread,NULL,debug_marks_watch,(void *)(intptr_t)pid)) return;
+    pthread_detach(thread);
+}
 pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
 {
     int32_t user = resolve_launch_user();
@@ -439,7 +465,9 @@ pid_t platform_compositor(const Launch *l, bool dashboard, char error[IO_ERROR])
         snprintf(error,IO_ERROR,"Could not verify compositor assets before launch");
         return -1;
     }
-    return hbldr_launch(IO_ROOT "/native",l->target,STDERR_FILENO,argv,env,(uint32_t)user);
+    pid_t pid = hbldr_launch(IO_ROOT "/native",l->target,STDERR_FILENO,argv,env,(uint32_t)user);
+    if (pid > 0) watch_debug_marks(pid);
+    return pid;
 }
 int platform_alive(pid_t pid) { return pid>0 && (!kill(pid,0) || errno==EPERM); }
 int platform_show(Manager *m, pid_t pid, char error[IO_ERROR])

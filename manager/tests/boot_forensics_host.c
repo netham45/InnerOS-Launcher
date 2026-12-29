@@ -446,6 +446,21 @@ static void test_fcram(const char *dir)
     bf.boot_id = "f-5";
     CHECK(boot_forensics_run(&bf));
     CHECK(find_line(&out,"fcram-dump none"));
+
+    /* the mark of an earlier start: named when it is whole, not when a byte of it is lost */
+    CHECK(find_line(&out,"fcram-mark none"));
+    struct pdf_mark mark = {.magic = PDF_MARK_MAGIC,.wall = 1798528245,.tsc = 42};
+    mark.crc = pdf_crc32_final(pdf_crc32_update(PDF_CRC_INIT,&mark,offsetof(struct pdf_mark,crc)));
+    memcpy(k.region+PDF_REGION_LEN-0x20,&mark,sizeof(mark));
+    memset(&out,0,sizeof(out));
+    bf.boot_id = "f-5b";
+    CHECK(boot_forensics_run(&bf));
+    CHECK(find_line(&out,"fcram-mark of the Linux start at t=1798528245") && find_line(&out,"fcram-dump none"));
+    k.region[PDF_REGION_LEN-0x20+8] ^= 1;
+    memset(&out,0,sizeof(out));
+    bf.boot_id = "f-5c";
+    CHECK(boot_forensics_run(&bf));
+    CHECK(find_line(&out,"fcram-mark none"));
     memset(&out,0,sizeof(out));
     build_dump(k.region,10,PDF_STATE_CONSUMED);
     bf.boot_id = "f-6";
