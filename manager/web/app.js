@@ -696,24 +696,34 @@ function loadPicture(src) {
         img.src = src;
     });
 }
+/* The app's own picture, or null if it has none. One that can't be read now is an error, after three tries: the tile must not get another picture unnoticed. */
+async function ownPicture(app) {
+    for (let left = 3; ; --left) {
+        const r = await fetch(appIcon(appsItem, app)).catch(() => null);
+        if (r?.status === 404) return null;
+        const data = r?.ok ? await r.blob().catch(() => null) : null;
+        if (data) {
+            const url = URL.createObjectURL(data);
+            try { return await loadPicture(url); } catch(e) { return null; } finally { URL.revokeObjectURL(url); }
+        }
+        if (left === 1) throw new Error(`The icon of ${app.name} can’t be read right now. Cancel and try again.`);
+        await new Promise(done => setTimeout(done, 500));
+    }
+}
 /* The tile's picture: cover art fills it, an icon stands on a plain ground. */
 async function drawIcon(choice) {
     const canvas = $('pin-icon'), ctx = canvas.getContext('2d'), side = canvas.width;
     ctx.fillStyle = '#1b2438';
     ctx.fillRect(0, 0, side, side);
-    choice.drawn = false;
-    let img;
-    try { img = await loadPicture(appIcon(appsItem, choice.app)); }
-    catch(e) {
-        try { img = await loadPicture(distroIcon(appsItem)); } catch(e2) { return; }
-    }
+    $('pin-note').textContent = '';
+    const own = await ownPicture(choice.app), img = own || await loadPicture(distroIcon(appsItem));
     if (pinChoice !== choice) return;
+    if (!own) $('pin-note').textContent = `${choice.app.name} has no picture that can be used, so the tile shows the distribution’s.`;
     // An SVG without a size of its own has none here, either.
     const w = img.naturalWidth || side, h = img.naturalHeight || side, art = choice.app.kind !== 'desktop';
     const scale = art ? Math.max(side / w, side / h) : side * .72 / Math.max(w, h);
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, (side - w * scale) / 2, art ? 0 : (side - h * scale) / 2, w * scale, h * scale);
-    choice.drawn = true;
 }
 function closePin() {
     pinChoice = undefined;
@@ -729,6 +739,7 @@ function choosePin(app) {
     e.on_quit.value = app.on_quit || 'stay';
     form.hidden = false;
     pinChoice.drawing = drawIcon(pinChoice);
+    pinChoice.drawing.catch(e => { if (pinChoice?.title === title && pinChoice.app === app) $('pin-note').textContent = e.message; });
     form.scrollIntoView({block:'nearest'});
     e.name.focus();
 }
@@ -742,13 +753,11 @@ $('pin-form').onsubmit = async ev => {
     if (!title) Object.assign(pin, {kind:app.kind, app:app.app});
     try {
         await choice.drawing;
-        const body = [JSON.stringify(pin) + '\n'];
-        if (choice.drawn) {
-            // The PS5 takes pictures without transparency only; the manager makes the file from these pixels.
-            const {data} = $('pin-icon').getContext('2d').getImageData(0, 0, 512, 512), rgb = new Uint8Array(512 * 512 * 3);
-            for (let i = 0, o = 0; i < data.length; i += 4) { rgb[o++] = data[i]; rgb[o++] = data[i + 1]; rgb[o++] = data[i + 2]; }
-            body.push(rgb);
-        }
+        if (pinChoice !== choice) return;
+        // The PS5 takes pictures without transparency only; the manager makes the file from these pixels.
+        const {data} = $('pin-icon').getContext('2d').getImageData(0, 0, 512, 512), rgb = new Uint8Array(512 * 512 * 3);
+        for (let i = 0, o = 0; i < data.length; i += 4) { rgb[o++] = data[i]; rgb[o++] = data[i + 1]; rgb[o++] = data[i + 2]; }
+        const body = [JSON.stringify(pin) + '\n', rgb];
         const r = await fetch('/api/' + (title ? `pins/${title}/edit` : archivePath(item,'pins')),
             {method:'POST', headers:{'X-InnerOS':'1','Content-Type':'application/octet-stream'}, body:new Blob(body)})
             .catch(() => { throw new Error('InnerOS isn’t answering.'); });

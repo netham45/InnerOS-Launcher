@@ -492,10 +492,10 @@ static char *steam_icon(System *s, const char *kind, const char *app, size_t *si
     return NULL;
 }
 
-char *app_icon(Manager *m, const char *id, const char *kind, const char *app, size_t *size, const char **type)
+char *app_icon(Manager *m, const char *id, const char *kind, const char *app, size_t *size, const char **type, char error[IO_ERROR])
 {
     System s;
-    char error[IO_ERROR];
+    *error = 0;
     if (!app_valid(kind,app) || system_open(&s,m,id,error)) return NULL;
     char *data = !strcmp(kind,"desktop") ? desktop_icon(&s,app,size,type) : steam_icon(&s,kind,app,size,type);
     system_close(&s);

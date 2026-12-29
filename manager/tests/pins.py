@@ -253,6 +253,11 @@ def check(root, port):
         assert icon(ident, 'steam', '750920') == (200, 'image/jpeg', JPG)
         for kind, app in (('steam', '10'), ('desktop', '../../../etc/passwd'), ('desktop', 'none.desktop'), ('other', '10')):
             assert icon(ident, kind, app)[0] == 404
+    # A disk that can't be read is not a program without an icon: the page would give the tile another picture.
+    image = root/'disks/rolled-back/root.img'
+    image.rename(image.with_suffix('.away'))
+    assert icon('rolled-back', 'desktop', 'org.kde.kate.desktop')[0] == 409
+    image.with_suffix('.away').rename(image)
     code, _, body = get('/api/installs/other/apps')         # its disk holds nothing readable
     assert code == 409 and b'disk' in body
 

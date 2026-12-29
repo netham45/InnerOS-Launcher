@@ -130,7 +130,7 @@ int http_head(Http *r, unsigned status, const char *type, uint64_t length, const
     }
     char h[1400], l[64] = "";
     if (length != UINT64_MAX) snprintf(l,sizeof(l),"Content-Length: %" PRIu64 "\r\n",length);
-    int n = snprintf(h,sizeof(h),"HTTP/1.1 %u %s\r\nContent-Type: %s\r\n%s%s%sConnection: close\r\nCache-Control: no-store\r\nX-InnerOS-Manager: 1\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'\r\n\r\n",status,reason,type,l,extra ? extra : "",r->set_cookie);
+    int n = snprintf(h,sizeof(h),"HTTP/1.1 %u %s\r\nContent-Type: %s\r\n%s%s%sConnection: close\r\nCache-Control: no-store\r\nX-InnerOS-Manager: 1\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'\r\n\r\n",status,reason,type,l,extra ? extra : "",r->set_cookie);
     return n > 0 && (size_t)n < sizeof(h) ? fd_write(r->fd,h,(size_t)n) : -1;
 }
 

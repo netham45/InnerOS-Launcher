@@ -215,7 +215,10 @@ static int pin_tile(Manager *m, json_object *cfg, const char *title, const char 
 {
     char icon[PATH_MAX], link[32];
     pin_icon(m,title,icon);
-    if (access(icon,F_OK)) install_icon(m,string_field(field(cfg,"distro"),"profile"),icon);
+    if (access(icon,F_OK)) {
+        if (errno != ENOENT) return -1;
+        install_icon(m,string_field(field(cfg,"distro"),"profile"),icon);
+    }
     snprintf(link,sizeof(link),"app/%s",title);
     return platform_title(m,title,link,name,icon);
 }
@@ -615,11 +618,12 @@ bool pins_api(Manager *m, Http *r)
         size_t size;
         const char *type;
         char *data = NULL;
+        *error = 0;
         if (n < sizeof(kind) && p[n] == '/' && unescape(p+n+1,app,sizeof(app))) {
             memcpy(kind,p,n); kind[n] = 0;
-            data = app_icon(m,id,kind,app,&size,&type);
+            data = app_icon(m,id,kind,app,&size,&type,error);
         }
-        if (data) http_send(r,200,type,data,size,NULL); else api_error(r,404,"No icon");
+        if (data) http_send(r,200,type,data,size,NULL); else api_error(r,*error ? 409 : 404,*error ? error : "No icon");
         free(data);
         return true;
     }
