@@ -259,7 +259,7 @@ void api_dispatch(Manager *m, Http *r)
         json_object_object_add(o,"stripe2_ok",json_object_new_boolean(m->stripe2_ok));
         json_object_object_add(o,"active",json_object_new_string(m->active));
         json_object_object_add(o,"pid",json_object_new_int(m->compositor));
-        static const char *const phases[] = {"idle","collector","linux","frontend","ready"};
+        static const char *const phases[] = {"idle","linux","frontend","ready"};
         json_object_object_add(o,"phase",json_object_new_string(phases[m->phase]));
         json_object_object_add(o,"message",json_object_new_string(m->message));
         if (m->operation) {

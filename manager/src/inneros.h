@@ -74,7 +74,7 @@ typedef struct {
 } LogLine;
 
 typedef struct Ring Ring;
-typedef enum { RUN_IDLE, RUN_WAIT_PC, RUN_LINUX, RUN_FRONTEND, RUN_READY } RunPhase;
+typedef enum { RUN_IDLE, RUN_LINUX, RUN_FRONTEND, RUN_READY } RunPhase;
 typedef struct Manager {
     char root[PATH_MAX], token[IO_TOKEN + 1];
     char session[IO_SESSION + 1];

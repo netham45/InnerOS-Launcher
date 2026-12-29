@@ -180,20 +180,6 @@ def expect_loopback_only(lan):
         assert probe.connect_ex((lan, RELAY)) != 0
 
 
-def connect_pc_while_waiting(root, lan, port, status):
-    deadline = time.monotonic()+2
-    while status()['phase'] == 'linux' and time.monotonic()<deadline: time.sleep(.02)
-    assert status()['phase'] == 'collector'
-    assert json.loads((root/'run/boot.json').read_text())['step'] == 1
-    sock, stream, reply, _ = ws(lan,port,'/ws/logs?token='+(root/'token').read_text())
-    with sock, stream, relay_connect(LOCAL) as local, local.makefile('rb') as lines:
-        assert b'101' in reply
-        assert b'InnerOS manager listening' in lines.readline()
-        assert status()['phase'] == 'collector'
-        assert json.loads((root/'run/boot.json').read_text())['step'] == 1
-    return relay_connect(lan)
-
-
 def install_fixture(root, ident):
     dirpath = root/'disks'/ident
     dirpath.mkdir(); (dirpath/'root.img').write_bytes(b'host-image')
@@ -244,12 +230,16 @@ def end_to_end(exe, root):
                                               (3,'demo','shutdown','shutdown','Last session shut down')]:
             ready = root/'run/ready'; ready.unlink(missing_ok=True)
             frontend = root/'run/frontend-loading'; frontend.unlink(missing_ok=True)
+            # The log goes to a PC, and there is none: the launch waits for nobody.
+            if i != 2:
+                assert post('settings', {'bind':'0.0.0.0','wait_for_pc_collector':True}) == 204
+                stop = time.monotonic()+3
+                while ':25A2 00000000:0000 0A' not in Path('/proc/net/tcp').read_text(): assert time.monotonic() < stop; time.sleep(.02)   # it listens on 9634
             assert post('run/'+ident, {'dashboard': i == 2}) == 202
             code, _, response = request(LOCAL,port,'/api/run/demo','POST',{},**HEAD)
             assert code == 409 and b'session already running' in response, (code, response)
             assert post('upgrade') == 409
             assert post('settings/swap', {'swap_gib':0 if i < 3 else 1}) == 409
-            pc = None  # the PC collector relay on 9634 is exercised on the PS5
             stop = time.monotonic()+3
             while not frontend.exists() and time.monotonic()<stop: time.sleep(.02)
             assert frontend.exists() and status()['phase'] == 'frontend', status()
@@ -269,19 +259,6 @@ def end_to_end(exe, root):
             ready.touch()
             while status()['phase'] != 'ready' and time.monotonic()<stop: time.sleep(.02)
             assert status()['phase'] == 'ready', status()
-            if pc:
-                with pc.makefile('rb') as logs:
-                    received = []
-                    while b'fixture booted' not in b''.join(received):
-                        line = logs.readline()
-                        assert line, received
-                        received.append(line)
-                    assert any(b'loader: PHASE3_ACK prepared a=' in line for line in received), received
-                    assert any(b'loader: PHASE3_RESULT status=0 pid=' in line for line in received), received
-                    assert post('settings', {'bind':'0.0.0.0','wait_for_pc_collector':False,'cpus':'game'}) == 204
-                    logs.read()  # the PC connection is closed (EOF, not a timeout)
-                pc.close()
-                expect_loopback_only(lan)
             if i == 2:
                 assert post('settings', {'bind':'0.0.0.0','wait_for_pc_collector':False,'cpus':'game'}) == 204
             if i == 1:

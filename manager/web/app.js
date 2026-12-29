@@ -78,7 +78,6 @@ function launchPhase(phase) {
         else step.removeAttribute('aria-current');
     }
     if (active >= 0) $('run-status').textContent = steps[active].textContent;
-    else if (phase === 'collector') $('run-status').textContent = 'Waiting for the PC log collector on port 9634…';
 }
 /* pin: the title of the pinned app to start in it. */
 async function launch(id, name, opener, dashboard = false, pin = null) {
@@ -371,7 +370,6 @@ async function exportInstall(item) {
 }
 function statusText(status) {
     if (!status.busy) return status.message || 'Ready';
-    if (status.phase === 'collector') return 'Waiting for the PC log collector on port 9634…';
     const op = status.operation;
     if (!op && status.message) return status.message;
     if (!op) return status.active ? `Running ${status.active}` : 'Busy';

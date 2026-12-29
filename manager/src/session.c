@@ -530,7 +530,7 @@ static void stop_loaders(Manager *m)
     }
 }
 
-static int loader_step_owned(Manager *m, const char *runtime, bool want_pc, int *pc, char error[IO_ERROR])
+static int loader_step_owned(Manager *m, const char *runtime, int *pc, char error[IO_ERROR])
 {
     char path[PATH_MAX], blob[PATH_MAX], request[PATH_MAX], elf[PATH_MAX], identity[PATH_MAX];
     path_make(path,m->root,"run/boot.json");
@@ -565,7 +565,7 @@ static int loader_step_owned(Manager *m, const char *runtime, bool want_pc, int 
         char problem[IO_ERROR] = "Could not start the loader";
         if (started) stop_loaders(m);
         bool answered = !(started && platform_load(elf,false)) &&
-            !loader_collect(m,m->ring,LOADER_PORT,pc,want_pc && *pc < 0,120000,120000,&ack,problem);
+            !loader_collect(m,m->ring,LOADER_PORT,pc,120000,120000,&ack,problem);
         if (answered && !ack.status) {
             if (started) {
                 /* Certify only the loader this step started: it must be the one resident loader now. */
@@ -604,27 +604,15 @@ static int loader_step_owned(Manager *m, const char *runtime, bool want_pc, int 
     }
 }
 
-/* "Wait for the PC log collector": while no loader step runs, the manager
- * keeps TCP 9634 open for the PC's existing loader collector, beside the
- * resident loader, which takes connections on 127.0.0.1 only. The first step
- * after a boot (no loader yet) waits for the PC. Every step takes 9634 back
- * from the listener before the process probe and the loader need the port, and
- * takes a PC that is missing then after the loader has accepted the manager
- * (loader_collect). */
-static int loader_step(Manager *m, const char *runtime, bool want_pc, char error[IO_ERROR])
+/* "Send the log to a PC": while no loader step runs, the manager keeps TCP
+ * 9634 open for the PC's loader collector, beside the resident loader, which
+ * takes connections on 127.0.0.1 only. A launch never waits for the PC. Every
+ * step takes 9634 back from the listener before the process probe and the
+ * loader need the port; a PC that is connected stays, one that is missing can
+ * connect again after the step. */
+static int loader_step(Manager *m, const char *runtime, char error[IO_ERROR])
 {
-    Processes p;
-    const bool resident = want_pc && !platform_processes(m,&p) && p.loaders;
     pthread_mutex_lock(&m->lock);
-    if (want_pc && !resident && m->pc_collector < 0 && m->pc_listening) {
-        m->phase = RUN_WAIT_PC;
-        uint64_t until = mono_ms()+600000;
-        while (m->pc_collector < 0 && m->pc_listening && !m->exiting && mono_ms() < until) {
-            struct timespec t; clock_gettime(CLOCK_REALTIME,&t); t.tv_sec += 1;
-            pthread_cond_timedwait(&m->changed,&m->lock,&t);
-        }
-        m->phase = RUN_LINUX;
-    }
     m->loader_running = true;
     /* Stop enqueueing and let the sender finish the stream and consume its
      * K replies before the loader starts using the same socket. */
@@ -640,7 +628,7 @@ static int loader_step(Manager *m, const char *runtime, bool want_pc, char error
         struct timeval timeout = {.tv_sec = 2};
         setsockopt(pc,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
     }
-    int rc = loader_step_owned(m,runtime,want_pc,&pc,error);
+    int rc = loader_step_owned(m,runtime,&pc,error);
     pthread_mutex_lock(&m->lock);
     /* Keep the PC connected after the step: the session's log goes to it while
      * the resident loader holds TCP 9634. */
@@ -766,12 +754,9 @@ static void *run(void *arg)
     char error[IO_ERROR], path[PATH_MAX], result[PATH_MAX];
     path_make(path,m->root,"state/%s.json",r->id);
     path_make(result,m->root,"run/last_session.json");
-    pthread_mutex_lock(&m->lock);
-    bool want_pc = m->cfg.wait_for_pc_collector;
-    pthread_mutex_unlock(&m->lock);
     usb_session(r->id);
     if (unlink(result) && errno != ENOENT) log_line(m->ring,"manager","error","Could not clear the prior session result; continuing");
-    if (loader_step(m,r->launch.runtime,want_pc,error)) { report(m,error); goto end; }
+    if (loader_step(m,r->launch.runtime,error)) { report(m,error); goto end; }
     if (atomic_write(r->launch.config,r->launch.recipe,r->launch.size,0600)) {
         report(m,"Could not write session.conf"); goto end;
     }

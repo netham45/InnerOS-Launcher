@@ -231,7 +231,7 @@ if __name__ == '__main__':
             status, _, html = get(lan,'/')
             assert status == 200
             for fragment in (b'id="installations-title"', b'data-panel="settings-panel"', b'id="autoload-setting"',
-                             b'id="access-code"', b'maxlength="8"', b'Wait for the PC log collector', b'id="run-steps"'):
+                             b'id="access-code"', b'maxlength="8"', b'Send the log to a PC', b'id="run-steps"'):
                 assert fragment in html, fragment
             assert b'open_browser' not in html and b'Linux on your PS5' not in html and b'Wait for a log viewer' not in html
             assert html.count(b'name="swap_gib"') == 1 and b'id="settings-swap"' in html

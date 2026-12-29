@@ -304,7 +304,7 @@ int main(int argc, char **argv)
     AckResult a;
     char error[IO_ERROR];
     int pc = -1;
-    if (loader_collect(NULL,NULL,(unsigned)atoi(argv[2]),&pc,false,300,250,&a,error)) {
+    if (loader_collect(NULL,NULL,(unsigned)atoi(argv[2]),&pc,300,250,&a,error)) {
         puts(error); return 1;
     }
     printf("%d %d\n",a.status,(int)a.pid);
